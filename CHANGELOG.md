@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.51 — 2026-12-07
+
+- **Wöchentlicher deny-Lauf (#628):** `serde_json` auf 1.0.157 (RUSTSEC-2026-0649: ungeprüftes JSON über `RawValue`; RUSTSEC-2026-0650: Stapelüberlauf bei bösartiger Eingabe) und `pin-project-lite` auf 0.2.19 (0.2.17 wurde zurückgezogen).
+
 ## 0.42.50 — 2026-11-28
 
 - **Telemetrie-Lücke 14.–21.11. war kein Serverfehler (#597):** Die Route `/api/logs/ingest` war live nie weg: ein gültiges Ereignis bekommt `200 {"accepted":1}`, der Holer sieht es. Zwischen 14.11. 15:46 und 21.11. 10:12 UTC hat schlicht keine Installation gesendet; seitdem kamen 2686 Zeilen am 21.11. (0.42.25) und 2179 am 27.11. (0.42.25, 0.42.43) an, alle vom Holer gesichert. Zwischen 14. und 21.11. wurde am Edge nichts ausgerollt. Die Vorlage `server/feedback/nginx-feedback.wironair.de.conf` hat jetzt die Location `/api/logs/ingest` wie die ausgerollte Fassung (2 MB, Zone `woa_ingest` burst 30) und einen Hinweis, dass sie nur Referenz ist.
