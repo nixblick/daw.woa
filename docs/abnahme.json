@@ -1279,7 +1279,7 @@
       "id": "audio-xrun-log",
       "ansicht": "Produzent",
       "titel": "Aussetzer im Log und per KI lesbar (#582)",
-      "tun": "Ein Projekt mit vielen Spuren und Effekten abspielen, nebenher eine schwere Last erzeugen (z. B. mehrere große Programme starten), bis es knackst. Danach Entwickler › Protokoll öffnen. Optional Claude per MCP `engine_status` abfragen lassen.",
+      "tun": "Ein Projekt mit vielen Spuren und Effekten abspielen, nebenher eine schwere Last erzeugen (z. B. mehrere große Programme starten), bis es knackst. Danach Entwickler › Protokoll öffnen. Optional den KI-Assistenten per MCP `engine_status` abfragen lassen.",
       "erwartet": "Beim Knacksen steht im Protokoll „audio xrun“ mit Ausgang „player“, Abspielposition (beat), Spuren und Inserts, höchstens alle 10 s. Spätestens nach 2 min steht „audio summary“ mit xruns größer 0, cb_avg_pct, cb_max_pct, Puffer, Rate und Gerät. `engine_status` nennt dieselben Zahlen.",
       "version": "0.42.53"
     }
