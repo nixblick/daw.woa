@@ -35,7 +35,9 @@ pub use upload::{
     DEFAULT_INGEST_URL, Event, LOG_BURST, LOG_WINDOW, Level, SendResult, UploadConfig, UploadLayer,
     UploadStatus, Uploader, new_install_id,
 };
-pub use watch::{FrameWatch, METRIC_TARGET, PauseGuard, metric, pause};
+pub use watch::{
+    ActionGuard, BusyGuard, FrameWatch, METRIC_TARGET, PauseGuard, action, metric, pause,
+};
 
 /// Tage, die Logdateien liegen bleiben (eine Datei je Tag).
 pub const LOG_RETENTION_DAYS: usize = 30;

@@ -1519,6 +1519,7 @@ impl AppState {
 
     /// Opens a project folder (or the single project inside a plain folder, #405).
     pub fn open(&mut self, dir: &Path) -> bool {
+        let _action = woa_telemetry::action("Projekt laden");
         let dir = match open_target(dir) {
             Ok(d) => d,
             Err(msg) => {
@@ -1542,6 +1543,7 @@ impl AppState {
     /// Saves to the current folder; `false` with [`ModelError::NoPath`] means the UI
     /// must ask for a folder ([`AppState::needs_save_as`]).
     pub fn save(&mut self) -> bool {
+        let _action = woa_telemetry::action("Projekt speichern");
         let result = self.session.save();
         if self.report("Speichern", result) {
             self.status = Status::Info("Gespeichert".into());

@@ -2,13 +2,17 @@
 //!
 //! Die GUI meldet Anfang und Ende jedes Frames ([`FrameWatch::frame`]). Daraus entstehen:
 //! - `ui.frame_slow`: längster Frame ab [`SLOW_MS`], höchstens einmal je [`REPORT_EVERY`].
-//! - `ui.hang_open`: ein Frame läuft seit [`HANG_MS`] und mehr, gemeldet aus einem Wächter-
-//!   Thread, solange er hängt (sonst sähe man eingefrorene oder abgeschossene Fenster nie).
+//! - `ui stall` (`ui.hang_open`): ein Frame läuft seit [`HANG_MS`] und mehr, gemeldet aus
+//!   einem Wächter-Thread, solange er hängt (sonst sähe man eingefrorene oder abgeschossene
+//!   Fenster nie), mit der laufenden Aktion ([`action`]). Ab [`STACK_MS`] einmal je Hänger
+//!   `ui stall stack` mit dem Stack des UI-Threads, am Ende `ui stall ended` (#583).
 //!
 //! Leerlauf zählt nicht: egui zeichnet ohne Eingabe keine Frames, gemessen wird nur, was
-//! zwischen Anfang und Ende eines Frames liegt.
+//! zwischen Anfang und Ende eines Frames liegt ([`FrameWatch::frame`], [`FrameWatch::busy`]).
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::cell::Cell;
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,6 +20,8 @@ use std::time::{Duration, Instant};
 pub const SLOW_MS: u64 = 100;
 /// Ab dieser Dauer gilt ein laufender Frame als Hänger.
 pub const HANG_MS: u64 = 2000;
+/// Ab dieser Dauer schreibt der Wächter einmal je Hänger den Stack des UI-Threads.
+pub const STACK_MS: u64 = 10_000;
 /// Langsame Frames werden gesammelt und höchstens so oft gemeldet.
 pub const REPORT_EVERY: Duration = Duration::from_secs(1);
 /// So oft geht eine Zusammenfassung raus (Frames, Speicher, Laufzeit), passend zum Upload.
@@ -44,8 +50,13 @@ struct Inner {
 pub struct FrameWatch(Arc<Inner>);
 
 impl FrameWatch {
-    /// Startet den Wächter-Thread für offene Hänger.
+    /// Startet den Wächter-Thread für offene Hänger; er schreibt ins Log.
     pub fn new() -> Self {
+        Self::with_reporter(Report::log)
+    }
+
+    /// Wie [`FrameWatch::new`], die Meldungen des Wächters gehen an `report`.
+    fn with_reporter(report: impl FnMut(Report) + Send + 'static) -> Self {
         let inner = Arc::new(Inner {
             busy_since: AtomicU64::new(0),
             epoch: Instant::now(),
@@ -56,19 +67,34 @@ impl FrameWatch {
         let w = inner.clone();
         let _ = std::thread::Builder::new()
             .name("woa-ui-watch".into())
-            .spawn(move || watchdog(&w.busy_since, w.epoch));
+            .spawn(move || watchdog(&w.busy_since, w.epoch, report));
         Self(inner)
     }
 
     /// Markiert den Beginn eines Frames; das Ende misst der Rückgabewert beim Drop.
     pub fn frame(&self) -> FrameGuard {
-        let now = ms_since(self.0.epoch).max(1);
-        self.0.busy_since.store(now, Ordering::Relaxed);
+        self.mark_busy();
         FrameGuard {
             inner: self.0.clone(),
             start: Instant::now(),
             paused_at_start: PAUSED_TOTAL_MS.load(Ordering::Relaxed),
         }
+    }
+
+    /// Markiert Arbeit des UI-Threads außerhalb des gezeichneten Frames (z. B. `App::logic`
+    /// mit den KI-Werkzeugaufrufen): Der Wächter sieht einen Hänger dort genauso, die
+    /// Frame-Statistik zählt sie nicht.
+    pub fn busy(&self) -> BusyGuard {
+        self.mark_busy();
+        BusyGuard(self.0.clone())
+    }
+
+    fn mark_busy(&self) {
+        ON_UI.with(|c| c.set(true));
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        stack::remember_thread();
+        let now = ms_since(self.0.epoch).max(1);
+        self.0.busy_since.store(now, Ordering::Relaxed);
     }
 
     /// Schickt die Zusammenfassung, wenn [`SUMMARY_EVERY`] um ist; `true` heißt, die App
@@ -278,6 +304,253 @@ mod win {
     }
 }
 
+/// Stack eines hängenden UI-Threads unter Windows x64 (#583), ohne neue Abhängigkeit.
+///
+/// Ablauf wie bei Stichproben-Profilern: Thread anhalten, Register und den belegten Teil
+/// seines Stapels in einen vorher angelegten Puffer kopieren, sofort weiterlaufen lassen.
+/// Solange er steht, läuft hier nichts, was einen Lock nehmen oder Speicher anfordern
+/// könnte (der UI-Thread könnte ihn halten). Danach wird die Kopie mit den Unwind-Tabellen
+/// der Module abgewickelt (`RtlVirtualUnwind`); Zeiger in den Stapel zeigen dafür in die Kopie.
+/// Ausgabe je Frame `modul.dll+0xoffset`: ohne mitgelieferte PDB keine Funktionsnamen, die
+/// Offsets lassen sich mit der PDB desselben Builds auflösen.
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod stack {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// Thread-Id des UI-Threads, 0 = noch kein Frame.
+    static UI_TID: AtomicU32 = AtomicU32::new(0);
+
+    const THREAD_SUSPEND_RESUME: u32 = 0x0002;
+    const THREAD_GET_CONTEXT: u32 = 0x0008;
+    const THREAD_QUERY_INFORMATION: u32 = 0x0040;
+    /// `CONTEXT_AMD64 | CONTROL | INTEGER | FLOATING_POINT` (winnt.h).
+    const CONTEXT_FULL: u32 = 0x0010_000B;
+    /// `GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT`.
+    const UNCHANGED_REFCOUNT: u32 = 0x2;
+    /// `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS`.
+    const FROM_ADDRESS: u32 = 0x4;
+    const MEM_COMMIT: u32 = 0x1000;
+    const PAGE_READWRITE: u32 = 0x04;
+    /// Höchstens so viele Frames.
+    const MAX_FRAMES: usize = 64;
+    /// Höchstens so viel Stapel wird kopiert (Bytes).
+    const MAX_COPY: usize = 512 * 1024;
+    /// Nullen hinter der Kopie, falls das Abwickeln des obersten Frames darüber liest.
+    const PAD: usize = 4096;
+
+    /// `CONTEXT` (winnt.h, x64): 1232 Byte, 16-Byte-ausgerichtet; gelesen über Wort-Indizes.
+    #[repr(C, align(16))]
+    struct Context([u64; 154]);
+    /// `ContextFlags` (u32) liegt bei Byte 0x30 in der unteren Hälfte dieses Worts.
+    const FLAGS: usize = 0x30 / 8;
+    const RSP: usize = 0x98 / 8;
+    const RIP: usize = 0xF8 / 8;
+    /// `Rax` bis `R15`.
+    const GPR: std::ops::Range<usize> = (0x78 / 8)..(0xF8 / 8);
+
+    /// `MEMORY_BASIC_INFORMATION` (winnt.h, x64).
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemInfo {
+        base: usize,
+        allocation_base: usize,
+        allocation_protect: u32,
+        partition_id: u16,
+        region_size: usize,
+        state: u32,
+        protect: u32,
+        kind: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+        fn OpenThread(access: u32, inherit: i32, tid: u32) -> *mut c_void;
+        fn SuspendThread(thread: *mut c_void) -> u32;
+        fn ResumeThread(thread: *mut c_void) -> u32;
+        fn GetThreadContext(thread: *mut c_void, context: *mut Context) -> i32;
+        fn VirtualQuery(address: *const c_void, info: *mut MemInfo, len: usize) -> usize;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn RtlLookupFunctionEntry(
+            pc: u64,
+            image_base: *mut u64,
+            history: *mut c_void,
+        ) -> *mut c_void;
+        fn RtlVirtualUnwind(
+            handler_type: u32,
+            image_base: u64,
+            pc: u64,
+            function_entry: *mut c_void,
+            context: *mut Context,
+            handler_data: *mut *mut c_void,
+            establisher_frame: *mut u64,
+            context_pointers: *mut c_void,
+        ) -> *mut c_void;
+        fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut *mut c_void) -> i32;
+        fn GetModuleFileNameW(module: *mut c_void, name: *mut u16, size: u32) -> u32;
+    }
+
+    /// Id des aufrufenden Threads.
+    #[cfg(test)]
+    pub(super) fn current_tid() -> u32 {
+        // SAFETY: ohne Argumente.
+        unsafe { GetCurrentThreadId() }
+    }
+
+    /// Merkt sich den aufrufenden Thread als UI-Thread.
+    pub(super) fn remember_thread() {
+        // SAFETY: ohne Argumente, liefert nur die eigene Thread-Id.
+        UI_TID.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+    }
+
+    /// Stack des zuletzt gemerkten UI-Threads.
+    pub(super) fn ui_stack() -> Result<Vec<String>, String> {
+        match UI_TID.load(Ordering::Relaxed) {
+            0 => Err("UI-Thread unbekannt".into()),
+            tid => capture(tid),
+        }
+    }
+
+    /// Stack des Threads `tid` (nicht des eigenen), innerste Frames zuerst.
+    pub(super) fn capture(tid: u32) -> Result<Vec<String>, String> {
+        // SAFETY: ohne Argumente.
+        if tid == unsafe { GetCurrentThreadId() } {
+            return Err("eigener Thread".into());
+        }
+        // Puffer vor dem Anhalten anlegen: danach keine Allokation mehr.
+        let mut copy: Vec<u64> = vec![0; (MAX_COPY + PAD) / 8];
+        let mut ctx = Context([0; 154]);
+        ctx.0[FLAGS] = u64::from(CONTEXT_FULL);
+        let access = THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION;
+        // SAFETY: ohne Zeiger; das Handle wird unten genau einmal geschlossen.
+        let thread = unsafe { OpenThread(access, 0, tid) };
+        if thread.is_null() {
+            return Err("Thread lässt sich nicht öffnen".into());
+        }
+        let mut len = 0usize;
+        // SAFETY: `thread` ist gültig. Zwischen Suspend und Resume nur Systemaufrufe und
+        // Kopieren in den fertigen Puffer. `ctx` hat das SDK-Layout und die Ausrichtung.
+        // Gelesen wird nur der Stapel ab `Rsp` bis zum Ende seines Speicherbereichs, den
+        // `VirtualQuery` als zusammenhängend belegt meldet, höchstens `MAX_COPY` Byte.
+        let ok = unsafe {
+            if SuspendThread(thread) == u32::MAX {
+                CloseHandle(thread);
+                return Err("Thread lässt sich nicht anhalten".into());
+            }
+            let ok = GetThreadContext(thread, &raw mut ctx) != 0;
+            if ok {
+                let rsp = ctx.0[RSP] as usize;
+                let mut info = MemInfo::default();
+                let size = std::mem::size_of::<MemInfo>();
+                if VirtualQuery(rsp as *const c_void, &raw mut info, size) != 0
+                    && info.state == MEM_COMMIT
+                    && info.protect == PAGE_READWRITE
+                {
+                    let top = info.base.saturating_add(info.region_size);
+                    len = top.saturating_sub(rsp).min(MAX_COPY) & !7;
+                    std::ptr::copy_nonoverlapping(
+                        rsp as *const u8,
+                        copy.as_mut_ptr().cast::<u8>(),
+                        len,
+                    );
+                }
+            }
+            ResumeThread(thread);
+            CloseHandle(thread);
+            ok
+        };
+        if !ok {
+            return Err("Register nicht lesbar".into());
+        }
+        let addrs = unwind(&mut ctx, &mut copy, len);
+        Ok(addrs.into_iter().map(describe).collect())
+    }
+
+    /// Wickelt die Stapelkopie ab und gibt die Befehlsadressen zurück.
+    fn unwind(ctx: &mut Context, copy: &mut [u64], len: usize) -> Vec<u64> {
+        let lo = ctx.0[RSP];
+        let hi = lo + len as u64;
+        let base = copy.as_ptr() as u64;
+        let end = base + len as u64;
+        let moved = |v: u64| {
+            if (lo..hi).contains(&v) {
+                v - lo + base
+            } else {
+                v
+            }
+        };
+        for w in &mut copy[..len / 8] {
+            *w = moved(*w);
+        }
+        for r in GPR {
+            ctx.0[r] = moved(ctx.0[r]);
+        }
+        let mut out = Vec::new();
+        while out.len() < MAX_FRAMES {
+            let pc = ctx.0[RIP];
+            if pc == 0 {
+                break;
+            }
+            out.push(pc);
+            let sp = ctx.0[RSP];
+            if sp < base || sp + 8 > end {
+                break;
+            }
+            let mut image = 0u64;
+            let history = std::ptr::null_mut();
+            // SAFETY: liest nur die Unwind-Tabellen der geladenen Module; `pc` darf beliebig sein.
+            let entry = unsafe { RtlLookupFunctionEntry(pc, &raw mut image, history) };
+            if entry.is_null() {
+                // Blattfunktion ohne Tabelle: Rücksprungadresse liegt oben auf dem Stapel.
+                // SAFETY: `sp` liegt mit 8 Byte in der Kopie (oben geprüft).
+                ctx.0[RIP] = unsafe { *(sp as *const u64) };
+                ctx.0[RSP] = sp + 8;
+            } else {
+                let mut data = std::ptr::null_mut();
+                let mut frame = 0u64;
+                // SAFETY: `entry` gehört zu `pc`, `ctx` hat das SDK-Layout; Stapelzeiger und
+                // Frame-Register zeigen in die Kopie, hinter der `PAD` Nullen liegen.
+                unsafe {
+                    RtlVirtualUnwind(
+                        0,
+                        image,
+                        pc,
+                        entry,
+                        &raw mut *ctx,
+                        &raw mut data,
+                        &raw mut frame,
+                        std::ptr::null_mut(),
+                    );
+                }
+            }
+            // Abwickeln geht nur nach oben; sonst sind die Daten Unsinn.
+            if ctx.0[RSP] <= sp {
+                break;
+            }
+        }
+        out
+    }
+
+    /// `modul+0xoffset` für eine Befehlsadresse; nur der Dateiname, kein Pfad.
+    fn describe(pc: u64) -> String {
+        let mut module = std::ptr::null_mut();
+        let flags = FROM_ADDRESS | UNCHANGED_REFCOUNT;
+        // SAFETY: Mit FROM_ADDRESS ist `name` eine Adresse, kein Text; ohne Referenzzählung
+        // muss nichts freigegeben werden.
+        let ok = unsafe { GetModuleHandleExW(flags, pc as *const u16, &raw mut module) };
+        if ok == 0 || module.is_null() {
+            return format!("0x{pc:x}");
+        }
+        let mut name = [0u16; 260];
+        // SAFETY: `name` fasst 260 Zeichen, so viele dürfen geschrieben werden.
+        let n = unsafe { GetModuleFileNameW(module, name.as_mut_ptr(), 260) } as usize;
+        let path = String::from_utf16_lossy(&name[..n.min(name.len())]);
+        let file = path.rsplit(['\\', '/']).next().unwrap_or("?");
+        format!("{file}+0x{:x}", pc.wrapping_sub(module as u64))
+    }
+}
+
 impl Inner {
     fn end(&self, took: Duration) {
         self.busy_since.store(0, Ordering::Relaxed);
@@ -327,6 +600,111 @@ impl Drop for FrameGuard {
     }
 }
 
+/// Beendet beim Drop die Arbeit, die [`FrameWatch::busy`] begonnen hat.
+pub struct BusyGuard(Arc<Inner>);
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.busy_since.store(0, Ordering::Relaxed);
+    }
+}
+
+/// So viele verschachtelte Aktionen merkt sich der Wächter.
+const ACTION_DEPTH: usize = 8;
+/// So viele verschiedene Aktionsnamen werden gemerkt (jeder lebt bis zum Prozessende).
+const MAX_ACTION_NAMES: usize = 128;
+
+/// Indizes in [`ACTION_NAMES`] (1-basiert, 0 = unbekannt) je Verschachtelungstiefe.
+static ACTIONS: [AtomicUsize; ACTION_DEPTH] = [const { AtomicUsize::new(0) }; ACTION_DEPTH];
+/// Anzahl gerade laufender Aktionen des UI-Threads.
+static ACTIONS_OPEN: AtomicUsize = AtomicUsize::new(0);
+/// Alle bisher genutzten Aktionsnamen; der Index steht atomar in [`ACTIONS`].
+static ACTION_NAMES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+thread_local! {
+    /// Dieser Thread ist der UI-Thread (hat einen Frame gemeldet).
+    static ON_UI: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Index von `name` in [`ACTION_NAMES`] (1-basiert), 0 wenn die Liste voll ist.
+fn intern(name: &str) -> usize {
+    let Ok(mut names) = ACTION_NAMES.lock() else {
+        return 0;
+    };
+    if let Some(i) = names.iter().position(|n| *n == name) {
+        return i + 1;
+    }
+    if names.len() >= MAX_ACTION_NAMES {
+        return 0;
+    }
+    names.push(Box::leak(name.to_owned().into_boxed_str()));
+    names.len()
+}
+
+/// Laufende Aktion des UI-Threads, solange der Wert lebt; meldet der Wächter einen Hänger,
+/// nennt er sie (`MCP analyze`, `Projekt laden`, `Graph neu bauen` …). Verschachtelt sich;
+/// außerhalb des UI-Threads tut es nichts. Kein Inhalt hinein (keine Pfade, keine Titel).
+#[must_use = "die Aktion gilt nur, solange der Wert lebt"]
+pub struct ActionGuard {
+    active: bool,
+    /// Nur im Thread beenden, der die Aktion begonnen hat.
+    _thread: PhantomData<*const ()>,
+}
+
+/// Beginnt eine Aktion (siehe [`ActionGuard`]).
+pub fn action(name: &str) -> ActionGuard {
+    if !ON_UI.with(Cell::get) {
+        return ActionGuard {
+            active: false,
+            _thread: PhantomData,
+        };
+    }
+    let depth = ACTIONS_OPEN.load(Ordering::Relaxed);
+    if let Some(slot) = ACTIONS.get(depth) {
+        slot.store(intern(name), Ordering::Relaxed);
+    }
+    ACTIONS_OPEN.store(depth + 1, Ordering::Release);
+    ActionGuard {
+        active: true,
+        _thread: PhantomData,
+    }
+}
+
+impl Drop for ActionGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let depth = ACTIONS_OPEN.load(Ordering::Relaxed);
+            ACTIONS_OPEN.store(depth.saturating_sub(1), Ordering::Release);
+        }
+    }
+}
+
+/// Die laufenden Aktionen des UI-Threads, äußerste zuerst.
+fn current_actions() -> Vec<&'static str> {
+    let depth = ACTIONS_OPEN.load(Ordering::Acquire).min(ACTION_DEPTH);
+    let Ok(names) = ACTION_NAMES.lock() else {
+        return Vec::new();
+    };
+    ACTIONS[..depth]
+        .iter()
+        .map(|a| {
+            let i = a.load(Ordering::Relaxed);
+            i.checked_sub(1)
+                .and_then(|i| names.get(i).copied())
+                .unwrap_or("?")
+        })
+        .collect()
+}
+
+/// Aktionen als Text fürs Log: `MCP analyze > Graph neu bauen`, ohne Aktion `-`.
+fn actions_text(actions: &[&str]) -> String {
+    if actions.is_empty() {
+        "-".into()
+    } else {
+        actions.join(" > ")
+    }
+}
+
 fn ms_since(epoch: Instant) -> u64 {
     epoch.elapsed().as_millis() as u64
 }
@@ -355,60 +733,187 @@ impl Drop for PauseGuard {
     }
 }
 
+/// Ereignis des Wächters, in ms.
+#[derive(Debug, PartialEq, Eq)]
+enum Ev {
+    /// Ein Frame hängt seit so vielen ms (ab [`HANG_MS`], danach alle 10 s).
+    Stall(u64),
+    /// Der Hänger dauert [`STACK_MS`]: jetzt einmal den Stack holen.
+    Stack(u64),
+    /// Der gemeldete Hänger ist vorbei, er dauerte so lange.
+    Ended(u64),
+}
+
 /// Zustand des Wächters: meldet einen laufenden Hänger einmal ab [`HANG_MS`] und danach
-/// alle 10 s erneut. Reine Rechnung, damit sie ohne Uhr testbar ist.
+/// alle 10 s erneut, ab [`STACK_MS`] einmal den Stack, am Ende die Gesamtdauer.
+/// Reine Rechnung, damit sie ohne Uhr testbar ist.
 struct Dog {
-    reported_for: u64,
+    /// Beginn des beobachteten Frames in ms seit `epoch`, 0 = keiner.
+    start: u64,
     next_at: u64,
     /// Ende der letzten Pause in ms seit `epoch`: davor zählt ein Frame nicht.
     floor: u64,
+    /// Beginn des gemeldeten Hängers, `None` = keiner gemeldet.
+    stalled_from: Option<u64>,
+    stack_done: bool,
 }
 
 impl Dog {
     fn new() -> Self {
         Self {
-            reported_for: 0,
+            start: 0,
             next_at: HANG_MS,
             floor: 0,
+            stalled_from: None,
+            stack_done: false,
         }
+    }
+
+    /// Beendet einen gemeldeten Hänger und setzt die Schwellen zurück.
+    fn reset(&mut self, now: u64, out: &mut Vec<Ev>) {
+        if let Some(from) = self.stalled_from.take() {
+            out.push(Ev::Ended(now.saturating_sub(from)));
+        }
+        self.next_at = HANG_MS;
+        self.stack_done = false;
     }
 
     /// Ein Schritt: `now` und `start` in ms seit `epoch` (`start` 0 = kein Frame),
-    /// `paused` = eine Messpause läuft. Gibt die offene Dauer zurück, wenn zu melden ist.
-    fn tick(&mut self, now: u64, start: u64, paused: bool) -> Option<u64> {
+    /// `paused` = eine Messpause läuft. Gibt zurück, was zu melden ist.
+    fn tick(&mut self, now: u64, start: u64, paused: bool) -> Vec<Ev> {
+        let mut out = Vec::new();
         if paused {
             self.floor = now;
         }
-        if start == 0 {
-            self.reported_for = 0;
-            self.next_at = HANG_MS;
-            return None;
+        if start != self.start {
+            self.start = start;
+            self.reset(now, &mut out);
         }
-        if start != self.reported_for {
-            self.reported_for = start;
-            self.next_at = HANG_MS;
+        if start == 0 {
+            return out;
         }
         if paused {
-            self.next_at = HANG_MS;
-            return None;
+            self.reset(now, &mut out);
+            return out;
         }
-        let open = now.saturating_sub(start.max(self.floor));
+        let from = start.max(self.floor);
+        let open = now.saturating_sub(from);
         if open >= self.next_at {
             self.next_at = open + 10_000;
-            return Some(open);
+            self.stalled_from.get_or_insert(from);
+            out.push(Ev::Stall(open));
         }
-        None
+        if open >= STACK_MS && self.stalled_from.is_some() && !self.stack_done {
+            self.stack_done = true;
+            out.push(Ev::Stack(open));
+        }
+        out
     }
 }
 
-fn watchdog(busy_since: &AtomicU64, epoch: Instant) {
+/// Meldung des Wächters; [`Report::log`] schreibt sie ins Log.
+#[derive(Debug)]
+enum Report {
+    /// `WARN ui stall`: hängt seit `ms`, mit den laufenden Aktionen.
+    Stall {
+        /// Offene Dauer.
+        ms: u64,
+        /// Laufende Aktionen, äußerste zuerst.
+        actions: Vec<&'static str>,
+    },
+    /// `WARN ui stall stack`: Stack des UI-Threads, oder warum es keinen gibt.
+    Stack {
+        ms: u64,
+        actions: Vec<&'static str>,
+        frames: Result<Vec<String>, String>,
+    },
+    /// `INFO ui stall ended`: Gesamtdauer und die Aktion, die beim ersten Melden lief.
+    Ended {
+        /// Gesamtdauer.
+        ms: u64,
+        /// Aktionen beim ersten Melden.
+        actions: Vec<&'static str>,
+    },
+}
+
+impl Report {
+    fn log(self) {
+        match self {
+            Self::Stall { ms, actions } => tracing::warn!(
+                art = "ui.hang_open",
+                wert = ms,
+                action = %actions_text(&actions),
+                "ui stall"
+            ),
+            // Modulnamen und Adressen bleiben lokal (Datei und Protokoll), nie im Upload.
+            Self::Stack {
+                ms,
+                actions,
+                frames,
+            } => {
+                let stack = match frames {
+                    Ok(f) => f.join("\n"),
+                    Err(why) => format!("nicht verfügbar: {why}"),
+                };
+                tracing::warn!(
+                    target: crate::LOCAL_TARGET,
+                    ms,
+                    action = %actions_text(&actions),
+                    stack = %stack,
+                    "ui stall stack"
+                );
+            }
+            Self::Ended { ms, actions } => tracing::info!(
+                art = "ui.stall_ended",
+                wert = ms,
+                action = %actions_text(&actions),
+                "ui stall ended"
+            ),
+        }
+    }
+}
+
+/// Stack des UI-Threads für `ui stall stack`.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn ui_stack() -> Result<Vec<String>, String> {
+    stack::ui_stack()
+}
+
+/// Linux/macOS: Einen fremden Thread anhalten und auslesen ginge nur per Signal, und im
+/// Signal-Handler ist ein Backtrace nicht sicher (Allokation, Locks). Dort nennt das Log die
+/// laufenden Aktionen, der native Stack fehlt.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn ui_stack() -> Result<Vec<String>, String> {
+    Err("nur unter Windows x64".into())
+}
+
+fn watchdog(busy_since: &AtomicU64, epoch: Instant, mut report: impl FnMut(Report)) {
     let mut dog = Dog::new();
+    // Aktion beim ersten Melden; `ui stall ended` nennt sie, auch wenn sie schon vorbei ist.
+    let mut first: Vec<&'static str> = Vec::new();
     loop {
         std::thread::sleep(Duration::from_millis(250));
         let start = busy_since.load(Ordering::Relaxed);
         let paused = PAUSED.load(Ordering::Relaxed) > 0;
-        if let Some(open) = dog.tick(ms_since(epoch), start, paused) {
-            tracing::warn!(art = "ui.hang_open", wert = open, "ui frame hangs");
+        for ev in dog.tick(ms_since(epoch), start, paused) {
+            match ev {
+                Ev::Stall(ms) => {
+                    let actions = current_actions();
+                    if first.is_empty() {
+                        first.clone_from(&actions);
+                    }
+                    report(Report::Stall { ms, actions });
+                }
+                Ev::Stack(ms) => report(Report::Stack {
+                    ms,
+                    actions: current_actions(),
+                    frames: ui_stack(),
+                }),
+                Ev::Ended(ms) => report(Report::Ended {
+                    ms,
+                    actions: std::mem::take(&mut first),
+                }),
+            }
         }
     }
 }
@@ -493,13 +998,33 @@ mod tests {
         assert_eq!(w.0.stats.lock().unwrap().0.frames, 1);
     }
 
+    /// Keine Meldung.
+    const NONE: [Ev; 0] = [];
+
     #[test]
     fn a_frame_open_for_long_is_reported_then_every_ten_seconds() {
         let mut d = Dog::new();
-        assert_eq!(d.tick(1_000, 100, false), None);
-        assert_eq!(d.tick(2_100, 100, false), Some(2_000));
-        assert_eq!(d.tick(5_000, 100, false), None);
-        assert_eq!(d.tick(12_200, 100, false), Some(12_100));
+        assert_eq!(d.tick(1_000, 100, false), NONE);
+        assert_eq!(d.tick(2_100, 100, false), [Ev::Stall(2_000)]);
+        assert_eq!(d.tick(5_000, 100, false), NONE);
+        // Ab 10 s einmal der Stack, beim nächsten Melden nicht wieder.
+        assert_eq!(d.tick(10_200, 100, false), [Ev::Stack(10_100)]);
+        assert_eq!(d.tick(12_200, 100, false), [Ev::Stall(12_100)]);
+        assert_eq!(d.tick(22_300, 100, false), [Ev::Stall(22_200)]);
+        // Frame fertig: Ende mit Gesamtdauer, danach Ruhe.
+        assert_eq!(d.tick(22_550, 0, false), [Ev::Ended(22_450)]);
+        assert_eq!(d.tick(22_800, 0, false), NONE);
+    }
+
+    #[test]
+    fn a_short_frame_ends_without_a_message() {
+        let mut d = Dog::new();
+        assert_eq!(d.tick(1_000, 100, false), NONE);
+        assert_eq!(d.tick(1_250, 0, false), NONE);
+        // Der nächste Frame beginnt von vorn, ein neuer Hänger wird wieder gemeldet.
+        assert_eq!(d.tick(1_500, 1_400, false), NONE);
+        assert_eq!(d.tick(3_500, 1_400, false), [Ev::Stall(2_100)]);
+        assert_eq!(d.tick(3_750, 3_600, false), [Ev::Ended(2_350)]);
     }
 
     #[test]
@@ -507,13 +1032,75 @@ mod tests {
         let mut d = Dog::new();
         // Frame beginnt bei 100 ms, der Dialog steht 20 s offen.
         for now in (250..20_000).step_by(250) {
-            assert_eq!(d.tick(now, 100, true), None, "bei {now} ms");
+            assert_eq!(d.tick(now, 100, true), NONE, "bei {now} ms");
         }
         // Dialog zu: ab hier zählt ein Frame von vorn.
-        assert_eq!(d.tick(20_250, 100, false), None);
+        assert_eq!(d.tick(20_250, 100, false), NONE);
         // Letzte Pause-Messung bei 19 750 ms: ab dort läuft die Uhr, 2 s später ein Hänger.
-        assert_eq!(d.tick(21_700, 100, false), None);
-        assert_eq!(d.tick(21_800, 100, false), Some(2_050));
+        assert_eq!(d.tick(21_700, 100, false), NONE);
+        assert_eq!(d.tick(21_800, 100, false), [Ev::Stall(2_050)]);
+    }
+
+    #[test]
+    fn actions_nest_and_only_count_on_the_ui_thread() {
+        // Ein fremder Thread setzt nichts.
+        std::thread::spawn(|| assert!(!action("fremd").active))
+            .join()
+            .unwrap();
+        assert_eq!(actions_text(&[]), "-");
+        assert_eq!(actions_text(&["MCP analyze", "Graph"]), "MCP analyze > Graph");
+        assert_eq!(intern("Projekt laden"), intern("Projekt laden"));
+    }
+
+    /// Fertig-Kriterium von #583: Ein künstlicher Schlaf im UI-Thread ergibt `ui stall` mit
+    /// der laufenden Aktion und danach `ui stall ended`.
+    #[test]
+    fn a_sleep_in_the_ui_thread_is_reported_with_its_action() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let w = FrameWatch::with_reporter(move |r| {
+            let _ = tx.send(r);
+        });
+        {
+            let _frame = w.frame();
+            let _outer = action("Test-Hänger");
+            let _inner = action("Graph neu bauen");
+            std::thread::sleep(Duration::from_millis(HANG_MS + 1_500));
+        }
+        let wait = Duration::from_secs(30);
+        let Report::Stall { ms, actions } = rx.recv_timeout(wait).unwrap() else {
+            panic!("erst ui stall erwartet");
+        };
+        assert!(ms >= HANG_MS, "{ms}");
+        assert_eq!(actions, ["Test-Hänger", "Graph neu bauen"]);
+        let Report::Ended { ms, actions } = rx.recv_timeout(wait).unwrap() else {
+            panic!("dann ui stall ended erwartet");
+        };
+        assert!(ms >= HANG_MS, "{ms}");
+        assert_eq!(actions, ["Test-Hänger", "Graph neu bauen"]);
+    }
+
+    /// Unter Windows x64 kommt der Stack eines wartenden Threads samt Frames im eigenen Modul.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn windows_reads_the_stack_of_a_waiting_thread() {
+        let (tid_tx, tid_rx) = std::sync::mpsc::channel();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let t = std::thread::spawn(move || {
+            tid_tx.send(stack::current_tid()).unwrap();
+            let _ = stop_rx.recv();
+        });
+        let tid = tid_rx.recv().unwrap();
+        let frames = stack::capture(tid).unwrap();
+        stop_tx.send(()).unwrap();
+        t.join().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.file_name().unwrap().to_string_lossy().to_lowercase();
+        assert!(frames.len() >= 2, "{frames:?}");
+        assert!(
+            frames.iter().any(|f| f.to_lowercase().starts_with(&exe)),
+            "{exe} fehlt in {frames:?}"
+        );
+        assert!(stack::capture(stack::current_tid()).is_err());
     }
 
     #[test]

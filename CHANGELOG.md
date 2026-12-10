@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.52 — 2026-12-10
+
+- **Hänger der Oberfläche sagen, woran sie hängen (#583):** Steht der UI-Thread länger als 2 s, schreibt WOA `WARN ui stall` mit Dauer und der laufenden Aktion (`MCP analyze`, `Projekt laden`, `Graph neu bauen`, `Bank laden` …), ab 10 s einmal je Hänger `ui stall stack` mit dem Stack des UI-Threads (Windows x64: `modul+0xoffset` je Frame; Linux: nur die Aktionen, ein fremder Thread lässt sich dort nicht sicher auslesen) und am Ende `INFO ui stall ended` mit der Gesamtdauer. Neu überwacht wird auch die Arbeit vor dem Zeichnen (`App::logic`): Dort laufen die KI-Werkzeugaufrufe, die bisher still hängen konnten (#579).
+
 ## 0.42.51 — 2026-12-07
 
 - **Wöchentlicher deny-Lauf (#628):** `serde_json` auf 1.0.157 (RUSTSEC-2026-0649: ungeprüftes JSON über `RawValue`; RUSTSEC-2026-0650: Stapelüberlauf bei bösartiger Eingabe) und `pin-project-lite` auf 0.2.19 (0.2.17 wurde zurückgezogen).
