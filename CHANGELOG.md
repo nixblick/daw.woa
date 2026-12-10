@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.53 — 2026-12-10
+
+- **Audio-Aussetzer und Callback-Last werden gemessen (#582):** Jeder Ausgabestrom (Player, Radio, Vorhören, Zusatzgeräte) misst im Audio-Callback lock-frei seine Laufzeit gegen die Pufferzeit. Ein Aussetzer ist ein Callback, der länger brauchte als sein Puffer, oder ein Unterlauf, den der Treiber meldet. Alle 2 min steht je Ausgang eine Zeile `audio summary` im Log (`xruns`, `cb_avg_pct`, `cb_max_pct`, `buffer_frames`, `rate`, Gerät); bei einem Aussetzer sofort und danach höchstens alle 10 s `WARN audio xrun` mit Abspielposition in Beats und der Zahl aktiver Spuren und Inserts. Das neue MCP-Werkzeug `engine_status` (nur lesend, Live-Modus) liefert dieselben Zahlen, damit ein Agent Knacksen selbst prüfen kann (#579).
+
 ## 0.42.51 — 2026-12-07
 
 - **Wöchentlicher deny-Lauf (#628):** `serde_json` auf 1.0.157 (RUSTSEC-2026-0649: ungeprüftes JSON über `RawValue`; RUSTSEC-2026-0650: Stapelüberlauf bei bösartiger Eingabe) und `pin-project-lite` auf 0.2.19 (0.2.17 wurde zurückgezogen).
