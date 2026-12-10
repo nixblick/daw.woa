@@ -1048,7 +1048,10 @@ mod tests {
             .join()
             .unwrap();
         assert_eq!(actions_text(&[]), "-");
-        assert_eq!(actions_text(&["MCP analyze", "Graph"]), "MCP analyze > Graph");
+        assert_eq!(
+            actions_text(&["MCP analyze", "Graph"]),
+            "MCP analyze > Graph"
+        );
         assert_eq!(intern("Projekt laden"), intern("Projekt laden"));
     }
 
