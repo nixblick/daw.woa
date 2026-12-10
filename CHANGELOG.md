@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.54 — 2026-12-11
+
+- **Sicherheit: KI-Server „Netzwerk“ liest auch sonst nur Projekt- und WOA-Datenordner (#608):** 0.42.47 hat `import_audio` im Netzwerk-Modus auf diese beiden Ordner begrenzt. Dieselbe Grenze gilt jetzt für die übrigen Werkzeuge, die einen Pfad vom Client lesen: `build_playlist` (Dateien), `list_samples` mit `folder`, `run_order` mit `radio_json` und `stream_status` mit `data_dir`. Ein Ordner oder eine Datei außerhalb wird abgelehnt, bevor etwas gelesen wird; die Meldung nennt beide Ordner und den SSH-Tunnel. Lokal (stdio, „nur dieser Rechner“, Live-Modus der App) bleibt alles wie bisher. Test `network_mode_limits_other_read_paths`.
+
 ## 0.42.51 — 2026-12-07
 
 - **Wöchentlicher deny-Lauf (#628):** `serde_json` auf 1.0.157 (RUSTSEC-2026-0649: ungeprüftes JSON über `RawValue`; RUSTSEC-2026-0650: Stapelüberlauf bei bösartiger Eingabe) und `pin-project-lite` auf 0.2.19 (0.2.17 wurde zurückgezogen).
