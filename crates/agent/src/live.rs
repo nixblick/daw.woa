@@ -59,6 +59,8 @@ impl Drop for Loan {
 
 struct LoanRequest {
     give: tokio::sync::oneshot::Sender<Loan>,
+    /// Werkzeugname für den Hänger-Wächter der App (#583).
+    tool: String,
 }
 
 /// GUI-Seite: nimmt die Leihwünsche der Werkzeugaufrufe an.
@@ -76,6 +78,8 @@ impl LiveDesk {
     pub fn serve_pending(&self, session: &mut Session, dir: &Path) -> usize {
         let mut served = 0;
         while let Ok(req) = self.rx.try_recv() {
+            // Hängt die App, solange das Werkzeug läuft, nennt der Wächter es (#583).
+            let _action = woa_telemetry::action(&format!("MCP {}", req.tool));
             let (back, back_rx) = mpsc::channel();
             let loan = Loan {
                 session: Some(std::mem::replace(session, Session::new(""))),
@@ -178,6 +182,67 @@ impl OutputLevels {
     }
 }
 
+/// Name des lesenden Werkzeugs für Callback-Last und Aussetzer der Ausgänge (#582).
+pub const ENGINE_STATUS_TOOL: &str = "engine_status";
+
+/// Antwort von [`ENGINE_STATUS_TOOL`]: je Ausgang, den dieser Prozess geöffnet hat
+/// (`player`, `radio`, `pfl` …), Gerät, Rate, Puffer, Aussetzer und Callback-Last. Liest nur
+/// die Atomics der Engine ([`woa_engine::load`]); der Audio-Thread merkt nichts davon.
+pub fn engine_status() -> serde_json::Value {
+    use woa_engine::load::pct;
+    let outputs = woa_engine::load::outputs();
+    let xruns: u64 = outputs.iter().map(|o| o.load.snapshot().xruns()).sum();
+    let list: Vec<serde_json::Value> = outputs
+        .iter()
+        .map(|o| {
+            let s = o.load.snapshot();
+            serde_json::json!({
+                "output": o.label,
+                "device": o.device,
+                "rate": s.rate,
+                "buffer_frames": s.frames,
+                "buffer_ms": buffer_ms(s.frames, s.rate),
+                "callbacks": s.callbacks,
+                "xruns": s.xruns(),
+                "late_callbacks": s.late,
+                "driver_underruns": s.driver,
+                "cb_avg_pct": pct(s.avg_permille()),
+                "cb_max_pct": pct(s.max_permille),
+                "cb_last_pct": pct(s.last_permille),
+            })
+        })
+        .collect();
+    serde_json::json!({ "xruns_total": xruns, "outputs": list })
+}
+
+/// Pufferzeit in ms mit zwei Nachkommastellen, `None` ohne Rate.
+fn buffer_ms(frames: u64, rate: u32) -> Option<f64> {
+    if rate == 0 {
+        return None;
+    }
+    let ms = frames as f64 * 1000.0 / f64::from(rate);
+    Some((ms * 100.0).round() / 100.0)
+}
+
+/// Beschreibung von [`ENGINE_STATUS_TOOL`] (nur im Live-Modus, die App muss laufen).
+fn engine_status_tool() -> Tool {
+    let schema = serde_json::json!({ "type": "object", "properties": {} });
+    let schema = match schema {
+        serde_json::Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    };
+    Tool::new(
+        ENGINE_STATUS_TOOL,
+        "Read-only: audio engine health of the running WOA app per output (player, radio, \
+         pfl ...): device, sample rate, buffer_frames/buffer_ms of the last callback, xruns \
+         (late_callbacks = callback took longer than its buffer, plus driver_underruns), \
+         callback load in percent of the buffer time (cb_avg_pct since open, cb_max_pct since \
+         the last 2-minute summary, cb_last_pct). Use it to check for dropouts and crackles. \
+         Changes nothing.",
+        schema,
+    )
+}
+
 /// Beschreibung des lesenden Werkzeugs (nur im Live-Modus, die App muss laufen).
 fn output_levels_tool() -> Tool {
     let schema = serde_json::json!({ "type": "object", "properties": {} });
@@ -253,10 +318,11 @@ impl LiveAgent {
         }
     }
 
-    async fn borrow(&self) -> Result<Loan, String> {
+    async fn borrow(&self, tool: &str) -> Result<Loan, String> {
         let (give, got) = tokio::sync::oneshot::channel();
+        let tool = tool.to_owned();
         self.tx
-            .send(LoanRequest { give })
+            .send(LoanRequest { give, tool })
             .map_err(|_| "Die WOA-App ist geschlossen".to_string())?;
         (self.wake)();
         match tokio::time::timeout(LOAN_WAIT, got).await {
@@ -330,6 +396,7 @@ impl ServerHandler for LiveAgent {
         let mut list = self.catalog.list_tools(request, context).await?;
         if list.next_cursor.is_none() {
             list.tools.push(output_levels_tool());
+            list.tools.push(engine_status_tool());
         }
         Ok(list)
     }
@@ -337,6 +404,9 @@ impl ServerHandler for LiveAgent {
     fn get_tool(&self, name: &str) -> Option<Tool> {
         if name == OUTPUT_LEVELS_TOOL {
             return Some(output_levels_tool());
+        }
+        if name == ENGINE_STATUS_TOOL {
+            return Some(engine_status_tool());
         }
         self.catalog.get_tool(name)
     }
@@ -416,11 +486,15 @@ impl LiveAgent {
             // Nur lesen: keine Leihe der Sitzung, kein Rückgängig-Schritt.
             return Ok(text_result(true, self.levels.snapshot().to_string()));
         }
+        if request.name == ENGINE_STATUS_TOOL {
+            // Nur lesen wie `output_levels` (#582).
+            return Ok(text_result(true, engine_status().to_string()));
+        }
         if sessionless(&request.name) {
             // Die Decks leben in der App; die Projektsitzung bleibt, wo sie ist.
             return self.catalog.call_tool(request, context).await;
         }
-        let loan = match self.borrow().await {
+        let loan = match self.borrow(&request.name).await {
             Ok(l) => l,
             Err(e) => return Ok(text_result(false, e)),
         };
