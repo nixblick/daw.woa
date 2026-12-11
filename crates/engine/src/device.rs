@@ -423,11 +423,14 @@ pub type PairsRender = Box<dyn FnMut(&mut [PairBuf], usize) + Send>;
 /// Latenz für den Latenzausgleich der Aufnahme. Hat das Gerät weniger als `2 * pairs`
 /// Kanäle (bei `pairs == 1` genügt ein Kanal), kommt [`DeviceError::TooFewChannels`].
 /// Unter Windows keine feste Puffergröße (WASAPI geteilt), siehe [`start_output_aux`].
+///
+/// `load` bekommt je Callback Laufzeit, Frames und Rate (#582), nur Atomics.
 pub fn start_pairs_output(
     config: &OutputConfig,
     pairs: usize,
     master: bool,
     mut render: PairsRender,
+    load: Arc<crate::load::CallbackLoad>,
     on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream, DeviceError> {
     let pairs = pairs.max(1);
@@ -447,9 +450,11 @@ pub fn start_pairs_output(
             return Err(DeviceError::TooFewChannels(stream_config.channels));
         }
         let mut bufs: Vec<PairBuf> = (0..pairs).map(|_| PairBuf::new(SCRATCH_FRAMES)).collect();
+        let rate = stream_config.sample_rate;
         let stream = device.build_output_stream(
             stream_config,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                let started = Instant::now();
                 if master {
                     let ts = info.timestamp();
                     let d = ts.playback.duration_since(ts.callback);
@@ -464,6 +469,7 @@ pub fn start_pairs_output(
                     render(&mut bufs, frames);
                     interleave_pairs(chunk, channels, &bufs, frames);
                 }
+                load.record(started.elapsed(), data.len() / channels, rate);
             },
             on_error,
             None,
@@ -654,6 +660,8 @@ pub struct ManagedOutput {
     label: &'static str,
     config: OutputConfig,
     rate: u32,
+    /// Last und Aussetzer dieses Ausgangs (#582), bleibt über das Neuöffnen.
+    load: Arc<crate::load::CallbackLoad>,
     pairs: usize,
     master: bool,
     render: Arc<Mutex<PairsRender>>,
@@ -691,11 +699,14 @@ impl ManagedOutput {
         render: PairsRender,
         on_error: impl FnMut(cpal::Error) + Send + 'static,
     ) -> Result<Self, DeviceError> {
-        let rate = probe_output(config)?.rate;
+        let probe = probe_output(config)?;
+        let rate = probe.rate;
+        let device = woa_telemetry::short_device(&probe.name);
         let mut me = Self {
             label,
             config: config.clone(),
             rate,
+            load: crate::load::register(label, &device),
             pairs,
             master,
             render: Arc::new(Mutex::new(render)),
@@ -751,13 +762,19 @@ impl ManagedOutput {
             }
         });
         let sink = Arc::clone(&self.sink);
+        let load = Arc::clone(&self.load);
+        let xruns = Arc::clone(&self.load);
         let on_error = move |e: cpal::Error| {
+            if is_xrun(&e) {
+                xruns.count_driver_xrun();
+            }
             health.report(&e);
             if let Ok(mut f) = sink.try_lock() {
                 f(e);
             }
         };
-        let stream = start_pairs_output(&self.config, self.pairs, self.master, render, on_error)?;
+        let (pairs, master) = (self.pairs, self.master);
+        let stream = start_pairs_output(&self.config, pairs, master, render, load, on_error)?;
         if self.paused {
             stream.pause()?;
         }

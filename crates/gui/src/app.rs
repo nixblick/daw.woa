@@ -300,6 +300,10 @@ pub struct WoaApp {
     about_open: bool,
     /// Misst langsame Frames und Hänger für die Telemetrie (nur Dauer).
     frame_watch: woa_telemetry::FrameWatch,
+    /// `WARN audio xrun` je Ausgang höchstens alle 10 s (#582).
+    xrun_gates: std::collections::HashMap<&'static str, crate::xrun::XrunGate>,
+    /// Zählerstand je Ausgang bei der letzten `audio summary` (#582).
+    audio_prev: std::collections::HashMap<&'static str, woa_engine::load::LoadSnapshot>,
     protokoll: crate::protokoll::ProtokollWindow,
     /// Fenster Einstellungen (Fassung 7: Bereiche, Filter).
     settings: crate::settings::SettingsWindow,
@@ -668,6 +672,8 @@ impl WoaApp {
             themed: None,
             about_open: false,
             frame_watch: woa_telemetry::FrameWatch::new(),
+            xrun_gates: Default::default(),
+            audio_prev: Default::default(),
             protokoll: Default::default(),
             settings: Default::default(),
             service_keys: Default::default(),
@@ -1944,11 +1950,89 @@ impl WoaApp {
         metric("project.dirty", u64::from(self.state.session().is_dirty()));
         metric("ui.zoom_pct", (self.zoom * 100.0) as u64);
         metric("player.open", u64::from(self.player.is_some()));
+        self.audio_summary();
         if let Some(r) = &self.radio {
             metric("radio.underruns_total", r.underruns());
             metric("radio.link_faults_total", r.link_faults());
             metric("radio.pult_faults_total", r.pult_faults());
             metric("radio.mic_faults_total", r.mic_faults());
+        }
+    }
+}
+
+impl WoaApp {
+    /// `audio summary` je Ausgang mit Callbacks seit der letzten Zeile (#582): Aussetzer,
+    /// Callback-Last in Prozent der Pufferzeit (Mittel und Spitze), Puffer, Rate, Gerät.
+    fn audio_summary(&mut self) {
+        use woa_engine::load::pct;
+        let (mut xruns_all, mut avg_top, mut max_top) = (0u64, 0u64, 0u64);
+        for o in woa_engine::load::outputs() {
+            let s = o.load.snapshot();
+            let max = o.load.take_max();
+            let prev = self.audio_prev.insert(o.label, s).unwrap_or_default();
+            let callbacks = s.callbacks.saturating_sub(prev.callbacks);
+            if callbacks == 0 {
+                continue;
+            }
+            let xruns = s.xruns().saturating_sub(prev.xruns());
+            let avg = s.avg_permille_since(&prev);
+            xruns_all += xruns;
+            avg_top = avg_top.max(avg);
+            max_top = max_top.max(max);
+            tracing::info!(
+                output = o.label,
+                xruns,
+                xruns_total = s.xruns(),
+                late = s.late.saturating_sub(prev.late),
+                driver = s.driver.saturating_sub(prev.driver),
+                cb_avg_pct = pct(avg),
+                cb_max_pct = pct(max),
+                buffer_frames = s.frames,
+                rate = s.rate,
+                device = %o.device,
+                callbacks,
+                "audio summary"
+            );
+        }
+        woa_telemetry::metric("audio.xruns", xruns_all);
+        woa_telemetry::metric("audio.cb_avg_pct", avg_top / 10);
+        woa_telemetry::metric("audio.cb_max_pct", max_top / 10);
+    }
+
+    /// Neue Aussetzer je Ausgang (#582): `WARN audio xrun` sofort, danach höchstens alle
+    /// 10 s, mit Abspielposition in Beats (Player) und aktiven Spuren und Inserts.
+    fn audio_watch(&mut self) {
+        let now = Instant::now();
+        for o in woa_engine::load::outputs() {
+            let s = o.load.snapshot();
+            let gate = self
+                .xrun_gates
+                .entry(o.label)
+                .or_insert_with(|| crate::xrun::XrunGate::starting_at(s.xruns()));
+            let Some(new) = gate.due(s.xruns(), now) else {
+                continue;
+            };
+            let project = self.state.project();
+            let (tracks, inserts) = crate::xrun::active_counts(project);
+            let player = self.player.as_ref().filter(|_| o.label == "player");
+            let beat = player.map(|p| p.position_beats(project.tempo_bpm));
+            tracing::warn!(
+                art = "audio.xrun",
+                wert = new,
+                output = o.label,
+                xruns_total = s.xruns(),
+                late = s.late,
+                driver = s.driver,
+                beat = ?beat.map(|b| (b * 100.0).round() / 100.0),
+                playing = player.is_some_and(Player::is_playing),
+                tracks,
+                inserts,
+                cb_max_pct = woa_engine::load::pct(s.max_permille),
+                buffer_frames = s.frames,
+                rate = s.rate,
+                device = %o.device,
+                "audio xrun"
+            );
         }
     }
 }
@@ -2124,6 +2208,7 @@ impl eframe::App for WoaApp {
         }
         self.drain_probes(ctx);
         self.stop_at_audio_end();
+        self.audio_watch();
         self.drain_live_peaks();
         // Schreibfehler (z. B. Platte voll) sofort melden, nicht erst beim Stopp.
         if self.takes.iter().any(|(_, t)| t.failed()) {

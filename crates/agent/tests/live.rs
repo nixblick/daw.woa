@@ -225,6 +225,63 @@ fn output_levels_are_read_only_and_listed() {
     assert!(session.history().undo_label().is_none());
 }
 
+/// #582: Callback-Last und Aussetzer je Ausgang per MCP, nur lesend wie `output_levels`.
+/// Den Ausgang meldet hier der Test an, wie sonst `ManagedOutput` beim Öffnen. Ohne Ton.
+#[test]
+fn engine_status_reports_xruns_and_load_per_output() {
+    let load = woa_engine::load::register("test-mcp", "Testgerät");
+    // 128 Frames bei 48 kHz = 2,67 ms: einmal 1 ms (37,5 %), einmal 4 ms (zu spät).
+    load.record(Duration::from_millis(1), 128, 48_000);
+    load.record(Duration::from_millis(4), 128, 48_000);
+    load.count_driver_xrun();
+    let status = live::engine_status();
+    let out = status["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["output"] == "test-mcp")
+        .unwrap();
+    assert_eq!(out["device"], "Testgerät");
+    assert_eq!(out["rate"], 48_000);
+    assert_eq!(out["buffer_frames"], 128);
+    assert_eq!(out["buffer_ms"], 2.67);
+    assert_eq!(out["xruns"], 2);
+    assert_eq!(out["late_callbacks"], 1);
+    assert_eq!(out["driver_underruns"], 1);
+    assert!(out["cb_max_pct"].as_f64().unwrap() > 100.0, "{out}");
+    assert!(status["xruns_total"].as_u64().unwrap() >= 2, "{status}");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("daten");
+    let server = LiveServer::start(&data, TOKEN.into(), 0, Arc::new(|| {})).unwrap();
+    let app = live::running_app(&data).expect("App erkannt");
+    let lines = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"engine_status","arguments":{}}}"#,
+        "\n",
+    );
+    let mut out = Vec::new();
+    live::forward(app.port, &app.key, lines.as_bytes(), &mut out).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3, "{out}");
+    assert!(
+        lines[1].contains("\"engine_status\""),
+        "Werkzeug gelistet: {out}"
+    );
+    assert!(lines[2].contains("test-mcp"), "{}", lines[2]);
+    assert!(lines[2].contains("xruns_total"), "{}", lines[2]);
+    // Keine Leihe: kein Aufruf wartet auf den GUI-Thread.
+    let mut session = woa_model::Session::new("App");
+    assert_eq!(server.serve_pending(&mut session, tmp.path()), 0);
+    assert!(session.history().undo_label().is_none());
+}
+
 /// #579: `analyze` rendert mit einer Kopie; die App bekommt ihre Sitzung sofort zurück und
 /// behält keinen Rückgängig-Schritt.
 #[test]

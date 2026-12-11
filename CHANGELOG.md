@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.53 — 2026-12-10
+
+- **Audio-Aussetzer und Callback-Last werden gemessen (#582):** Jeder Ausgabestrom (Player, Radio, Vorhören, Zusatzgeräte) misst im Audio-Callback lock-frei seine Laufzeit gegen die Pufferzeit. Ein Aussetzer ist ein Callback, der länger brauchte als sein Puffer, oder ein Unterlauf, den der Treiber meldet. Alle 2 min steht je Ausgang eine Zeile `audio summary` im Log (`xruns`, `cb_avg_pct`, `cb_max_pct`, `buffer_frames`, `rate`, Gerät); bei einem Aussetzer sofort und danach höchstens alle 10 s `WARN audio xrun` mit Abspielposition in Beats und der Zahl aktiver Spuren und Inserts. Das neue MCP-Werkzeug `engine_status` (nur lesend, Live-Modus) liefert dieselben Zahlen, damit ein Agent Knacksen selbst prüfen kann (#579).
+
 ## 0.42.52 — 2026-12-10
 
 - **Hänger der Oberfläche sagen, woran sie hängen (#583):** Steht der UI-Thread länger als 2 s, schreibt WOA `WARN ui stall` mit Dauer und der laufenden Aktion (`MCP analyze`, `Projekt laden`, `Graph neu bauen`, `Bank laden` …), ab 10 s einmal je Hänger `ui stall stack` mit dem Stack des UI-Threads (Windows x64: `modul+0xoffset` je Frame; Linux: nur die Aktionen, ein fremder Thread lässt sich dort nicht sicher auslesen) und am Ende `INFO ui stall ended` mit der Gesamtdauer. Neu überwacht wird auch die Arbeit vor dem Zeichnen (`App::logic`): Dort laufen die KI-Werkzeugaufrufe, die bisher still hängen konnten (#579).
