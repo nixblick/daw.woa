@@ -89,6 +89,17 @@ Alle 120 Sekunden statt alle 5 Minuten (André 30.10.). Weiter nur Bezeichner un
 | `span.<name>` | Dauer in ms | jede Aktion mit `#[tracing::instrument]`, die 20 ms oder länger dauert (z. B. `span.playlist_add`, `span.audio_load`, `span.show_load`, `span.dawproject_import`, `span.decode_file`, `span.ffmpeg_decode`, `span.export`, `span.render_stems`, `span.render_clips`, `span.load_wav`) |
 | `ui.frame_slow` | längster Frame in ms | Oberfläche ruckelt (Frame ≥ 100 ms), höchstens einmal je Sekunde |
 | Zusammenfassung alle 120 s | Zahl | `ui.frames`, `ui.fps`, `ui.frame_avg_ms`, `ui.frame_max_ms`, `ui.frames_slow`, `app.uptime_s`, `proc.rss_mb` und `proc.threads` (Linux und Windows), `project.tracks`, `project.clips`, `project.midi_notes`, `project.inserts`, `project.automation_points`, `soundfont.banks`, `soundfont.mb` (Samples der geladenen SoundFont-Bänke), `project.dirty`, `ui.zoom_pct`, `player.open`, `radio.underruns_total` |
-| `ui.hang_open` | Dauer in ms | ein Frame hängt seit 2 s, danach alle 10 s erneut, auch wenn das Fenster nie mehr reagiert |
+| `ui.hang_open` | Dauer in ms | ein Frame hängt seit 2 s, danach alle 10 s erneut, auch wenn das Fenster nie mehr reagiert (Logzeile `ui stall`) |
+| `ui.stall_ended` | Gesamtdauer in ms | der gemeldete Hänger ist vorbei (Logzeile `ui stall ended`) |
+
+**Hänger-Wächter (#583):** Gemessen werden der gezeichnete Frame und die Arbeit davor im
+UI-Thread (`App::logic`: KI-Werkzeuge, Graph, Laden). Vor teuren Schritten setzt der UI-Thread
+einen kurzen Aktionsnamen (`woa_telemetry::action`: `MCP <werkzeug>`, `Projekt laden`,
+`Projekt speichern`, `Graph neu bauen`, `Bank laden`, `Plugins suchen`, `Sendemixer öffnen`);
+`ui stall` und `ui stall ended` nennen ihn im Feld `action` (verschachtelt `a > b`). Ab 10 s
+schreibt der Wächter einmal je Hänger `ui stall stack` mit dem Stack des UI-Threads, nur in Datei
+und Protokoll, nie in den Upload: unter Windows x64 je Frame `modul+0xoffset` (Funktionsnamen
+mit der PDB desselben Builds), auf anderen Systemen nur die Aktionen. Der Aktionsname geht nicht
+in den Upload, nur `art` und Dauer.
 
 Auswertung auf dem Server: Datenbank `woa_stats`, Tabelle `log_lines` (Spalte `ms` = `wert`).

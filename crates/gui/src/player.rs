@@ -328,6 +328,7 @@ impl Player {
             ),
         );
         if self.structure.as_ref() != Some(&structure) {
+            let _action = woa_telemetry::action("Graph neu bauen");
             let (live_graph, producer) = match live {
                 Some(id) => {
                     let (producer, consumer) = note_queue(LIVE_QUEUE);
@@ -413,6 +414,7 @@ impl Player {
 
     fn ensure_rack(&mut self) {
         if self.rack.is_none() {
+            let _action = woa_telemetry::action("Plugins suchen");
             let isolation = plugin_isolation(&self.plugin_logs);
             let catalog = Arc::new(scan_plugins(&isolation, &mut self.blocklist));
             for p in catalog.problems() {

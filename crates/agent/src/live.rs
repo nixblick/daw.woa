@@ -59,6 +59,8 @@ impl Drop for Loan {
 
 struct LoanRequest {
     give: tokio::sync::oneshot::Sender<Loan>,
+    /// Werkzeugname für den Hänger-Wächter der App (#583).
+    tool: String,
 }
 
 /// GUI-Seite: nimmt die Leihwünsche der Werkzeugaufrufe an.
@@ -76,6 +78,8 @@ impl LiveDesk {
     pub fn serve_pending(&self, session: &mut Session, dir: &Path) -> usize {
         let mut served = 0;
         while let Ok(req) = self.rx.try_recv() {
+            // Hängt die App, solange das Werkzeug läuft, nennt der Wächter es (#583).
+            let _action = woa_telemetry::action(&format!("MCP {}", req.tool));
             let (back, back_rx) = mpsc::channel();
             let loan = Loan {
                 session: Some(std::mem::replace(session, Session::new(""))),
@@ -253,10 +257,11 @@ impl LiveAgent {
         }
     }
 
-    async fn borrow(&self) -> Result<Loan, String> {
+    async fn borrow(&self, tool: &str) -> Result<Loan, String> {
         let (give, got) = tokio::sync::oneshot::channel();
+        let tool = tool.to_owned();
         self.tx
-            .send(LoanRequest { give })
+            .send(LoanRequest { give, tool })
             .map_err(|_| "Die WOA-App ist geschlossen".to_string())?;
         (self.wake)();
         match tokio::time::timeout(LOAN_WAIT, got).await {
@@ -420,7 +425,7 @@ impl LiveAgent {
             // Die Decks leben in der App; die Projektsitzung bleibt, wo sie ist.
             return self.catalog.call_tool(request, context).await;
         }
-        let loan = match self.borrow().await {
+        let loan = match self.borrow(&request.name).await {
             Ok(l) => l,
             Err(e) => return Ok(text_result(false, e)),
         };
