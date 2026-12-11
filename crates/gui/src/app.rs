@@ -1361,6 +1361,7 @@ impl WoaApp {
 
     fn ensure_radio(&mut self) {
         if self.radio.is_none() {
+            let _action = woa_telemetry::action("Sendemixer öffnen");
             let path = self.data_dir.join(woa_radio::RADIO_FILE);
             self.radio = Some(RadioDesk::open(
                 path,
@@ -2038,6 +2039,8 @@ impl WoaApp {
 
 impl eframe::App for WoaApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Auch hier kann der UI-Thread hängen (KI-Werkzeuge, Graph, Laden), #583.
+        let _busy = self.frame_watch.busy();
         self.late_start_tick(ctx);
         // #441: Esc gehört zuerst dem obersten Fenster bzw. der offenen Frage.
         crate::esc::beginn(ctx);

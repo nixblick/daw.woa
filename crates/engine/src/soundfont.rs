@@ -41,6 +41,7 @@ pub fn soundfont_candidates() -> Vec<PathBuf> {
 }
 
 fn load_first() -> Option<Arc<SoundFont>> {
+    let _action = woa_telemetry::action("Bank laden");
     for path in soundfont_candidates() {
         let Ok(file) = std::fs::File::open(&path) else {
             continue;
@@ -109,6 +110,7 @@ pub(crate) fn bank_font(bank: SoundBank) -> Option<Arc<SoundFont>> {
         return Some(f);
     }
     let path = crate::banks::installed(bank)?;
+    let _action = woa_telemetry::action("Bank laden");
     let file = std::fs::File::open(&path).ok()?;
     match load_soundfont(&mut std::io::BufReader::new(file)) {
         Ok(font) => {
