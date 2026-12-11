@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.54 — 2026-12-11
+
+- **Sicherheit: KI-Server „Netzwerk“ liest auch sonst nur Projekt- und WOA-Datenordner (#608):** 0.42.47 hat `import_audio` im Netzwerk-Modus auf diese beiden Ordner begrenzt. Dieselbe Grenze gilt jetzt für die übrigen Werkzeuge, die einen Pfad vom Client lesen: `build_playlist` (Dateien), `list_samples` mit `folder`, `run_order` mit `radio_json` und `stream_status` mit `data_dir`. Ein Ordner oder eine Datei außerhalb wird abgelehnt, bevor etwas gelesen wird; die Meldung nennt beide Ordner und den SSH-Tunnel. Lokal (stdio, „nur dieser Rechner“, Live-Modus der App) bleibt alles wie bisher. Test `network_mode_limits_other_read_paths`.
+
 ## 0.42.53 — 2026-12-10
 
 - **Audio-Aussetzer und Callback-Last werden gemessen (#582):** Jeder Ausgabestrom (Player, Radio, Vorhören, Zusatzgeräte) misst im Audio-Callback lock-frei seine Laufzeit gegen die Pufferzeit. Ein Aussetzer ist ein Callback, der länger brauchte als sein Puffer, oder ein Unterlauf, den der Treiber meldet. Alle 2 min steht je Ausgang eine Zeile `audio summary` im Log (`xruns`, `cb_avg_pct`, `cb_max_pct`, `buffer_frames`, `rate`, Gerät); bei einem Aussetzer sofort und danach höchstens alle 10 s `WARN audio xrun` mit Abspielposition in Beats und der Zahl aktiver Spuren und Inserts. Das neue MCP-Werkzeug `engine_status` (nur lesend, Live-Modus) liefert dieselben Zahlen, damit ein Agent Knacksen selbst prüfen kann (#579).

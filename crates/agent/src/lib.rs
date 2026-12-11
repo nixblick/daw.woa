@@ -1473,12 +1473,33 @@ impl WoaAgent {
         }
     }
 
-    /// Marks the agent as reachable from the network: `import_audio` only accepts files
-    /// from the project folder and the WOA data folder (#608). Local and stdio stay free.
+    /// Marks the agent as reachable from the network: tools that read a path given by the
+    /// client (`import_audio`, `build_playlist`, `list_samples` with `folder`, `run_order`,
+    /// `stream_status`) only accept the project folder and the WOA data folder (#608).
+    /// Local and stdio stay free.
     #[must_use]
     pub fn from_network(mut self) -> Self {
         self.from_network = true;
         self
+    }
+
+    /// Network mode (#608): a path given by the client must lie in the project folder or
+    /// the WOA data folder. Local, stdio and live mode accept any path.
+    fn network_read_ok(&self, path: &Path) -> Result<(), String> {
+        if !self.from_network {
+            return Ok(());
+        }
+        let data = woa_radio::data_dir();
+        if inside_any(path, &[&data, &self.dir]) {
+            return Ok(());
+        }
+        Err(format!(
+            "Im Netzwerk-Modus nur Dateien aus dem Projektordner ({}) oder dem \
+             WOA-Datenordner ({}). Für andere Ordner den Server auf „nur dieser \
+             Rechner“ stellen und per SSH-Tunnel verbinden",
+            self.dir.display(),
+            data.display()
+        ))
     }
 
     /// Connects the DJ tools to the running app (live mode).
@@ -1624,6 +1645,7 @@ impl WoaAgent {
         let mut entries = Vec::new();
         for f in files {
             let path = self.resolve_media(f);
+            self.network_read_ok(&path)?;
             if !woa_radio::audio::is_supported(&path) {
                 return Err(woa_radio::audio::unsupported(&path));
             }
@@ -2609,17 +2631,8 @@ impl WoaAgent {
             return Ok(fail(e));
         }
         let src = PathBuf::from(&p.path);
-        if self.from_network {
-            let data = woa_radio::data_dir();
-            if !inside_any(&src, &[&data, &self.dir]) {
-                return Ok(fail(format!(
-                    "Im Netzwerk-Modus nur Dateien aus dem Projektordner ({}) oder dem \
-                     WOA-Datenordner ({}). Für andere Ordner den Server auf „nur dieser \
-                     Rechner“ stellen und per SSH-Tunnel verbinden",
-                    self.dir.display(),
-                    data.display()
-                )));
-            }
+        if let Err(e) = self.network_read_ok(&src) {
+            return Ok(fail(e));
         }
         let length = match audio::wav_length_beats(&src, s.project().tempo_bpm) {
             Ok(l) => l,
@@ -3301,6 +3314,9 @@ impl WoaAgent {
                 return Ok(fail("folder und library nicht zusammen"));
             }
             let root = self.resolve_media(folder);
+            if let Err(e) = self.network_read_ok(&root) {
+                return Ok(fail(e));
+            }
             if !root.is_dir() {
                 return Ok(fail(format!("Ordner {} gibt es nicht", shown(&root))));
             }
@@ -3967,6 +3983,11 @@ impl WoaAgent {
         &self,
         Parameters(p): Parameters<StreamStatusParams>,
     ) -> Result<CallToolResult, McpError> {
+        if let Some(d) = p.data_dir.as_deref()
+            && let Err(e) = self.network_read_ok(Path::new(d))
+        {
+            return Ok(fail(e));
+        }
         let dir = p
             .data_dir
             .map(PathBuf::from)
@@ -3982,6 +4003,11 @@ impl WoaAgent {
         Parameters(p): Parameters<RunOrderParams>,
     ) -> Result<CallToolResult, McpError> {
         let radio = self.radio_path(p.radio_json.as_deref());
+        if p.radio_json.is_some()
+            && let Err(e) = self.network_read_ok(&radio)
+        {
+            return Ok(fail(e));
+        }
         match woa_radio::RadioShow::load(&radio) {
             Ok(show) => Ok(ok_json(run_order_json(&show, &radio))),
             Err(e) => Ok(fail(e)),
