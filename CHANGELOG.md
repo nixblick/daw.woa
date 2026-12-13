@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.42.55 — 2026-12-13
+
+- **Sendeprotokoll, Teil 1: Rechnung und Ablage (#633):** Grundlage dafür, nach einer Sendung belegen zu können, was lief. `woa_radio::airlog` liest aus dem Schnappschuss der Sendung, was gerade hörbar ist (Playlist, Decks A–C, Party-Seiten mit Crossfader und Kanalfader, Carts), und zählt je Titel Beginn, gespielte Dauer und Hörer (Schnitt und Spitze), nur solange die Sendung läuft; ein Antippen unter 2 s zählt nicht, Überblendungen zählen beide Titel. `woa_library::airlog` legt die Zeilen in der neuen Tabelle `airplays` ab (Bibliotheksschema 8, bestehende Datenbanken werden beim Öffnen angehoben) und schreibt sie als CSV (Semikolon, deutsche Zahlen, Summen darunter). Aus den Dateien werden dafür zusätzlich Komponist, Label und ISRC gelesen (`tags::read_credits`). Noch ohne Anschluss in der Oberfläche; der folgt mit Teil 2. Kein automatisches Melden, keine Rechtsberatung.
+- **deny wieder grün:** `serde`, `serde_core`, `serde_derive` 1.0.229 und `owned_ttf_parser` 0.25.1 wurden zurückgezogen; die Lock-Datei steht jetzt auf den Nachfolgern (dazu `ab_glyph` 0.2.33, das zum neuen `owned_ttf_parser` passt).
+
 ## 0.42.54 — 2026-12-11
 
 - **Sicherheit: KI-Server „Netzwerk“ liest auch sonst nur Projekt- und WOA-Datenordner (#608):** 0.42.47 hat `import_audio` im Netzwerk-Modus auf diese beiden Ordner begrenzt. Dieselbe Grenze gilt jetzt für die übrigen Werkzeuge, die einen Pfad vom Client lesen: `build_playlist` (Dateien), `list_samples` mit `folder`, `run_order` mit `radio_json` und `stream_status` mit `data_dir`. Ein Ordner oder eine Datei außerhalb wird abgelehnt, bevor etwas gelesen wird; die Meldung nennt beide Ordner und den SSH-Tunnel. Lokal (stdio, „nur dieser Rechner“, Live-Modus der App) bleibt alles wie bisher. Test `network_mode_limits_other_read_paths`.
