@@ -7434,6 +7434,7 @@ dependencies = [
  "png",
  "rfd",
  "rtrb",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

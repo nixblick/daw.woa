@@ -341,7 +341,10 @@ impl SendeprotokollWindow {
             return;
         }
         let (from, to) = self.period.range(now, Zone::CENTRAL_EUROPE);
-        let read = Library::open_read_only(&db).and_then(|l| {
+        // Nach einem Update hat die Datenbank noch das alte Schema; nur lesend geöffnet würde sie
+        // abgelehnt. `open` bringt sie auf den Stand.
+        let lib = Library::open_read_only(&db).or_else(|_| Library::open(&db));
+        let read = lib.and_then(|l| {
             let rows = l.airplays_between(from, to)?;
             let figures = l.air_figures(from, to, &rows)?;
             Ok((rows, figures))
@@ -861,6 +864,29 @@ mod tests {
         rec.tick(NYE as f64, true, &View::default(), None);
         rec.finish(NYE as f64 + 1.0);
         assert!(!dir.path().join(DB_FILE).exists());
+    }
+
+    #[test]
+    fn window_reads_a_database_from_before_the_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join(DB_FILE);
+        let mut rec = Recorder::new(dir.path());
+        let song = view("Die Band - Zeit");
+        for s in 0..20 {
+            rec.tick(NYE as f64 + f64::from(s), true, &song, None);
+        }
+        rec.finish(NYE as f64 + 20.0);
+        // Zurück auf Schema 8, wie es 0.42.57 hinterlässt.
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute_batch("DROP TABLE air_sessions; PRAGMA user_version = 8;")
+            .unwrap();
+        drop(c);
+        assert!(Library::open_read_only(&db).is_err());
+        let mut w = SendeprotokollWindow::default();
+        w.reload(dir.path(), NYE + 60);
+        assert_eq!(w.error, None);
+        assert_eq!(w.rows.len(), 1);
+        assert!(w.figures.incomplete);
     }
 
     #[test]

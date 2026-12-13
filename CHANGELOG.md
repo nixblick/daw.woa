@@ -5,6 +5,7 @@
 - **Hilfe zur Meldung, ab Werk aus (#636):** Einstellungen › Radio › „Hilfe zur Meldung (GEMA, GVL)“. Eingeschaltet zeigt das Sendeprotokoll die Zahlen, nach denen eine Anmeldung fragt (Sendedauer, Musikanteil, Hörer im Schnitt der Sendezeit, Musiktitel in der Bibliothek als Schätzung), eine Anleitung mit Links und den Hinweis auf fehlende Titelangaben; die CSV-Datei bekommt die Zahlen unten dazu. Ausgeschaltet steht davon nichts im Fenster. WOA meldet nichts selbst.
 - **Sendezeit wird mitgeschrieben:** neue Tabelle `air_sessions` (Bibliotheksschema 9), eine Zeile je Sendung. Überblendungen zählen einmal, Moderation zählt zur Sendezeit, aber nicht zur Musik. Für Sendungen vor dieser Version steht „–“. `air_log` (MCP) liefert die Werte als `air_time`.
 - **Keine doppelten Titel bei Stille:** Springt die Notfall-Playlist ein, während WOA offen ist, zählt nur sie; der stumme Live-Titel läuft im Protokoll nicht weiter.
+- **Altes Schema:** Das Fenster Sendeprotokoll bringt eine Datenbank von vor dem Update selbst auf den Stand, statt sie abzulehnen.
 
 ## 0.42.57 — 2026-12-13
 

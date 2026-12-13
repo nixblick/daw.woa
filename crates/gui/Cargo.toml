@@ -34,6 +34,7 @@ woa-telemetry = { version = "0.42", path = "../telemetry" }
 woa-updater = { version = "0.42", path = "../updater" }
 
 [dev-dependencies]
+rusqlite = { version = "0.41.1", features = ["bundled"] }
 assert_no_alloc = "1.1.2"
 midir = "0.11.1"
 tempfile = "3.27.0"
