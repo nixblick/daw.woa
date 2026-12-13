@@ -35,6 +35,8 @@ pub enum Source {
     Party(u8),
     /// Cart-Taste (0 = erste).
     Cart(u8),
+    /// Voice-Track in der Playlist (aufgenommene Moderation, keine Musik).
+    Voice,
 }
 
 impl Source {
@@ -43,6 +45,7 @@ impl Source {
         let letter = |k: u8| char::from(b'A' + k.min(25));
         match self {
             Source::Playlist => "Playlist".into(),
+            Source::Voice => "Moderation".into(),
             Source::Deck(k) => format!("Deck {}", letter(k)),
             Source::Party(k) => format!("Party {}", letter(k)),
             Source::Cart(k) => format!("Cart {}", u32::from(k) + 1),
@@ -81,7 +84,11 @@ pub fn audible(v: &View) -> Vec<Playing> {
             }
             if let Some((i, e)) = side.index.and_then(|i| entry(i).map(|e| (i, e))) {
                 out.push(Playing {
-                    source: Source::Party(s as u8),
+                    source: if e.voice.is_some() {
+                        Source::Voice
+                    } else {
+                        Source::Party(s as u8)
+                    },
                     slot: i,
                     path: e.path.clone(),
                     title: e.title.clone(),
@@ -94,7 +101,11 @@ pub fn audible(v: &View) -> Vec<Playing> {
         && let Some((i, e)) = v.current.and_then(|i| entry(i).map(|e| (i, e)))
     {
         out.push(Playing {
-            source: Source::Playlist,
+            source: if e.voice.is_some() {
+                Source::Voice
+            } else {
+                Source::Playlist
+            },
             slot: i,
             path: e.path.clone(),
             title: e.title.clone(),
@@ -274,6 +285,110 @@ impl AirLog {
         }
         out
     }
+}
+
+/// Datei im Datenordner, in die der Stream-Prozess schreibt, was er aus der Notfall-Playlist
+/// gesendet hat: eine JSON-Zeile je Titel. Er kennt die Bibliothek nicht und läuft gerade dann,
+/// wenn die Oberfläche fehlt; die Oberfläche übernimmt die Zeilen später ins Protokoll.
+pub const EMERGENCY_FILE: &str = "sendeprotokoll-notfall.jsonl";
+
+/// Ein aus der Notfall-Playlist gesendeter Titel.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EmergencyPlay {
+    /// Unix-Sekunden des Beginns.
+    pub started: i64,
+    pub seconds: f64,
+    pub path: PathBuf,
+}
+
+/// Schreibt die Notfall-Zeilen. Kein Audio-Thread: Der Stream-Prozess ruft das aus seiner
+/// Sendeschleife, die auch Dateien lädt.
+#[derive(Debug)]
+pub struct EmergencyLog {
+    file: PathBuf,
+    /// Laufender Titel und die Nummer seines Ladens (dieselbe Datei zweimal = zwei Zeilen).
+    cur: Option<(u64, EmergencyPlay)>,
+    failed: bool,
+}
+
+impl EmergencyLog {
+    pub fn new(data_dir: &std::path::Path) -> Self {
+        Self {
+            file: data_dir.join(EMERGENCY_FILE),
+            cur: None,
+            failed: false,
+        }
+    }
+
+    /// `playing`: die gerade gesendete Notfall-Datei mit der Nummer ihres Ladens, `None`, wenn
+    /// der Sendemix läuft. `seconds`: wie viel seit dem letzten Aufruf gesendet wurde.
+    pub fn step(&mut self, now: i64, playing: Option<(u64, &std::path::Path)>, seconds: f64) {
+        let same = match (&self.cur, playing) {
+            (Some((n, p)), Some((m, path))) => *n == m && p.path == path,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.close();
+            self.cur = playing.map(|(n, path)| {
+                (
+                    n,
+                    EmergencyPlay {
+                        started: now,
+                        seconds: 0.0,
+                        path: path.to_path_buf(),
+                    },
+                )
+            });
+        }
+        if let Some((_, p)) = self.cur.as_mut() {
+            p.seconds += seconds;
+        }
+    }
+
+    /// Schließt den laufenden Titel ab und hängt seine Zeile an.
+    pub fn close(&mut self) {
+        let Some((_, play)) = self.cur.take() else {
+            return;
+        };
+        if play.seconds < MIN_SECONDS {
+            return;
+        }
+        if let Err(e) = self.append(&play) {
+            // Einmal melden, nicht je Titel.
+            if !self.failed {
+                self.failed = true;
+                tracing::error!(error = %e, "notfall-sendeprotokoll nicht geschrieben");
+            }
+        } else {
+            self.failed = false;
+        }
+    }
+
+    fn append(&self, play: &EmergencyPlay) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut line = serde_json::to_string(play).map_err(std::io::Error::other)?;
+        line.push('\n');
+        if let Some(d) = self.file.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.file)?
+            .write_all(line.as_bytes())
+    }
+}
+
+/// Liest die Notfall-Zeilen aus dem Datenordner. Fehlt die Datei, ist die Liste leer; eine
+/// kaputte Zeile (halb geschrieben) wird übersprungen.
+pub fn read_emergency(data_dir: &std::path::Path) -> Vec<EmergencyPlay> {
+    let Ok(text) = std::fs::read_to_string(data_dir.join(EMERGENCY_FILE)) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
 }
 
 #[cfg(test)]
@@ -479,6 +594,13 @@ mod tests {
                 ("Cart 1".to_string(), "Jingle"),
             ]
         );
+        // Ein Voice-Track ist Moderation, keine Musik.
+        v.playlist[1].voice = Some(crate::station::VoiceBrief {
+            params: crate::voicetrack::VoiceParams::default(),
+            check: false,
+        });
+        assert_eq!(audible(&v)[0].source, Source::Voice);
+        v.playlist[1].voice = None;
         // Pausiert oder gestoppt: die Playlist zählt nicht.
         v.paused = Some((10.0, 30.0));
         assert!(audible(&v).iter().all(|p| p.source != Source::Playlist));
@@ -514,5 +636,47 @@ mod tests {
         dj.decks[1].fader = 1.0;
         v.dj = Some(dj);
         assert_eq!(sides(&v), [Source::Party(1)]);
+    }
+
+    #[test]
+    fn emergency_titles_are_appended_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (PathBuf::from("/n/a.mp3"), PathBuf::from("/n/b.mp3"));
+        let mut log = EmergencyLog::new(dir.path());
+        assert!(read_emergency(dir.path()).is_empty());
+        let t = T0 as i64;
+        for s in 0..90 {
+            log.step(t + s, Some((1, &a)), 1.0);
+        }
+        // Kurz angespielt, dann kommt der Sendemix zurück: keine Zeile.
+        log.step(t + 90, Some((2, &b)), 1.0);
+        log.step(t + 91, None, 1.0);
+        // Dieselbe Datei noch einmal geladen: zweite Zeile.
+        for s in 100..130 {
+            log.step(t + s, Some((3, &a)), 1.0);
+        }
+        log.close();
+        log.close();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(EMERGENCY_FILE))
+            .and_then(|mut f| std::io::Write::write_all(&mut f, b"{\"started\":1"))
+            .unwrap();
+        let got = read_emergency(dir.path());
+        assert_eq!(
+            got,
+            [
+                EmergencyPlay {
+                    started: t,
+                    seconds: 90.0,
+                    path: a.clone()
+                },
+                EmergencyPlay {
+                    started: t + 100,
+                    seconds: 30.0,
+                    path: a
+                },
+            ]
+        );
     }
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.56 — 2026-12-13
+
+- **Sendeprotokoll, Teil 2: mitschreiben, ansehen, speichern (#633):** Solange die Sendung läuft und den Server erreicht, schreibt WOA mit, was hörbar lief (Playlist, Decks A–C, Party-Seiten, Carts), je Titel mit Beginn, gespielter Dauer, Titel, Interpret, Album, Jahr, Komponist, Label, ISRC und Hörern. Der laufende Titel wird alle 10 s nachgetragen, Tags und Datenbank liegen in einem eigenen Thread. Der Stream-Prozess schreibt die Titel der Notfall-Playlist in `sendeprotokoll-notfall.jsonl`; sie wandern beim Öffnen des Fensters ins Protokoll (Quelle „Notfall“). Neues Fenster **Ansicht › Sendeprotokoll** mit Zeitraum (letzte 24 Stunden, Monat, Quartal, letztes Quartal, alles), Summen, Hinweis auf fehlende Titelangaben und „Als CSV speichern“. Neues MCP-Werkzeug `air_log` (Netzwerk-Modus: nur Projekt- und Datenordner). Beschreibung in `docs/stream.md`, vier Prüfpunkte. WOA meldet nichts selbst und ersetzt keine Rechtsberatung.
+
 ## 0.42.55 — 2026-12-13
 
 - **Sendeprotokoll, Teil 1: Rechnung und Ablage (#633):** Grundlage dafür, nach einer Sendung belegen zu können, was lief. `woa_radio::airlog` liest aus dem Schnappschuss der Sendung, was gerade hörbar ist (Playlist, Decks A–C, Party-Seiten mit Crossfader und Kanalfader, Carts), und zählt je Titel Beginn, gespielte Dauer und Hörer (Schnitt und Spitze), nur solange die Sendung läuft; ein Antippen unter 2 s zählt nicht, Überblendungen zählen beide Titel. `woa_library::airlog` legt die Zeilen in der neuen Tabelle `airplays` ab (Bibliotheksschema 8, bestehende Datenbanken werden beim Öffnen angehoben) und schreibt sie als CSV (Semikolon, deutsche Zahlen, Summen darunter). Aus den Dateien werden dafür zusätzlich Komponist, Label und ISRC gelesen (`tags::read_credits`). Noch ohne Anschluss in der Oberfläche; der folgt mit Teil 2. Kein automatisches Melden, keine Rechtsberatung.

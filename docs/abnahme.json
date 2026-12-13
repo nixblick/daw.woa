@@ -1282,6 +1282,38 @@
       "tun": "Ein Projekt mit vielen Spuren und Effekten abspielen, nebenher eine schwere Last erzeugen (z. B. mehrere große Programme starten), bis es knackst. Danach Entwickler › Protokoll öffnen. Optional den KI-Assistenten per MCP `engine_status` abfragen lassen.",
       "erwartet": "Beim Knacksen steht im Protokoll „audio xrun“ mit Ausgang „player“, Abspielposition (beat), Spuren und Inserts, höchstens alle 10 s. Spätestens nach 2 min steht „audio summary“ mit xruns größer 0, cb_avg_pct, cb_max_pct, Puffer, Rate und Gerät. `engine_status` nennt dieselben Zahlen.",
       "version": "0.42.53"
+    },
+    {
+      "id": "sendeprotokoll-mitschreiben",
+      "ansicht": "Radio",
+      "titel": "Sendeprotokoll schreibt mit, was auf Sendung läuft (#633)",
+      "tun": "Auf Sendung gehen. Zwei Titel der Playlist mit Überblendung spielen, dazwischen ein Cart drücken (länger als 2 s) und einen Titel nur kurz antippen (unter 2 s). Dann Ansicht › Sendeprotokoll öffnen.",
+      "erwartet": "Je gespieltem Titel und für das Cart steht eine Zeile mit Beginn, Dauer, Titel, Interpret und Quelle (Playlist, Cart 1 …), der angetippte Titel fehlt. Die Dauer des laufenden Titels wächst etwa alle 10 s. Hörer steht da, sobald der Server Zahlen liefert. Ohne „Auf Sendung“ kommt keine Zeile dazu.",
+      "version": "0.42.56"
+    },
+    {
+      "id": "sendeprotokoll-csv",
+      "ansicht": "Radio",
+      "titel": "Sendeprotokoll als CSV speichern (#633)",
+      "tun": "Im Fenster Sendeprotokoll den Zeitraum „Dieses Quartal“ wählen und „Als CSV speichern …“ drücken. Die Datei in der Tabellenkalkulation öffnen.",
+      "erwartet": "Der Dialog startet im Ordner Sendungen mit dem Namen „Sendeprotokoll 2026-Q4.csv“. Die Datei öffnet mit sauberen Spalten und Umlauten (Datum, Uhrzeit, Dauer, Sekunden, Titel, Interpret, Album, Jahr, Komponist, Label, ISRC, Quelle, Hörer Schnitt, Hörer Spitze); darunter stehen gespielte und verschiedene Titel, Spielzeit und Hörer im Schnitt.",
+      "version": "0.42.56"
+    },
+    {
+      "id": "sendeprotokoll-notfall",
+      "ansicht": "Radio",
+      "titel": "Notfall-Playlist steht im Sendeprotokoll (#633)",
+      "tun": "Mit eingerichteter Notfall-Playlist auf Sendung gehen, WOA schließen (die Sendung läuft weiter), zwei Minuten warten, WOA wieder starten und Ansicht › Sendeprotokoll öffnen.",
+      "erwartet": "Nach wenigen Sekunden stehen die Titel der Notfall-Playlist mit Quelle „Notfall“ und ihrer Dauer im Protokoll; mehrfaches Öffnen verdoppelt sie nicht.",
+      "version": "0.42.56"
+    },
+    {
+      "id": "sendeprotokoll-party",
+      "ansicht": "Party DJ",
+      "titel": "Sendeprotokoll zählt nur, was der Crossfader durchlässt (#633)",
+      "tun": "Im Party-DJ-Modus auf Sendung gehen. Deck A spielen, Crossfader ganz links. Deck B starten und nur vorhören (Crossfader bleibt links), nach 20 s den Crossfader langsam nach rechts ziehen. Sendeprotokoll öffnen.",
+      "erwartet": "Deck B bekommt erst ab dem Moment eine Zeile (Quelle „Party B“), in dem der Crossfader es hörbar macht; die 20 s Vorhören zählen nicht. Deck A endet, sobald der Crossfader ganz rechts steht.",
+      "version": "0.42.56"
     }
   ]
 }

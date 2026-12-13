@@ -132,7 +132,7 @@ Der Agent bekommt dieselben Commands wie die Oberfläche. Weil er nicht hört, m
 | Projekt | `get_project`, `create_track`, `delete_track`, `set_tempo`, `undo`, `redo` |
 | Komposition | `write_notes`, `import_audio`, `insert_effect`, `load_instrument`, `set_param`, `add_automation` |
 | Ergebnis | `transport`, `render`, `analyze` (LUFS, True Peak, Spektrum, Stereo), `spectrogram_png` |
-| Radio | `build_playlist`, `make_jingle`, `normalize_library`, `run_order`, `stream_status` |
+| Radio | `build_playlist`, `make_jingle`, `normalize_library`, `run_order`, `stream_status`, `air_log` |
 | Bedienung | `set_mode`, `get_library`, `search_library` |
 
 Regeln: musikalische Einheiten (Beats, Takte, Notennamen) statt Samples; jeder Agent-Call ist ein Undo-Schritt mit Label „Agent“; `analyze` liefert Zahlen plus kurze Bewertung. Beispiel: „Mach einen 15-Sekunden-Jingle für Wir on Air“ → Agent legt Projekt an, komponiert, rendert, misst Länge und Lautheit, bessert nach; der Mensch sieht alles live und arbeitet danach selbst weiter.
@@ -260,6 +260,8 @@ Alle Meilensteine werden umgesetzt. Jeder endet mit einem prüfbaren Abnahmekrit
 WOA gibt selbst nie einen Link nach außen. Ein Knopf startet die Verbindung zum eigenen Shoutcast-Server; WOA zeigt die Hör-Adresse (IP, Port, Playlist-Link) zum Kopieren an. Die Freigabe nach außen (Router, DynDNS) macht der Nutzer selbst; eine Anleitung liegt in `docs/`.
 
 Der Stream ist für Teststreams und geschlossene Runden gedacht: standardmäßig passwortgeschützt, keine Eintragung in öffentliche Verzeichnisse. Beim ersten Einrichten erscheint ein Hinweis: Wer fremde Musik öffentlich streamt, muss Urheberrechte und GEMA selbst klären; der Link darf nicht öffentlich geteilt werden. Intern gilt trotzdem der Qualitätsanspruch eines echten Radiosenders. Keine Rechtsberatung; vor dem Release juristisch gegenlesen lassen.
+
+Wer öffentlich sendet, braucht einen Beleg, was lief. WOA schreibt deshalb ein Sendeprotokoll (Titel, Dauer, Titelangaben, Hörer; Fenster und CSV-Export, siehe `docs/stream.md`). Es ist die Grundlage für die Meldung an Verwertungsgesellschaften; WOA meldet nichts selbst.
 
 ## Offene Entscheidungen
 

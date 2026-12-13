@@ -922,6 +922,8 @@ pub struct RadioDesk {
     stream_status: Option<StreamStatus>,
     stream_checked_at: Instant,
     sent_title: String,
+    /// Sendeprotokoll (#633): schreibt mit, was auf Sendung läuft.
+    air_log: crate::sendeprotokoll::Recorder,
     /// Aussetzer der Ausgabe (vom Fehlerpfad des Stroms gezählt).
     underruns: Arc<AtomicU64>,
     xruns: XrunLog,
@@ -1905,6 +1907,7 @@ impl RadioDesk {
             pfl_note,
         } = p;
         let known_mtime = mtime(&radio_path);
+        let air_log = crate::sendeprotokoll::Recorder::new(&data_dir);
         Self {
             rec_since: None,
             radio_path,
@@ -1969,6 +1972,7 @@ impl RadioDesk {
             stream_status: None,
             stream_checked_at: Instant::now(),
             sent_title: String::new(),
+            air_log,
             underruns,
             xruns: XrunLog::new(Instant::now()),
             buffer_frames,
@@ -2110,6 +2114,18 @@ impl RadioDesk {
                 self.sent_title = title;
             }
         }
+        // Auf Sendung heißt: Der Feeder läuft und woa-streamd meldet keine getrennte
+        // Server-Verbindung (dann hört niemand zu).
+        let now = woa_stream::unix_now();
+        let status = self.stream_status.as_ref().filter(|s| s.is_running(now));
+        let on_air = self.feeder.is_some() && status.is_none_or(|s| s.connected);
+        let listeners = status.and_then(|s| s.listeners);
+        self.air_log.tick(
+            crate::sendeprotokoll::unix_now_f(),
+            on_air,
+            &self.view,
+            listeners,
+        );
     }
 
     /// Aussetzer der Radio-Ausgabe seit dem Öffnen.
