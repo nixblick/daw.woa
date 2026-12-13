@@ -15,6 +15,9 @@ use woa_engine::localtime::{Zone, civil};
 use crate::tags::{self, Credits};
 use crate::{Library, Result};
 
+/// Quelle der Zeilen aus der Notfall-Playlist.
+pub const EMERGENCY_SOURCE: &str = "Notfall";
+
 /// Eine neue Zeile.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NewAirplay {
@@ -106,22 +109,43 @@ impl Library {
         Ok(())
     }
 
-    /// Legt eine fertige Zeile an, wenn es sie (gleicher Beginn, Pfad, Notfall-Kennzeichen)
-    /// noch nicht gibt. `true`: neu angelegt. So darf eine Liste mehrfach übernommen werden.
-    pub fn airplay_add_once(&self, a: &NewAirplay) -> Result<bool> {
-        let known: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT id FROM airplays WHERE started = ?1 AND path = ?2 AND emergency = ?3",
-                params![a.started, a.path, a.emergency],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if known.is_some() {
-            return Ok(false);
+    /// Übernimmt Titel, die der Stream-Prozess aus der Notfall-Playlist gesendet hat
+    /// (Beginn, Sekunden, Datei). Schon bekannte bleiben, wie sie sind; die Tags werden nur
+    /// für neue gelesen. Gibt die Zahl der neuen Zeilen zurück.
+    pub fn airplay_import_emergency(
+        &self,
+        plays: &[(i64, f64, std::path::PathBuf)],
+    ) -> Result<usize> {
+        let mut added = 0;
+        for (started, seconds, file) in plays {
+            let path = file.to_string_lossy().into_owned();
+            let known: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM airplays WHERE started = ?1 AND path = ?2 AND emergency = 1",
+                    params![started, path],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if known.is_some() {
+                continue;
+            }
+            let shown = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.airplay_start(&NewAirplay {
+                started: *started,
+                seconds: *seconds,
+                path,
+                source: EMERGENCY_SOURCE.into(),
+                credits: credits_for(file, &shown),
+                emergency: true,
+                ..NewAirplay::default()
+            })?;
+            added += 1;
         }
-        self.airplay_start(a)?;
-        Ok(true)
+        Ok(added)
     }
 
     /// Zeilen mit Beginn in `from <= started < to`, älteste zuerst.
@@ -350,16 +374,27 @@ mod tests {
     }
 
     #[test]
-    fn add_once_does_not_duplicate() {
+    fn emergency_import_is_repeatable() {
         let lib = Library::open_in_memory().unwrap();
-        let mut a = play(NYE, 90.0, "", "notfall");
-        a.emergency = true;
-        assert!(lib.airplay_add_once(&a).unwrap());
-        assert!(!lib.airplay_add_once(&a).unwrap());
-        // Derselbe Beginn live ist eine andere Zeile.
-        a.emergency = false;
-        assert!(lib.airplay_add_once(&a).unwrap());
-        assert_eq!(lib.airplays_between(0, i64::MAX).unwrap().len(), 2);
+        let plays = [
+            (
+                NYE,
+                90.0,
+                std::path::PathBuf::from("/n/Die Band - Zeit.mp3"),
+            ),
+            (NYE + 90, 30.0, std::path::PathBuf::from("/n/ruhe.mp3")),
+        ];
+        assert_eq!(lib.airplay_import_emergency(&plays).unwrap(), 2);
+        assert_eq!(lib.airplay_import_emergency(&plays).unwrap(), 0);
+        let rows = lib.airplays_between(0, i64::MAX).unwrap();
+        assert_eq!(rows.len(), 2);
+        let p = &rows[0].play;
+        assert!(p.emergency);
+        assert_eq!(p.source, EMERGENCY_SOURCE);
+        assert_eq!(
+            (p.credits.artist.as_str(), p.credits.title.as_str()),
+            ("Die Band", "Zeit")
+        );
     }
 
     #[test]

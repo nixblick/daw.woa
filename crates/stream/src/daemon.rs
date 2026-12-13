@@ -66,6 +66,9 @@ pub struct Emergency {
     rate: u32,
     idx: usize,
     cur: Option<Stereo>,
+    /// Datei von `cur` und die Nummer ihres Ladens (fürs Sendeprotokoll).
+    cur_path: PathBuf,
+    loads: u64,
     pos: usize,
     title: String,
     failed_round: usize,
@@ -110,6 +113,8 @@ impl Emergency {
             rate,
             idx: 0,
             cur: None,
+            cur_path: PathBuf::new(),
+            loads: 0,
             pos: 0,
             title: String::new(),
             failed_round: 0,
@@ -127,6 +132,13 @@ impl Emergency {
 
     pub fn title(&self) -> &str {
         &self.title
+    }
+
+    /// Die geladene Datei mit der Nummer ihres Ladens; `None`, solange nichts spielbar ist.
+    pub fn current(&self) -> Option<(u64, &Path)> {
+        self.cur
+            .as_ref()
+            .map(|_| (self.loads, self.cur_path.as_path()))
     }
 
     fn load_next(&mut self) {
@@ -148,6 +160,8 @@ impl Emergency {
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 self.cur = Some(s);
+                self.cur_path = path;
+                self.loads += 1;
                 self.pos = 0;
                 self.failed_round = 0;
             }
@@ -240,6 +254,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     let mut enc = Mp3Encoder::new(rate, cfg.bitrate_kbps).map_err(fail)?;
     let uplink = Uplink::spawn(cfg.clone(), kw).map_err(fail)?;
     let mut emergency = Emergency::new(&cfg.emergency, rate);
+    let mut air_log = woa_radio::airlog::EmergencyLog::new(data_dir);
     tracing::info!(
         server = %cfg.label(),
         emergency_files = emergency.len(),
@@ -321,6 +336,12 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
                 el.fill(0.0);
                 er.fill(0.0);
             }
+            // Sendeprotokoll (#633): was aus der Notfall-Playlist auf Sendung geht.
+            air_log.step(
+                crate::unix_now() as i64,
+                emergency.current().filter(|_| !live_ok),
+                block as f64 / f64::from(rate),
+            );
             for i in 0..block {
                 if gain_live < target {
                     gain_live = (gain_live + fade_step).min(1.0);
@@ -394,6 +415,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
         std::thread::sleep(Duration::from_millis(5));
     }
 
+    air_log.close();
     if let Ok(bytes) = enc.flush() {
         uplink.send(bytes);
     }
@@ -740,7 +762,10 @@ mod tests {
         e.fill(&mut l, &mut r);
         assert!(l.iter().all(|x| (*x - 0.5).abs() < 1e-6), "loops endlessly");
         assert_eq!(e.title(), "a");
+        // 2500 Frames aus einer 1000-Frame-Datei: dreimal geladen.
+        assert_eq!(e.current(), Some((3, p.as_path())));
         let mut none = Emergency::new(&[], 44_100);
+        assert_eq!(none.current(), None);
         none.fill(&mut l, &mut r);
         assert!(l.iter().all(|x| *x == 0.0));
     }

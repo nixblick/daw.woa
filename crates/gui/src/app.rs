@@ -318,6 +318,7 @@ pub struct WoaApp {
     fragen: crate::fragen::FragenWindow,
     abnahme: crate::abnahme::AbnahmeWindow,
     hoerer: crate::hoerer::HoererWindow,
+    sendeprotokoll: crate::sendeprotokoll::SendeprotokollWindow,
     hoerer_peak: crate::hoerer::SessionPeak,
     hoerer_chip: crate::hoerer::ChipStand,
     /// Fotomodus (`WOA_SCREENSHOT=datei.png`): Zielpfad und gezählte Bilder.
@@ -683,6 +684,7 @@ impl WoaApp {
             fragen: Default::default(),
             abnahme: Default::default(),
             hoerer: Default::default(),
+            sendeprotokoll: Default::default(),
             hoerer_peak: Default::default(),
             hoerer_chip: Default::default(),
             party: crate::party::PartyView::with_panels(config.party_panels)
@@ -2248,6 +2250,8 @@ impl eframe::App for WoaApp {
             .show(&ctx, &crate::protokoll::log_dir(&self.data_dir));
         self.hoerer
             .show(&ctx, &self.config.hoerer_url, self.photo.is_some());
+        self.sendeprotokoll
+            .show(&ctx, &self.data_dir, self.photo.is_some());
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             if self.settings.open {
                 self.settings.open = false;

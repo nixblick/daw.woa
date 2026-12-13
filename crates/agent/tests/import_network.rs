@@ -128,6 +128,7 @@ async fn network_mode_limits_other_read_paths() {
             json!({"radio_json": tmp.path().join("radio.json").display().to_string()}),
         ),
         ("stream_status", json!({"data_dir": folder})),
+        ("air_log", json!({"data_dir": folder})),
     ] {
         let r = call(&net, tool, args).await;
         assert_eq!(r.is_error, Some(true), "network {tool}: {r:?}");

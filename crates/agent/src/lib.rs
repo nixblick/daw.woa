@@ -1087,6 +1087,81 @@ pub struct StreamStatusParams {
     pub data_dir: Option<String>,
 }
 
+/// Parameters of `air_log`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AirLogParams {
+    /// WOA data folder. Default: the standard data folder.
+    #[serde(default)]
+    pub data_dir: Option<String>,
+    /// Start of the period, Unix seconds. Default: 24 hours ago.
+    #[serde(default)]
+    pub from_unix: Option<i64>,
+    /// End of the period (exclusive), Unix seconds. Default: open end.
+    #[serde(default)]
+    pub to_unix: Option<i64>,
+}
+
+/// Air log (#633) of the period `from <= started < to`: one row per title that was audible
+/// on air, plus sums. Titles the stream process sent from the emergency playlist are taken
+/// over into the log first.
+pub fn air_log_json(data_dir: &Path, from: i64, to: i64) -> Result<serde_json::Value, String> {
+    use woa_engine::localtime::Zone;
+    use woa_library::airlog;
+    let db = data_dir.join(woa_library::DB_FILE);
+    let pending: Vec<_> = woa_radio::airlog::read_emergency(data_dir)
+        .into_iter()
+        .map(|p| (p.started, p.seconds, p.path))
+        .collect();
+    if pending.is_empty() && !db.is_file() {
+        return Ok(serde_json::json!({ "rows": [], "summary": { "plays": 0 } }));
+    }
+    let lib = woa_library::Library::open(&db).map_err(|e| e.to_string())?;
+    let imported = lib
+        .airplay_import_emergency(&pending)
+        .map_err(|e| e.to_string())?;
+    let rows = lib.airplays_between(from, to).map_err(|e| e.to_string())?;
+    let zone = Zone::CENTRAL_EUROPE;
+    let sum = airlog::summary(&rows);
+    let list: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            let p = &r.play;
+            serde_json::json!({
+                "started_unix": p.started,
+                "started": format!(
+                    "{} {}",
+                    airlog::date_text(p.started, zone),
+                    airlog::time_text(p.started, zone)
+                ),
+                "seconds": p.seconds,
+                "title": p.credits.title,
+                "artist": p.credits.artist,
+                "album": p.credits.album,
+                "year": p.credits.year,
+                "composer": p.credits.composer,
+                "label": p.credits.label,
+                "isrc": p.credits.isrc,
+                "source": p.source,
+                "emergency": p.emergency,
+                "listeners_avg": p.listeners_avg,
+                "listeners_peak": p.listeners_peak,
+                "path": p.path,
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "rows": list,
+        "summary": {
+            "plays": sum.plays,
+            "distinct_titles": sum.distinct,
+            "seconds": sum.seconds,
+            "listeners_avg": sum.listeners_avg,
+            "listeners_peak": sum.listeners_peak,
+        },
+        "emergency_imported": imported,
+    }))
+}
+
 /// Status of woa-streamd from `streamd-status.json`, plus `running`.
 pub fn stream_status_json(data_dir: &Path) -> serde_json::Value {
     let path = woa_stream::status::status_path(data_dir);
@@ -1475,7 +1550,7 @@ impl WoaAgent {
 
     /// Marks the agent as reachable from the network: tools that read a path given by the
     /// client (`import_audio`, `build_playlist`, `list_samples` with `folder`, `run_order`,
-    /// `stream_status`) only accept the project folder and the WOA data folder (#608).
+    /// `stream_status`, `air_log`) only accept the project folder and the WOA data folder (#608).
     /// Local and stdio stay free.
     #[must_use]
     pub fn from_network(mut self) -> Self {
@@ -3996,6 +4071,31 @@ impl WoaAgent {
     }
 
     #[tool(
+        description = "Broadcast: air log of what was audible on air (playlist, decks, party decks, carts, emergency playlist) with start, played seconds, title, artist, composer, label, ISRC and listeners, plus sums. Default period: the last 24 hours. Basis for reporting to collecting societies; reports nothing itself. Takes over pending emergency-playlist lines into the log, changes nothing else."
+    )]
+    async fn air_log(
+        &self,
+        Parameters(p): Parameters<AirLogParams>,
+    ) -> Result<CallToolResult, McpError> {
+        if let Some(d) = p.data_dir.as_deref()
+            && let Err(e) = self.network_read_ok(Path::new(d))
+        {
+            return Ok(fail(e));
+        }
+        let dir = p
+            .data_dir
+            .map(PathBuf::from)
+            .unwrap_or_else(woa_radio::data_dir);
+        let from = p
+            .from_unix
+            .unwrap_or_else(|| woa_stream::unix_now() as i64 - 86_400);
+        match air_log_json(&dir, from, p.to_unix.unwrap_or(i64::MAX)) {
+            Ok(v) => Ok(ok_json(v)),
+            Err(e) => Ok(fail(e)),
+        }
+    }
+
+    #[tool(
         description = "Radio mode: read the active playlist from radio.json (plus the names of all playlists) and return the run order with each title's length, loudness (LUFS) and auto-gain, plus the total length with crossfades. Changes nothing."
     )]
     async fn run_order(
@@ -4067,6 +4167,51 @@ pub fn run_stdio(dir: impl AsRef<Path>) -> Result<(), AgentError> {
 #[cfg(test)]
 mod stream_tests {
     use super::*;
+
+    #[test]
+    fn air_log_lists_plays_and_takes_over_emergency_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Nichts da: leere Liste, keine Datenbank angelegt.
+        let v = air_log_json(tmp.path(), 0, i64::MAX).unwrap();
+        assert_eq!(v["rows"].as_array().map(Vec::len), Some(0));
+        assert!(!tmp.path().join(woa_library::DB_FILE).exists());
+
+        let t = 1_798_757_910;
+        let lib = woa_library::Library::open(&tmp.path().join(woa_library::DB_FILE)).unwrap();
+        lib.airplay_start(&woa_library::airlog::NewAirplay {
+            started: t,
+            seconds: 200.0,
+            path: "/m/a.mp3".into(),
+            source: "Playlist".into(),
+            credits: woa_library::tags::Credits {
+                title: "Zeit".into(),
+                artist: "Die Band".into(),
+                ..Default::default()
+            },
+            listeners_avg: Some(12.0),
+            ..Default::default()
+        })
+        .unwrap();
+        drop(lib);
+        let mut log = woa_radio::airlog::EmergencyLog::new(tmp.path());
+        let file = PathBuf::from("/n/Ruhe.mp3");
+        for s in 0..30 {
+            log.step(t + 300 + s, Some((1, &file)), 1.0);
+        }
+        log.close();
+
+        let v = air_log_json(tmp.path(), 0, i64::MAX).unwrap();
+        assert_eq!(v["emergency_imported"], 1);
+        assert_eq!(v["rows"][0]["title"], "Zeit");
+        assert_eq!(v["rows"][0]["started"], "31.12.2026 23:58:30");
+        assert_eq!(v["rows"][1]["emergency"], true);
+        assert_eq!(v["summary"]["plays"], 2);
+        assert_eq!(v["summary"]["seconds"], 230.0);
+        // Zeitraum grenzt ein; zweiter Aufruf übernimmt nichts doppelt.
+        let v = air_log_json(tmp.path(), t + 1, i64::MAX).unwrap();
+        assert_eq!(v["emergency_imported"], 0);
+        assert_eq!(v["rows"].as_array().map(Vec::len), Some(1));
+    }
 
     #[test]
     fn stream_status_reads_file_or_reports_off() {

@@ -119,7 +119,7 @@ Im Radio-Modus gibt es den Knopf **„Auf Sendung“**:
 
 Weitere Wege an die Sendung:
 
-- **Agent:** Das MCP-Tool `stream_status` liefert den Inhalt von `streamd-status.json` mit `running` und `summary`.
+- **Agent:** Das MCP-Tool `stream_status` liefert den Inhalt von `streamd-status.json` mit `running` und `summary`; `air_log` liefert das Sendeprotokoll eines Zeitraums.
 - **Probe ohne Oberfläche:**
 
 ```
@@ -135,6 +135,17 @@ Exit-Codes:
 | 3 | Kennwort abgelehnt |
 | 4 | Server nicht erreichbar |
 | 1 | sonst |
+
+## Sendeprotokoll
+
+Solange die Sendung läuft und den Server erreicht, schreibt WOA mit, was hörbar lief: Playlist, Decks A–C, die Party-Seiten (nur mit offenem Crossfader und Kanalfader), Carts und die Notfall-Playlist. Je Titel stehen Beginn, gespielte Dauer, Titel, Interpret, Album, Jahr, Komponist, Label, ISRC, Quelle und die Hörer (Schnitt und Spitze) im Protokoll. Bei einer Überblendung zählen beide Titel für die Zeit, in der sie liefen; was kürzer als 2 Sekunden lief, zählt nicht. Moderation am Mikrofon erzeugt keine Zeile, ein Voice-Track der Playlist steht mit Quelle „Moderation“ da. Im Protokoll steht nur, was WOA selbst abspielt: Musik, die im Pult-Modus von einem anderen Gerät am Pult kommt, oder die ein Gast oder Anrufer einspielt, sieht WOA nicht.
+
+- **Fenster:** Ansicht › Sendeprotokoll. Zeitraum wählen (letzte 24 Stunden, Monat, Quartal, letztes Quartal, alles), „Als CSV speichern“ schreibt die Tabelle mit Summen (gespielte und verschiedene Titel, Spielzeit, Hörer im Schnitt) für die Tabellenkalkulation.
+- **Titelangaben** kommen aus den Titelinfos der Datei zum Spielzeitpunkt. Fehlen Komponist, Label oder ISRC in der Datei, bleibt die Spalte leer; das Fenster zählt, bei wie vielen Zeilen etwas fehlt. Ohne Titelinfos gilt der Dateiname (`Interpret - Titel`).
+- **Ablage:** Tabelle `airplays` in der Bibliotheksdatenbank im Datenordner. Ein laufender Titel wird alle 10 Sekunden nachgetragen; ein Absturz kostet höchstens diese Spanne.
+- **Notfall-Playlist:** woa-streamd kennt die Bibliothek nicht und schreibt seine Titel in `sendeprotokoll-notfall.jsonl` im Datenordner. Beim Öffnen des Fensters (und beim Aufruf von `air_log`) wandern sie ins Protokoll, Quelle „Notfall“.
+
+Das Protokoll ist die Grundlage für eine Meldung an Verwertungsgesellschaften (in Deutschland GEMA und GVL). WOA meldet nichts selbst und ersetzt keine Rechtsberatung: Welche Angaben in welcher Form verlangt werden, steht im jeweiligen Lizenzvertrag.
 
 ## Lokale Verbindung Oberfläche → woa-streamd
 
