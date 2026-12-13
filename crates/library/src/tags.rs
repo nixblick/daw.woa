@@ -199,6 +199,47 @@ fn rename_error(e: &std::io::Error) -> WriteError {
     }
 }
 
+/// Angaben für das Sendeprotokoll (#633): wer den Titel gemacht hat und wem die Aufnahme
+/// gehört. Leere Felder fehlen in der Datei.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Credits {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub year: String,
+    pub composer: String,
+    pub label: String,
+    pub isrc: String,
+}
+
+/// Liest die Angaben fürs Sendeprotokoll aus dem Kopf (ohne Bilder).
+pub fn read_credits(path: &Path) -> Result<Credits, String> {
+    let tagged = read_tagged(path, false)?;
+    let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else {
+        return Ok(Credits::default());
+    };
+    let item = |k: ItemKey| {
+        tag.get_string(k)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let label = item(ItemKey::Label);
+    Ok(Credits {
+        title: text(tag.title()),
+        artist: text(tag.artist()),
+        album: text(tag.album()),
+        year: tag.date().map(|d| d.year.to_string()).unwrap_or_default(),
+        composer: item(ItemKey::Composer),
+        label: if label.is_empty() {
+            item(ItemKey::Publisher)
+        } else {
+            label
+        },
+        isrc: item(ItemKey::Isrc),
+    })
+}
+
 fn text(s: Option<std::borrow::Cow<'_, str>>) -> String {
     s.map(|v| v.trim().to_string()).unwrap_or_default()
 }
@@ -431,6 +472,54 @@ mod tests {
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with(".woa-tags-"))
             .count()
+    }
+
+    /// Schreibt Komponist, Label und ISRC direkt mit lofty (der Tag-Editor kennt sie nicht).
+    fn stamp_credits(path: &Path) {
+        let mut tagged = read_tagged(path, false).unwrap();
+        let tag_type = tagged.primary_tag_type();
+        if tagged.tag(tag_type).is_none() {
+            tagged.insert_tag(Tag::new(tag_type));
+        }
+        let tag = tagged.tag_mut(tag_type).unwrap();
+        tag.set_title("Zeit".into());
+        tag.set_artist("Die Band".into());
+        tag.insert_text(ItemKey::Composer, "Erika Muster".into());
+        tag.insert_text(ItemKey::Label, "Eigenlabel".into());
+        tag.insert_text(ItemKey::Isrc, "DEA123456789".into());
+        tagged.save_to_path(path, WriteOptions::default()).unwrap();
+    }
+
+    #[test]
+    fn credits_are_read_for_the_air_log() {
+        let dir = tempfile::tempdir().unwrap();
+        for ext in ["mp3", "flac", "ogg", "m4a"] {
+            let p = copy(dir.path(), ext);
+            stamp_credits(&p);
+            let c = read_credits(&p).unwrap();
+            assert_eq!(c.title, "Zeit", "{ext}");
+            assert_eq!(c.artist, "Die Band", "{ext}");
+            assert_eq!(c.composer, "Erika Muster", "{ext}");
+            assert_eq!(c.label, "Eigenlabel", "{ext}");
+            assert_eq!(c.isrc, "DEA123456789", "{ext}");
+        }
+    }
+
+    #[test]
+    fn credits_of_an_untagged_file_are_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("leer.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 8000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&p, spec).unwrap();
+        w.write_sample(0i16).unwrap();
+        w.finalize().unwrap();
+        assert_eq!(read_credits(&p).unwrap(), Credits::default());
+        assert!(read_credits(&dir.path().join("fehlt.mp3")).is_err());
     }
 
     fn full_edit(cover: &[u8]) -> Edit {

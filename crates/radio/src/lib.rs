@@ -18,6 +18,7 @@
 
 use std::path::PathBuf;
 
+pub mod airlog;
 pub mod audio;
 pub mod cart_sets;
 pub mod control;
