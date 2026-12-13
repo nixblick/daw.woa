@@ -2095,6 +2095,11 @@ impl RadioDesk {
         self.stream_status.as_ref()
     }
 
+    /// Sendeprotokoll führen oder nicht (Einstellungen › Radio).
+    pub fn set_air_log(&mut self, on: bool) {
+        self.air_log.enabled = on;
+    }
+
     fn tick_stream(&mut self) {
         let now = Instant::now();
         if now.duration_since(self.stream_checked_at).as_millis() >= 500 {

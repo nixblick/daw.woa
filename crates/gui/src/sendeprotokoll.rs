@@ -16,7 +16,7 @@ use eframe::egui;
 use woa_engine::localtime::{Zone, civil, days_from_civil};
 use woa_library::airlog::{self, Airplay, NewAirplay};
 use woa_library::{DB_FILE, Library};
-use woa_radio::airlog::{AirLog, Event, Tally, audible, read_emergency};
+use woa_radio::airlog::{AirLog, EMERGENCY_FILE, Event, Tally, audible, read_emergency};
 use woa_radio::station::View;
 
 use crate::fragen::{fenster, kopf};
@@ -31,6 +31,8 @@ const RELOAD: Duration = Duration::from_secs(3);
 /// Schreibt mit, was auf Sendung läuft. Gerechnet wird im Takt der Oberfläche, geschrieben
 /// (Tags lesen, SQLite) in einem eigenen Thread, der erst beim ersten Titel startet.
 pub struct Recorder {
+    /// Sendeprotokoll führen (Einstellungen › Radio). Aus: keine Zeile, keine Datenbank.
+    pub enabled: bool,
     db: PathBuf,
     log: AirLog,
     last: f64,
@@ -42,6 +44,7 @@ impl Recorder {
     /// `data_dir`: Datenordner mit der Bibliotheksdatenbank.
     pub fn new(data_dir: &Path) -> Self {
         Self {
+            enabled: true,
             db: data_dir.join(DB_FILE),
             log: AirLog::new(),
             last: f64::NEG_INFINITY,
@@ -57,6 +60,8 @@ impl Recorder {
             return;
         }
         self.last = now;
+        // Mitten im Titel ausgeschaltet: Er endet im Protokoll mit der Dauer bis hier.
+        let on_air = on_air && self.enabled;
         let playing = if on_air { audible(view) } else { Vec::new() };
         let events = self.log.tick(now, on_air, &playing, listeners);
         self.send(events);
@@ -193,6 +198,34 @@ pub fn import_emergency(data_dir: &Path) -> Result<usize, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Löscht das Sendeprotokoll samt der noch nicht übernommenen Notfall-Zeilen (sonst kämen sie
+/// beim nächsten Öffnen zurück). Gibt die Zahl der gelöschten Zeilen zurück.
+pub fn clear(data_dir: &Path) -> Result<usize, String> {
+    match std::fs::remove_file(data_dir.join(EMERGENCY_FILE)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    let db = data_dir.join(DB_FILE);
+    if !db.is_file() {
+        return Ok(0);
+    }
+    Library::open(&db)
+        .and_then(|l| l.airplays_clear())
+        .map_err(|e| e.to_string())
+}
+
+/// Was das Fenster von der App wissen muss.
+#[derive(Debug, Clone, Copy)]
+pub struct Stand {
+    /// Das Sendeprotokoll wird geführt.
+    pub enabled: bool,
+    /// Eine Sendung läuft: Leeren ist gesperrt, weil gerade Zeilen entstehen.
+    pub on_air: bool,
+    /// Fotomodus: Beispielzeilen, keine Datenbank.
+    pub photo: bool,
+}
+
 /// Zeitraum des Fensters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Period {
@@ -271,6 +304,10 @@ pub struct SendeprotokollWindow {
     error: Option<String>,
     /// Meldung nach dem Speichern.
     note: Option<String>,
+    /// Die Frage „Sendeprotokoll leeren?“ steht offen.
+    ask_clear: bool,
+    /// „Einstellungen öffnen“ gedrückt; die App holt es mit [`Self::take_settings_request`].
+    want_settings: bool,
 }
 
 impl SendeprotokollWindow {
@@ -318,9 +355,66 @@ impl SendeprotokollWindow {
         self.loaded = None;
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, data_dir: &Path, photo: bool) {
+    /// Der Nutzer will zur Einstellung „Sendeprotokoll führen“.
+    pub fn take_settings_request(&mut self) -> bool {
+        std::mem::take(&mut self.want_settings)
+    }
+
+    /// Frage vor dem Leeren.
+    fn clear_question(&mut self, ctx: &egui::Context, data_dir: &Path, on_air: bool) {
+        if !self.ask_clear {
+            return;
+        }
+        let mut choice = None;
+        let shown = egui::Window::new("Sendeprotokoll leeren?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(
+                    "Alle Einträge aus allen Zeiträumen werden gelöscht. Das lässt sich nicht \
+                     rückgängig machen. Gespeicherte CSV-Dateien bleiben.",
+                );
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!on_air, egui::Button::new("Alles löschen"))
+                        .clicked()
+                    {
+                        choice = Some(true);
+                    }
+                    if ui.button("Abbrechen").clicked() {
+                        choice = Some(false);
+                    }
+                });
+            });
+        if let Some(r) = &shown
+            && crate::esc::frage(ctx, r.response.layer_id, "sendeprotokoll-leeren")
+        {
+            choice = Some(false);
+        }
+        if choice == Some(true) {
+            self.note = Some(match clear(data_dir) {
+                Ok(n) => {
+                    tracing::info!(lines = n, "air log cleared");
+                    "Sendeprotokoll geleert.".into()
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "air log not cleared");
+                    format!("Nicht geleert: {e}")
+                }
+            });
+            self.loaded = None;
+        }
+        if choice.is_some() {
+            self.ask_clear = false;
+        }
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, data_dir: &Path, stand: Stand) {
+        let photo = stand.photo;
         if !self.open {
             self.was_open = false;
+            self.ask_clear = false;
             return;
         }
         let now = unix_now_f() as i64;
@@ -356,8 +450,7 @@ impl SendeprotokollWindow {
                 ui,
                 theme::ic::LIST_CHECKS,
                 "Sendeprotokoll",
-                "Was auf Sendung lief, mit Dauer und Hörern. Grundlage für die Meldung, keine \
-                 Rechtsberatung.",
+                "Was auf Sendung lief, mit Dauer und Hörern. Bleibt auf diesem Rechner.",
                 &mut open,
                 &mut max,
             );
@@ -381,7 +474,26 @@ impl SendeprotokollWindow {
                 {
                     save = true;
                 }
+                if ui
+                    .add_enabled(
+                        !stand.on_air && !photo,
+                        egui::Button::new(format!("{} Leeren …", theme::ic::TRASH)),
+                    )
+                    .on_hover_text("Löscht alle Einträge, nach Rückfrage")
+                    .on_disabled_hover_text("Erst die Sendung beenden")
+                    .clicked()
+                {
+                    self.ask_clear = true;
+                }
             });
+            if !stand.enabled {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Das Sendeprotokoll ist ausgeschaltet, es kommt nichts Neues dazu.");
+                    if ui.button("Einstellungen öffnen").clicked() {
+                        self.want_settings = true;
+                    }
+                });
+            }
             if let Some(n) = &self.note {
                 ui.label(egui::RichText::new(n).small().color(theme::text_dim()));
             }
@@ -393,6 +505,7 @@ impl SendeprotokollWindow {
         });
         self.open = open;
         self.maximized = max;
+        self.clear_question(ctx, data_dir, stand.on_air);
         if save {
             self.save(now);
         }
@@ -451,8 +564,8 @@ fn inhalt(ui: &mut egui::Ui, rows: &[Airplay]) {
     if rows.is_empty() {
         ui.label(
             egui::RichText::new(
-                "In diesem Zeitraum lief nichts auf Sendung. Mitgeschrieben wird, sobald die \
-                 Sendung läuft.",
+                "Keine Einträge in diesem Zeitraum. Mitgeschrieben wird, solange eine Sendung \
+                 läuft und das Sendeprotokoll eingeschaltet ist.",
             )
             .color(theme::text_dim()),
         );
@@ -634,6 +747,56 @@ mod tests {
     }
 
     #[test]
+    fn switched_off_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rec = Recorder::new(dir.path());
+        rec.enabled = false;
+        let song = view("Die Band - Zeit");
+        for s in 0..30 {
+            rec.tick(NYE as f64 + f64::from(s), true, &song, Some(3));
+        }
+        assert!(rec.thread.is_none(), "kein Schreiber");
+        rec.finish(NYE as f64 + 30.0);
+        assert!(!dir.path().join(DB_FILE).exists());
+    }
+
+    #[test]
+    fn switching_off_mid_title_closes_the_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rec = Recorder::new(dir.path());
+        let song = view("Die Band - Zeit");
+        for s in 0..60 {
+            rec.enabled = s <= 25;
+            rec.tick(NYE as f64 + f64::from(s), true, &song, None);
+        }
+        rec.finish(NYE as f64 + 60.0);
+        let lib = Library::open(&dir.path().join(DB_FILE)).unwrap();
+        let rows = lib.airplays_between(0, i64::MAX).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].play.seconds, 25.0);
+    }
+
+    #[test]
+    fn clear_empties_the_log_for_good_and_keeps_the_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(clear(dir.path()), Ok(0), "nichts da");
+        assert!(!dir.path().join(DB_FILE).exists());
+        let mut log = woa_radio::airlog::EmergencyLog::new(dir.path());
+        let file = PathBuf::from("/n/Ruhige Stunde.mp3");
+        for s in 0..40 {
+            log.step(NYE + s, Some((1, &file)), 1.0);
+        }
+        log.close();
+        assert_eq!(import_emergency(dir.path()), Ok(1));
+        let lib = Library::open(&dir.path().join(DB_FILE)).unwrap();
+        lib.record_play(1, "die band", "pop", NYE).unwrap();
+        assert_eq!(clear(dir.path()), Ok(1));
+        assert_eq!(import_emergency(dir.path()), Ok(0), "kommt nicht zurück");
+        assert!(lib.airplays_between(0, i64::MAX).unwrap().is_empty());
+        assert_eq!(lib.plays_since(0).unwrap().len(), 1);
+    }
+
+    #[test]
     fn emergency_lines_are_imported_once() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(import_emergency(dir.path()), Ok(0));
@@ -702,7 +865,12 @@ mod tests {
         let mut w = SendeprotokollWindow::default();
         w.demo();
         let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-            w.show(ui.ctx(), dir.path(), true);
+            let stand = Stand {
+                enabled: true,
+                on_air: false,
+                photo: true,
+            };
+            w.show(ui.ctx(), dir.path(), stand);
         });
         assert!(w.open);
     }

@@ -254,7 +254,9 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     let mut enc = Mp3Encoder::new(rate, cfg.bitrate_kbps).map_err(fail)?;
     let uplink = Uplink::spawn(cfg.clone(), kw).map_err(fail)?;
     let mut emergency = Emergency::new(&cfg.emergency, rate);
-    let mut air_log = woa_radio::airlog::EmergencyLog::new(data_dir);
+    let mut air_log = cfg
+        .air_log
+        .then(|| woa_radio::airlog::EmergencyLog::new(data_dir));
     tracing::info!(
         server = %cfg.label(),
         emergency_files = emergency.len(),
@@ -337,11 +339,13 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
                 er.fill(0.0);
             }
             // Sendeprotokoll (#633): was aus der Notfall-Playlist auf Sendung geht.
-            air_log.step(
-                crate::unix_now() as i64,
-                emergency.current().filter(|_| !live_ok),
-                block as f64 / f64::from(rate),
-            );
+            if let Some(log) = air_log.as_mut() {
+                log.step(
+                    crate::unix_now() as i64,
+                    emergency.current().filter(|_| !live_ok),
+                    block as f64 / f64::from(rate),
+                );
+            }
             for i in 0..block {
                 if gain_live < target {
                     gain_live = (gain_live + fade_step).min(1.0);
@@ -415,7 +419,9 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    air_log.close();
+    if let Some(log) = air_log.as_mut() {
+        log.close();
+    }
     if let Ok(bytes) = enc.flush() {
         uplink.send(bytes);
     }

@@ -1314,6 +1314,22 @@
       "tun": "Im Party-DJ-Modus auf Sendung gehen. Deck A spielen, Crossfader ganz links. Deck B starten und nur vorhören (Crossfader bleibt links), nach 20 s den Crossfader langsam nach rechts ziehen. Sendeprotokoll öffnen.",
       "erwartet": "Deck B bekommt erst ab dem Moment eine Zeile (Quelle „Party B“), in dem der Crossfader es hörbar macht; die 20 s Vorhören zählen nicht. Deck A endet, sobald der Crossfader ganz rechts steht.",
       "version": "0.42.56"
+    },
+    {
+      "id": "sendeprotokoll-aus",
+      "ansicht": "Radio",
+      "titel": "Sendeprotokoll abschalten (#636)",
+      "tun": "Einstellungen › Radio › „Sendeprotokoll führen“ ausschalten. Danach auf Sendung gehen, zwei Titel spielen und Ansicht › Sendeprotokoll öffnen.",
+      "erwartet": "Es kommt keine Zeile dazu. Oben steht, dass das Sendeprotokoll ausgeschaltet ist; „Einstellungen öffnen“ springt zur Einstellung. Sendung, Titelanzeige und Hörerzahl laufen wie immer.",
+      "version": "0.42.57"
+    },
+    {
+      "id": "sendeprotokoll-leeren",
+      "ansicht": "Radio",
+      "titel": "Sendeprotokoll leeren (#636)",
+      "tun": "Im Fenster Sendeprotokoll während einer Sendung auf „Leeren …“ schauen, dann die Sendung beenden, „Leeren …“ und „Alles löschen“ drücken. Fenster schließen und wieder öffnen.",
+      "erwartet": "Während der Sendung ist der Knopf grau. Danach kommt eine Rückfrage, Esc oder „Abbrechen“ löscht nichts. Nach „Alles löschen“ ist die Liste in jedem Zeitraum leer und bleibt es.",
+      "version": "0.42.57"
     }
   ]
 }
