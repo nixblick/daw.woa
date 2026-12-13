@@ -2123,7 +2123,8 @@ impl RadioDesk {
         // Server-Verbindung (dann hört niemand zu).
         let now = woa_stream::unix_now();
         let status = self.stream_status.as_ref().filter(|s| s.is_running(now));
-        let on_air = self.feeder.is_some() && status.is_none_or(|s| s.connected);
+        // Im Notfall (Stille) geht die Notfall-Playlist raus; die schreibt woa-streamd selbst mit.
+        let on_air = self.feeder.is_some() && status.is_none_or(|s| s.connected && !s.emergency);
         let listeners = status.and_then(|s| s.listeners);
         self.air_log.tick(
             crate::sendeprotokoll::unix_now_f(),

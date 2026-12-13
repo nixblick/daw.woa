@@ -27,7 +27,7 @@ pub use hash::file_hash;
 pub const DB_FILE: &str = "bibliothek.sqlite3";
 
 /// Aktuelle Schemaversion.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 /// Längste Tag-Bezeichnung (Zeichen).
 pub const MAX_TAG_CHARS: usize = 40;
 /// Mehr Tags je Titel nimmt die Bibliothek nicht an.
@@ -145,7 +145,22 @@ CREATE TABLE airplays (
 CREATE INDEX airplays_by_time ON airplays(started);
 ";
 
-const MIGRATIONS: [&str; 8] = [V1, V2, V3, V4, V5, V6, V7, V8];
+/// Sendezeiten (#636): eine Zeile je Sendung am Stück, für Sendedauer, Musikanteil und
+/// Hörerschnitt über die ganze Sendezeit.
+const V9: &str = "
+CREATE TABLE air_sessions (
+    id               INTEGER PRIMARY KEY,
+    started          INTEGER NOT NULL,
+    seconds          REAL NOT NULL,
+    music_seconds    REAL NOT NULL,
+    listener_seconds REAL NOT NULL,
+    listener_time    REAL NOT NULL,
+    listeners_peak   INTEGER
+);
+CREATE INDEX air_sessions_by_time ON air_sessions(started);
+";
+
+const MIGRATIONS: [&str; 9] = [V1, V2, V3, V4, V5, V6, V7, V8, V9];
 
 /// Fehler der Bibliothek, Text ohne Pfade.
 #[derive(Debug)]

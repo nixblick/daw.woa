@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.42.58 — 2026-12-13
+
+- **Hilfe zur Meldung, ab Werk aus (#636):** Einstellungen › Radio › „Hilfe zur Meldung (GEMA, GVL)“. Eingeschaltet zeigt das Sendeprotokoll die Zahlen, nach denen eine Anmeldung fragt (Sendedauer, Musikanteil, Hörer im Schnitt der Sendezeit, Musiktitel in der Bibliothek als Schätzung), eine Anleitung mit Links und den Hinweis auf fehlende Titelangaben; die CSV-Datei bekommt die Zahlen unten dazu. Ausgeschaltet steht davon nichts im Fenster. WOA meldet nichts selbst.
+- **Sendezeit wird mitgeschrieben:** neue Tabelle `air_sessions` (Bibliotheksschema 9), eine Zeile je Sendung. Überblendungen zählen einmal, Moderation zählt zur Sendezeit, aber nicht zur Musik. Für Sendungen vor dieser Version steht „–“. `air_log` (MCP) liefert die Werte als `air_time`.
+- **Keine doppelten Titel bei Stille:** Springt die Notfall-Playlist ein, während WOA offen ist, zählt nur sie; der stumme Live-Titel läuft im Protokoll nicht weiter.
+- **Altes Schema:** Das Fenster Sendeprotokoll bringt eine Datenbank von vor dem Update selbst auf den Stand, statt sie abzulehnen.
+
 ## 0.42.57 — 2026-12-13
 
 - **Sendeprotokoll abschaltbar (#636):** Einstellungen › Radio › „Sendeprotokoll führen“, Vorgabe an. Aus heißt: keine Zeile, keine Datenbank, auch nicht aus der Notfall-Playlist (`stream.air_log` in `config.json`, weil der Stream-Prozess nur diesen Teil liest; dort gilt eine Änderung ab der nächsten Sendung). Schaltet man mitten im Titel ab, endet er mit der Dauer bis dahin. Neu im Fenster: „Leeren …“ mit Rückfrage, während einer Sendung gesperrt, und ein Hinweis, wenn das Protokoll aus ist. Menü und Fenster nennen keine Verwertungsgesellschaften mehr. `air_log` (MCP) meldet den Schalter als `enabled`.

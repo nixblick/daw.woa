@@ -111,6 +111,9 @@ pub struct GuiConfig {
     /// Größe des Fensters Einstellungen, wie der Nutzer es gezogen hat (#379).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_size: Option<[f32; 2]>,
+    /// Hilfe zur Meldung an GEMA und GVL im Sendeprotokoll (#636). Vorgabe: aus.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub meldehilfe: bool,
 }
 
 fn is_full_volume(v: &f32) -> bool {
@@ -207,6 +210,7 @@ impl Default for GuiConfig {
             knob_style: crate::party::KnobStyle::default(),
             monitor_volume: 1.0,
             settings_size: None,
+            meldehilfe: false,
         }
     }
 }

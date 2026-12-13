@@ -147,6 +147,12 @@ Solange die Sendung läuft und den Server erreicht, schreibt WOA mit, was hörba
 - **Ablage:** Tabelle `airplays` in der Bibliotheksdatenbank im Datenordner. Ein laufender Titel wird alle 10 Sekunden nachgetragen; ein Absturz kostet höchstens diese Spanne.
 - **Notfall-Playlist:** woa-streamd kennt die Bibliothek nicht und schreibt seine Titel in `sendeprotokoll-notfall.jsonl` im Datenordner. Beim Öffnen des Fensters (und beim Aufruf von `air_log`) wandern sie ins Protokoll, Quelle „Notfall“.
 
+**Hilfe zur Meldung:** Einstellungen › Radio › „Hilfe zur Meldung (GEMA, GVL)“, Vorgabe aus (Feld `meldehilfe`). Sie zeigt im Fenster die Zahlen für eine Anmeldung und eine Anleitung:
+
+- **Sendedauer** und **Musikanteil** aus der Tabelle `air_sessions`. Eine Überblendung zählt einmal, Voice-Tracks und Sprechpausen sind Sendezeit ohne Musik, Jingles sind Musik, die Notfall-Playlist zählt ganz als Musik. Liegen im Zeitraum Sendungen von vor 0.42.58, steht „–“.
+- **Hörer im Schnitt** über die ganze Sendezeit. Unterschiedliche Hörer pro Tag zählt WOA nicht.
+- **Musiktitel in der Bibliothek** als Schätzung für die Zahl gespeicherter Titel.
+
 Das Protokoll ist die Grundlage für eine Meldung an Verwertungsgesellschaften (in Deutschland GEMA und GVL). WOA meldet nichts selbst und ersetzt keine Rechtsberatung: Welche Angaben in welcher Form verlangt werden, steht im jeweiligen Lizenzvertrag.
 
 ## Lokale Verbindung Oberfläche → woa-streamd

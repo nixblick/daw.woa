@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use woa_engine::localtime::{Zone, civil, days_from_civil};
-use woa_library::airlog::{self, Airplay, NewAirplay};
+use woa_library::airlog::{self, AirSession, Airplay, Figures, NewAirplay};
 use woa_library::{DB_FILE, Library};
 use woa_radio::airlog::{AirLog, EMERGENCY_FILE, Event, Tally, audible, read_emergency};
 use woa_radio::station::View;
@@ -127,6 +127,8 @@ pub fn unix_now_f() -> f64 {
 fn write_loop(db: &Path, rx: &Receiver<Event>) {
     let mut lib: Option<Library> = None;
     let mut ids: HashMap<u64, i64> = HashMap::new();
+    // Laufende Sendung: Schlüssel und Nummer in der Datenbank.
+    let mut session: Option<(u64, i64)> = None;
     while let Ok(event) = rx.recv() {
         if lib.is_none() {
             if let Some(d) = db.parent()
@@ -179,6 +181,21 @@ fn write_loop(db: &Path, rx: &Receiver<Event>) {
                 update(l, &ids, &t);
                 ids.remove(&t.key);
             }
+            Event::Session(s) => {
+                let id = session.filter(|(k, _)| *k == s.key).map(|(_, id)| id);
+                let row = AirSession {
+                    started: s.started,
+                    seconds: s.seconds,
+                    music_seconds: s.music_seconds,
+                    listener_seconds: s.listener_seconds,
+                    listener_time: s.listener_time,
+                    listeners_peak: s.listeners_peak,
+                };
+                match l.air_session_save(id, &row) {
+                    Ok(id) => session = Some((s.key, id)),
+                    Err(e) => tracing::error!(error = %e, "air session not written"),
+                }
+            }
         }
     }
 }
@@ -222,6 +239,8 @@ pub struct Stand {
     pub enabled: bool,
     /// Eine Sendung läuft: Leeren ist gesperrt, weil gerade Zeilen entstehen.
     pub on_air: bool,
+    /// Hilfe zur Meldung (GEMA, GVL) eingeschaltet.
+    pub meldehilfe: bool,
     /// Fotomodus: Beispielzeilen, keine Datenbank.
     pub photo: bool,
 }
@@ -300,6 +319,7 @@ pub struct SendeprotokollWindow {
     was_open: bool,
     period: Period,
     rows: Vec<Airplay>,
+    figures: Figures,
     loaded: Option<(Period, Instant)>,
     error: Option<String>,
     /// Meldung nach dem Speichern.
@@ -316,20 +336,30 @@ impl SendeprotokollWindow {
         let db = data_dir.join(DB_FILE);
         if !db.is_file() {
             self.rows.clear();
+            self.figures = Figures::default();
             self.error = None;
             return;
         }
         let (from, to) = self.period.range(now, Zone::CENTRAL_EUROPE);
-        match Library::open_read_only(&db).and_then(|l| l.airplays_between(from, to)) {
-            Ok(rows) => {
+        // Nach einem Update hat die Datenbank noch das alte Schema; nur lesend geöffnet würde sie
+        // abgelehnt. `open` bringt sie auf den Stand.
+        let lib = Library::open_read_only(&db).or_else(|_| Library::open(&db));
+        let read = lib.and_then(|l| {
+            let rows = l.airplays_between(from, to)?;
+            let figures = l.air_figures(from, to, &rows)?;
+            Ok((rows, figures))
+        });
+        match read {
+            Ok((rows, figures)) => {
                 self.rows = rows;
+                self.figures = figures;
                 self.error = None;
             }
             Err(e) => self.error = Some(e.to_string()),
         }
     }
 
-    fn save(&mut self, now: i64) {
+    fn save(&mut self, now: i64, meldehilfe: bool) {
         let zone = Zone::CENTRAL_EUROPE;
         let name = format!("Sendeprotokoll {}.csv", self.period.slug(now, zone));
         let Some(path) = crate::ordner::dialog(crate::ordner::Art::Sendungen)
@@ -340,7 +370,8 @@ impl SendeprotokollWindow {
         else {
             return;
         };
-        self.note = Some(match save_csv(&path, &self.rows, zone) {
+        let figures = meldehilfe.then_some(&self.figures);
+        self.note = Some(match save_csv(&path, &self.rows, zone, figures) {
             Ok(()) => format!("Gespeichert: {}", path.display()),
             Err(e) => format!("Nicht gespeichert: {e}"),
         });
@@ -352,6 +383,13 @@ impl SendeprotokollWindow {
         self.was_open = true;
         self.period = Period::Day;
         self.rows = demo_rows();
+        self.figures = Figures {
+            seconds: 1080.0,
+            music_seconds: 756.0,
+            listeners_avg: Some(12.8),
+            stock: 412,
+            incomplete: false,
+        };
         self.loaded = None;
     }
 
@@ -501,20 +539,29 @@ impl SendeprotokollWindow {
                 ui.label(egui::RichText::new(e).color(theme::danger_text()));
             }
             ui.add_space(theme::SPACE_3);
-            inhalt(ui, &self.rows);
+            if stand.meldehilfe {
+                meldehilfe(ui, &self.figures);
+                ui.add_space(theme::SPACE_3);
+            }
+            inhalt(ui, &self.rows, stand.meldehilfe);
         });
         self.open = open;
         self.maximized = max;
         self.clear_question(ctx, data_dir, stand.on_air);
         if save {
-            self.save(now);
+            self.save(now, stand.meldehilfe);
         }
     }
 }
 
 /// Schreibt die CSV-Datei.
-pub fn save_csv(path: &Path, rows: &[Airplay], zone: Zone) -> Result<(), String> {
-    std::fs::write(path, airlog::export_csv(rows, zone)).map_err(|e| e.to_string())
+pub fn save_csv(
+    path: &Path,
+    rows: &[Airplay],
+    zone: Zone,
+    figures: Option<&Figures>,
+) -> Result<(), String> {
+    std::fs::write(path, airlog::export_csv(rows, zone, figures)).map_err(|e| e.to_string())
 }
 
 /// Hinweis auf Zeilen, denen für eine Meldung etwas fehlt.
@@ -547,7 +594,76 @@ fn kachel(ui: &mut egui::Ui, titel: &str, wert: &str) {
     });
 }
 
-fn inhalt(ui: &mut egui::Ui, rows: &[Airplay]) {
+/// Schritte der Anleitung. Ohne Preise: Die ändern sich, und WOA erführe es nicht.
+const ANLEITUNG: [&str; 6] = [
+    "Wer öffentlich fremde Musik streamt, braucht in Deutschland in der Regel zwei Verträge: \
+     GEMA (Komponisten und Texter) und GVL (Interpreten und Labels). Beide vor der ersten Sendung.",
+    "GEMA: online im Portal anmelden, Tarif Radio/Webradio. Gefragt sind Musikanteil und \
+     unterschiedliche Hörer pro Tag. Die Hörer pro Tag zählt WOA nicht, der Schnitt oben ist \
+     etwas anderes; bitte schätzen und im Zweifel nachfragen.",
+    "GVL: Anmeldebogen Webradio. Gefragt sind Sendedauer, Hörer im Schnitt je Stunde und die Zahl \
+     der gespeicherten Titel. Die Bibliothek ist dafür nur ein Anhalt: Es zählt, was für die \
+     Sendung kopiert wurde.",
+    "Die GVL macht Auflagen zum Programm, zum Beispiel wie viele Titel eines Albums oder \
+     Interpreten in drei Stunden laufen dürfen. Vor der Sendung nachlesen; WOA prüft das nicht.",
+    "Ob eine Titelliste verlangt wird, steht im Vertrag. „Als CSV speichern“ liefert sie. Fehlende \
+     Komponisten, Labels und ISRC in der Datei nachtragen.",
+    "Musik vom Pult, von Gästen oder Anrufern sieht WOA nicht. Sie fehlt in Liste und Musikanteil.",
+];
+
+/// Zahlen und Anleitung, nur mit eingeschalteter Meldehilfe.
+fn meldehilfe(ui: &mut egui::Ui, f: &Figures) {
+    theme::card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(theme::panel_label("ZAHLEN FÜR DIE ANMELDUNG"));
+        egui::Grid::new("sendeprotokoll-zahlen")
+            .spacing([theme::SPACE_5, 4.0])
+            .show(ui, |ui| {
+                for (name, value) in f.lines() {
+                    ui.label(egui::RichText::new(name).color(theme::text_dim()));
+                    ui.label(egui::RichText::new(value).font(egui::FontId::monospace(14.0)));
+                    ui.end_row();
+                }
+            });
+        if f.incomplete {
+            ui.label(
+                egui::RichText::new(
+                    "Im Zeitraum liegen Sendungen von vor Version 0.42.58. Damals hat WOA die \
+                     Sendedauer noch nicht mitgeschrieben.",
+                )
+                .small()
+                .color(theme::text_dim()),
+            );
+        }
+        egui::CollapsingHeader::new("Anleitung: GEMA und GVL").show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("sendeprotokoll-anleitung")
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    for (i, schritt) in ANLEITUNG.iter().enumerate() {
+                        ui.label(format!("{}. {schritt}", i + 1));
+                    }
+                    ui.horizontal(|ui| {
+                        ui.hyperlink_to(
+                            "GEMA: Webradio",
+                            "https://www.gema.de/de/musiknutzer/tarifuebersicht/webradio",
+                        );
+                        ui.hyperlink_to("GVL", "https://gvl.de");
+                    });
+                });
+            ui.label(
+                egui::RichText::new(
+                    "Stand 12/2026, vor der Anmeldung prüfen. Keine Rechtsberatung. WOA meldet \
+                     nichts selbst.",
+                )
+                .small()
+                .color(theme::text_dim()),
+            );
+        });
+    });
+}
+
+fn inhalt(ui: &mut egui::Ui, rows: &[Airplay], meldehilfe: bool) {
     let zone = Zone::CENTRAL_EUROPE;
     let s = airlog::summary(rows);
     ui.horizontal(|ui| {
@@ -571,7 +687,7 @@ fn inhalt(ui: &mut egui::Ui, rows: &[Airplay]) {
         );
         return;
     }
-    if let Some(n) = missing_note(rows) {
+    if let Some(n) = missing_note(rows).filter(|_| meldehilfe) {
         ui.label(egui::RichText::new(n).small().color(theme::text_dim()));
         ui.add_space(theme::SPACE_3);
     }
@@ -735,6 +851,10 @@ mod tests {
         assert_eq!(a.listeners_avg, Some(12.0));
         assert_eq!(b.seconds, 14.0);
         assert_eq!(b.listeners_peak, Some(20));
+        // Die Sendezeit läuft über beide Titel durch, eine Zeile.
+        let f = lib.air_figures(0, i64::MAX, &rows).unwrap();
+        assert_eq!((f.seconds, f.music_seconds), (75.0, 75.0));
+        assert!(!f.incomplete);
     }
 
     #[test]
@@ -744,6 +864,29 @@ mod tests {
         rec.tick(NYE as f64, true, &View::default(), None);
         rec.finish(NYE as f64 + 1.0);
         assert!(!dir.path().join(DB_FILE).exists());
+    }
+
+    #[test]
+    fn window_reads_a_database_from_before_the_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join(DB_FILE);
+        let mut rec = Recorder::new(dir.path());
+        let song = view("Die Band - Zeit");
+        for s in 0..20 {
+            rec.tick(NYE as f64 + f64::from(s), true, &song, None);
+        }
+        rec.finish(NYE as f64 + 20.0);
+        // Zurück auf Schema 8, wie es 0.42.57 hinterlässt.
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute_batch("DROP TABLE air_sessions; PRAGMA user_version = 8;")
+            .unwrap();
+        drop(c);
+        assert!(Library::open_read_only(&db).is_err());
+        let mut w = SendeprotokollWindow::default();
+        w.reload(dir.path(), NYE + 60);
+        assert_eq!(w.error, None);
+        assert_eq!(w.rows.len(), 1);
+        assert!(w.figures.incomplete);
     }
 
     #[test]
@@ -856,22 +999,51 @@ mod tests {
     fn csv_is_saved_and_window_draws() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("p.csv");
-        save_csv(&p, &demo_rows(), Z).unwrap();
+        save_csv(&p, &demo_rows(), Z, None).unwrap();
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.starts_with("\u{feff}Datum;Uhrzeit;"));
         assert!(text.contains("Die Band"));
         assert!(text.contains("Gespielte Titel;5"));
-        let ctx = theme::test_context();
-        let mut w = SendeprotokollWindow::default();
-        w.demo();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let stand = Stand {
-                enabled: true,
-                on_air: false,
-                photo: true,
-            };
-            w.show(ui.ctx(), dir.path(), stand);
-        });
-        assert!(w.open);
+        assert!(
+            !text.contains("Anmeldung"),
+            "ohne Meldehilfe keine Zahlen dafür"
+        );
+    }
+
+    #[test]
+    fn window_names_the_societies_only_with_the_reporting_help() {
+        use egui_kittest::kittest::Queryable;
+        for meldehilfe in [false, true] {
+            let mut w = SendeprotokollWindow::default();
+            w.demo();
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1366.0, 768.0))
+                .build_ui_state(
+                    |ui, w: &mut SendeprotokollWindow| {
+                        let ctx = ui.ctx().clone();
+                        if theme::install_fonts(&ctx) {
+                            theme::apply(&ctx, theme::Theme::Dunkel, theme::Mode::Radio);
+                            return;
+                        }
+                        let stand = Stand {
+                            enabled: true,
+                            on_air: false,
+                            meldehilfe,
+                            photo: true,
+                        };
+                        w.show(ui.ctx(), Path::new("/gibt/es/nicht"), stand);
+                    },
+                    w,
+                );
+            h.run_steps(4);
+            for word in ["GEMA", "GVL", "Anmeldung", "ANMELDUNG", "Komponist bei"] {
+                let found = h.query_all_by_label_contains(word).next().is_some();
+                if !meldehilfe {
+                    assert!(!found, "{word} ohne Meldehilfe");
+                }
+            }
+            let found = h.query_all_by_label_contains("GEMA").next().is_some();
+            assert_eq!(found, meldehilfe);
+        }
     }
 }

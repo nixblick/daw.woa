@@ -134,6 +134,8 @@ pub enum SettingId {
     WishFolder,
     /// Sendeprotokoll führen (#636).
     AirLog,
+    /// Zahlen und Anleitung für GEMA und GVL (#636), Vorgabe aus.
+    Meldehilfe,
     // Party
     DjCurve,
     DjKnobStyle,
@@ -460,6 +462,15 @@ pub const REGISTRY: &[Entry] = &[
         "Schreibt auf diesem Rechner mit, was auf Sendung lief. Während einer Sendung geändert, gilt es für die Notfall-Playlist erst ab der nächsten Sendung",
         "sendeprotokoll gema gvl meldung nachweis gespielte titel liste was lief playlist mitschreiben",
     ),
+    row(
+        S::Meldehilfe,
+        A::Radio,
+        "Sendeprotokoll",
+        "Hilfe zur Meldung (GEMA, GVL)",
+        "Nur für öffentliche Sendungen mit fremder Musik: zeigt im Sendeprotokoll Zahlen für die Anmeldung und eine Anleitung. WOA meldet nichts selbst",
+        "gema gvl meldung anmeldung lizenz urheber rechte musikanteil verwertungsgesellschaft webradio",
+    )
+    .fields(&["meldehilfe"]),
     // ── Party
     row(
         S::DjCurve,

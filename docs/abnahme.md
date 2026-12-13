@@ -4,6 +4,11 @@ André nimmt fertige Pakete ab, nicht einzelne Funktionen (29.10.2026). Claude b
 Stück, prüft selbst (Tests, Offline-Render, Probelauf am Gerät) und merged. Hier steht je Paket
 eine kurze Klickliste. Ein „passt“ von André schließt das Paket; was hakt, wird ein Issue.
 
+## Hilfe zur Meldung (0.42.58, offen)
+
+1. **Aus (Vorgabe):** Ansicht › Sendeprotokoll: nichts von GEMA, GVL oder Anmeldung zu sehen.
+2. **An:** Einstellungen › Radio › „Hilfe zur Meldung (GEMA, GVL)“: Zahlen und Anleitung stehen im Fenster, nach einer Sendung mit Moderation liegt der Musikanteil unter 100 %.
+
 ## Sendeprotokoll abschalten (0.42.57, offen)
 
 1. **Aus:** Einstellungen › Radio › „Sendeprotokoll führen“ aus, auf Sendung gehen, zwei Titel spielen: im Fenster Sendeprotokoll kommt nichts dazu, oben steht, dass es aus ist.

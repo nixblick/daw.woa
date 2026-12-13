@@ -1858,6 +1858,13 @@ impl WoaApp {
                     self.sendeprotokoll.open = true;
                 }
             }
+            S::Meldehilfe => {
+                let mut on = self.config.meldehilfe;
+                if crate::radio::toggle(ui, &mut on, "Hilfe zur Meldung").changed() {
+                    self.config.meldehilfe = on;
+                    self.save_config();
+                }
+            }
             S::CheckUpdates => {
                 if ui
                     .add_enabled(!self.update.busy(), egui::Button::new("Jetzt suchen"))
