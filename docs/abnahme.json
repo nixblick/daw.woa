@@ -1330,6 +1330,14 @@
       "tun": "Im Fenster Sendeprotokoll während einer Sendung auf „Leeren …“ schauen, dann die Sendung beenden, „Leeren …“ und „Alles löschen“ drücken. Fenster schließen und wieder öffnen.",
       "erwartet": "Während der Sendung ist der Knopf grau. Danach kommt eine Rückfrage, Esc oder „Abbrechen“ löscht nichts. Nach „Alles löschen“ ist die Liste in jedem Zeitraum leer und bleibt es.",
       "version": "0.42.57"
+    },
+    {
+      "id": "sendeprotokoll-meldehilfe",
+      "ansicht": "Radio",
+      "titel": "Hilfe zur Meldung, ab Werk aus (#636)",
+      "tun": "Ansicht › Sendeprotokoll öffnen. Danach Einstellungen › Radio › „Hilfe zur Meldung (GEMA, GVL)“ einschalten, eine kurze Sendung mit zwei Titeln und einer Minute Moderation ohne Musik machen und das Fenster wieder ansehen. „Anleitung: GEMA und GVL“ aufklappen.",
+      "erwartet": "Vorher steht nichts von GEMA, GVL oder Anmeldung im Fenster. Danach zeigt es Sendedauer, Musikanteil (unter 100 %), Hörer im Schnitt und Musiktitel in der Bibliothek, dazu die Anleitung mit zwei Links. Liegen ältere Sendungen im Zeitraum, steht „–“ mit einer Erklärung.",
+      "version": "0.42.58"
     }
   ]
 }

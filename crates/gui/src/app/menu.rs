@@ -334,8 +334,10 @@ impl WoaApp {
             // Fotomodus der Hörer-Statistik: Beispielzahlen statt Server.
             self.hoerer.demo();
         }
-        if first && std::env::var_os("WOA_SENDEPROTOKOLL").is_some() {
-            // Fotomodus des Sendeprotokolls: Beispielzeilen statt Datenbank.
+        if first && let Ok(v) = std::env::var("WOA_SENDEPROTOKOLL") {
+            // Fotomodus des Sendeprotokolls: Beispielzeilen statt Datenbank;
+            // `WOA_SENDEPROTOKOLL=meldung` mit Meldehilfe.
+            self.config.meldehilfe = v == "meldung";
             self.sendeprotokoll.demo();
         }
         if first && std::env::var_os("WOA_PIANOROLL").is_some() {

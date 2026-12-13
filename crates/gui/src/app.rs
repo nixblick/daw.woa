@@ -2260,6 +2260,7 @@ impl eframe::App for WoaApp {
                 .radio
                 .as_ref()
                 .is_some_and(|r| r.is_broadcasting() || r.stream_running()),
+            meldehilfe: self.config.meldehilfe,
             photo: self.photo.is_some(),
         };
         self.sendeprotokoll.show(&ctx, &self.data_dir, stand);

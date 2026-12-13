@@ -150,6 +150,23 @@ pub struct Tally {
     pub listeners_peak: Option<u32>,
 }
 
+/// Eine Sendung am Stück: wie lange gesendet wurde und wie viel davon Musik war. Anders als die
+/// Summe der Titel zählt eine Überblendung hier nur einmal, und Sprechpausen zählen mit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Session {
+    /// Schlüssel dieser Sendung innerhalb der Programmlaufzeit.
+    pub key: u64,
+    /// Unix-Sekunden des Beginns.
+    pub started: i64,
+    pub seconds: f64,
+    /// Sekunden, in denen Musik lief (auch Jingles); Voice-Tracks sind Moderation.
+    pub music_seconds: f64,
+    /// Summe Hörer mal Sekunden und die Sekunden, für die eine Hörerzahl da war.
+    pub listener_seconds: f64,
+    pub listener_time: f64,
+    pub listeners_peak: Option<u32>,
+}
+
 /// Was der Schreiber ablegen soll.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -163,6 +180,15 @@ pub enum Event {
     Progress(Tally),
     /// Endstand: Der Titel läuft nicht mehr oder die Sendung ist aus.
     Finished(Tally),
+    /// Stand der laufenden oder gerade beendeten Sendung (anlegen oder nachtragen).
+    Session(Session),
+}
+
+#[derive(Debug)]
+struct OpenSession {
+    s: Session,
+    last: f64,
+    saved_at: f64,
 }
 
 #[derive(Debug)]
@@ -212,12 +238,59 @@ impl Open {
 #[derive(Debug, Default)]
 pub struct AirLog {
     open: Vec<Open>,
+    session: Option<OpenSession>,
     next_key: u64,
 }
 
 impl AirLog {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn tick_session(
+        &mut self,
+        now: f64,
+        on_air: bool,
+        music: bool,
+        listeners: Option<u32>,
+    ) -> Option<Event> {
+        if !on_air {
+            let o = self.session.take()?;
+            return (o.s.seconds >= MIN_SECONDS).then_some(Event::Session(o.s));
+        }
+        let Some(o) = self.session.as_mut() else {
+            self.next_key += 1;
+            self.session = Some(OpenSession {
+                s: Session {
+                    key: self.next_key,
+                    started: now.floor() as i64,
+                    seconds: 0.0,
+                    music_seconds: 0.0,
+                    listener_seconds: 0.0,
+                    listener_time: 0.0,
+                    listeners_peak: listeners,
+                },
+                last: now,
+                saved_at: 0.0,
+            });
+            return None;
+        };
+        let step = (now - o.last).clamp(0.0, MAX_STEP);
+        o.last = now;
+        o.s.seconds += step;
+        if music {
+            o.s.music_seconds += step;
+        }
+        if let Some(n) = listeners {
+            o.s.listener_seconds += f64::from(n) * step;
+            o.s.listener_time += step;
+            o.s.listeners_peak = Some(o.s.listeners_peak.map_or(n, |m| m.max(n)));
+        }
+        if o.s.seconds - o.saved_at < SAVE_SECONDS {
+            return None;
+        }
+        o.saved_at = o.s.seconds;
+        Some(Event::Session(o.s.clone()))
     }
 
     /// Ein Takt zur Zeit `now` (Unix-Sekunden mit Bruchteil). `playing` ist das Ergebnis von
@@ -283,6 +356,8 @@ impl AirLog {
                 }
             }
         }
+        let music = playing.iter().any(|p| p.source != Source::Voice);
+        out.extend(self.tick_session(now, on_air, music, listeners));
         out
     }
 }
@@ -495,7 +570,32 @@ mod tests {
         assert_eq!(finished(&ev)[0].seconds, 10.0);
         // Wieder auf Sendung: neue Zeile, neuer Schlüssel.
         let ev = run(&mut log, 50, 53, &a, None);
-        assert!(matches!(&ev[0], Event::Started { tally, .. } if tally.key == 2));
+        assert!(matches!(&ev[0], Event::Started { tally, .. } if tally.key > 1));
+    }
+
+    #[test]
+    fn session_counts_crossfades_once_and_talk_as_air_time() {
+        let mut log = AirLog::new();
+        let (a, b) = (
+            song(Source::Party(0), 0, "a"),
+            song(Source::Party(1), 1, "b"),
+        );
+        // 40 s a, 10 s beide, 30 s b, 10 s Voice-Track, 10 s nur Mikro.
+        run(&mut log, 0, 40, std::slice::from_ref(&a), Some(10));
+        run(&mut log, 41, 50, &[a, b.clone()], Some(10));
+        run(&mut log, 51, 80, &[b], Some(10));
+        run(&mut log, 81, 90, &[song(Source::Voice, 2, "v")], Some(0));
+        let ev = run(&mut log, 91, 100, &[], Some(0));
+        assert!(ev.iter().any(|e| matches!(e, Event::Session(_))), "{ev:?}");
+        let end = log.tick(T0 + 101.0, false, &[], None);
+        let [Event::Session(s)] = &end[..] else {
+            panic!("{end:?}");
+        };
+        assert_eq!(s.started, T0 as i64);
+        assert_eq!((s.seconds, s.music_seconds), (100.0, 80.0));
+        assert_eq!(s.listener_seconds / s.listener_time, 8.0);
+        assert_eq!(s.listeners_peak, Some(10));
+        assert!(log.tick(T0 + 102.0, false, &[], None).is_empty());
     }
 
     #[test]

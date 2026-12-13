@@ -1128,6 +1128,9 @@ pub fn air_log_json(
         .airplay_import_emergency(&pending)
         .map_err(|e| e.to_string())?;
     let rows = lib.airplays_between(from, to).map_err(|e| e.to_string())?;
+    let figures = lib
+        .air_figures(from, to, &rows)
+        .map_err(|e| e.to_string())?;
     let zone = Zone::CENTRAL_EUROPE;
     let sum = airlog::summary(&rows);
     let list: Vec<serde_json::Value> = rows
@@ -1166,6 +1169,15 @@ pub fn air_log_json(
             "seconds": sum.seconds,
             "listeners_avg": sum.listeners_avg,
             "listeners_peak": sum.listeners_peak,
+        },
+        // `incomplete`: some broadcasts predate the air-time log, the sums are too small.
+        "air_time": {
+            "seconds": figures.seconds,
+            "music_seconds": figures.music_seconds,
+            "music_percent": figures.music_percent(),
+            "listeners_avg": figures.listeners_avg,
+            "library_music_tracks": figures.stock,
+            "incomplete": figures.incomplete,
         },
         "emergency_imported": imported,
     }))
@@ -4227,6 +4239,7 @@ mod stream_tests {
         assert_eq!(v["rows"][1]["emergency"], true);
         assert_eq!(v["summary"]["plays"], 2);
         assert_eq!(v["summary"]["seconds"], 230.0);
+        assert_eq!(v["air_time"]["incomplete"], true);
         // Zeitraum grenzt ein; zweiter Aufruf übernimmt nichts doppelt.
         let v = air_log_json(tmp.path(), t + 1, i64::MAX, None).unwrap();
         assert_eq!(v["emergency_imported"], 0);
