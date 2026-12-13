@@ -65,6 +65,51 @@ fn status_of(dir: &Path) -> StreamStatus {
     status::read(&status::status_path(dir)).unwrap_or_default()
 }
 
+/// Sendet `seconds` lang nur die Notfall-Playlist (keine Oberfläche) und gibt das
+/// Notfall-Protokoll zurück; `None`, wenn es die Datei nicht gibt.
+fn emergency_only(air_log: bool) -> Option<Vec<woa_radio::airlog::EmergencyPlay>> {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let notfall = tmp.path().join("notfall");
+    std::fs::create_dir_all(&notfall).unwrap();
+    write_wav(&notfall.join("Lang.wav"), 60.0);
+    let kw_file = tmp.path().join("source.pass");
+    std::fs::write(&kw_file, format!("{KW}\n")).unwrap();
+    let fake = start(KW);
+    let cfg = StreamConfig {
+        host: "127.0.0.1".into(),
+        port: fake.port - 1,
+        sample_rate: SR,
+        password_file: kw_file,
+        emergency: vec![notfall],
+        silence_seconds: 0.2,
+        air_log,
+        ..StreamConfig::default()
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let daemon = {
+        let (data, stop) = (data.clone(), Arc::clone(&stop));
+        std::thread::spawn(move || daemon::run(cfg, &data, stop))
+    };
+    assert!(wait_for(Duration::from_secs(10), || {
+        status_of(&data).emergency_seconds >= 4
+    }));
+    stop.store(true, Ordering::Relaxed);
+    assert!(daemon.join().unwrap().is_ok());
+    data.join(woa_radio::airlog::EMERGENCY_FILE)
+        .exists()
+        .then(|| woa_radio::airlog::read_emergency(&data))
+}
+
+#[test]
+fn emergency_plays_are_logged_unless_switched_off() {
+    let plays = emergency_only(true).expect("Protokoll fehlt");
+    assert_eq!(plays.len(), 1, "{plays:?}");
+    assert!(plays[0].seconds >= 2.0, "{plays:?}");
+    assert!(plays[0].path.ends_with("Lang.wav"));
+    assert_eq!(emergency_only(false), None, "aus: keine Datei");
+}
+
 #[test]
 fn emergency_takes_over_and_hands_back() {
     let tmp = tempfile::tempdir().unwrap();

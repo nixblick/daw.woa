@@ -1104,7 +1104,13 @@ pub struct AirLogParams {
 /// Air log (#633) of the period `from <= started < to`: one row per title that was audible
 /// on air, plus sums. Titles the stream process sent from the emergency playlist are taken
 /// over into the log first.
-pub fn air_log_json(data_dir: &Path, from: i64, to: i64) -> Result<serde_json::Value, String> {
+/// `enabled`: the user's switch, `None` if unknown (foreign data folder, unreadable config).
+pub fn air_log_json(
+    data_dir: &Path,
+    from: i64,
+    to: i64,
+    enabled: Option<bool>,
+) -> Result<serde_json::Value, String> {
     use woa_engine::localtime::Zone;
     use woa_library::airlog;
     let db = data_dir.join(woa_library::DB_FILE);
@@ -1113,7 +1119,9 @@ pub fn air_log_json(data_dir: &Path, from: i64, to: i64) -> Result<serde_json::V
         .map(|p| (p.started, p.seconds, p.path))
         .collect();
     if pending.is_empty() && !db.is_file() {
-        return Ok(serde_json::json!({ "rows": [], "summary": { "plays": 0 } }));
+        return Ok(serde_json::json!({
+            "enabled": enabled, "rows": [], "summary": { "plays": 0 }
+        }));
     }
     let lib = woa_library::Library::open(&db).map_err(|e| e.to_string())?;
     let imported = lib
@@ -1150,6 +1158,7 @@ pub fn air_log_json(data_dir: &Path, from: i64, to: i64) -> Result<serde_json::V
         })
         .collect();
     Ok(serde_json::json!({
+        "enabled": enabled,
         "rows": list,
         "summary": {
             "plays": sum.plays,
@@ -4071,7 +4080,7 @@ impl WoaAgent {
     }
 
     #[tool(
-        description = "Broadcast: air log of what was audible on air (playlist, decks, party decks, carts, emergency playlist) with start, played seconds, title, artist, composer, label, ISRC and listeners, plus sums. Default period: the last 24 hours. Basis for reporting to collecting societies; reports nothing itself. Takes over pending emergency-playlist lines into the log, changes nothing else."
+        description = "Broadcast: air log of what was audible on air (playlist, decks, party decks, carts, emergency playlist) with start, played seconds, title, artist, composer, label, ISRC and listeners, plus sums. `enabled`: whether the user keeps the log at all. Default period: the last 24 hours. Basis for reporting to collecting societies; reports nothing itself. Takes over pending emergency-playlist lines into the log, changes nothing else."
     )]
     async fn air_log(
         &self,
@@ -4082,6 +4091,14 @@ impl WoaAgent {
         {
             return Ok(fail(e));
         }
+        // The switch lives in the user's config, so it only speaks for the standard folder.
+        let enabled = if p.data_dir.is_none() {
+            woa_stream::StreamConfig::load_from(&woa_radio::config_dir().join("config.json"))
+                .ok()
+                .map(|c| c.air_log)
+        } else {
+            None
+        };
         let dir = p
             .data_dir
             .map(PathBuf::from)
@@ -4089,7 +4106,7 @@ impl WoaAgent {
         let from = p
             .from_unix
             .unwrap_or_else(|| woa_stream::unix_now() as i64 - 86_400);
-        match air_log_json(&dir, from, p.to_unix.unwrap_or(i64::MAX)) {
+        match air_log_json(&dir, from, p.to_unix.unwrap_or(i64::MAX), enabled) {
             Ok(v) => Ok(ok_json(v)),
             Err(e) => Ok(fail(e)),
         }
@@ -4172,9 +4189,12 @@ mod stream_tests {
     fn air_log_lists_plays_and_takes_over_emergency_lines() {
         let tmp = tempfile::tempdir().unwrap();
         // Nichts da: leere Liste, keine Datenbank angelegt.
-        let v = air_log_json(tmp.path(), 0, i64::MAX).unwrap();
+        let v = air_log_json(tmp.path(), 0, i64::MAX, Some(true)).unwrap();
         assert_eq!(v["rows"].as_array().map(Vec::len), Some(0));
         assert!(!tmp.path().join(woa_library::DB_FILE).exists());
+        assert_eq!(v["enabled"], true);
+        let v = air_log_json(tmp.path(), 0, i64::MAX, Some(false)).unwrap();
+        assert_eq!(v["enabled"], false);
 
         let t = 1_798_757_910;
         let lib = woa_library::Library::open(&tmp.path().join(woa_library::DB_FILE)).unwrap();
@@ -4200,7 +4220,7 @@ mod stream_tests {
         }
         log.close();
 
-        let v = air_log_json(tmp.path(), 0, i64::MAX).unwrap();
+        let v = air_log_json(tmp.path(), 0, i64::MAX, Some(true)).unwrap();
         assert_eq!(v["emergency_imported"], 1);
         assert_eq!(v["rows"][0]["title"], "Zeit");
         assert_eq!(v["rows"][0]["started"], "31.12.2026 23:58:30");
@@ -4208,7 +4228,7 @@ mod stream_tests {
         assert_eq!(v["summary"]["plays"], 2);
         assert_eq!(v["summary"]["seconds"], 230.0);
         // Zeitraum grenzt ein; zweiter Aufruf übernimmt nichts doppelt.
-        let v = air_log_json(tmp.path(), t + 1, i64::MAX).unwrap();
+        let v = air_log_json(tmp.path(), t + 1, i64::MAX, None).unwrap();
         assert_eq!(v["emergency_imported"], 0);
         assert_eq!(v["rows"].as_array().map(Vec::len), Some(1));
     }

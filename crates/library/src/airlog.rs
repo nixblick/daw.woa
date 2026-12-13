@@ -148,6 +148,12 @@ impl Library {
         Ok(added)
     }
 
+    /// Löscht das ganze Sendeprotokoll und gibt die Zahl der Zeilen zurück. Die Spielhistorie
+    /// der Rotation (`plays`) bleibt.
+    pub fn airplays_clear(&self) -> Result<usize> {
+        Ok(self.conn.execute("DELETE FROM airplays", [])?)
+    }
+
     /// Zeilen mit Beginn in `from <= started < to`, älteste zuerst.
     pub fn airplays_between(&self, from: i64, to: i64) -> Result<Vec<Airplay>> {
         let mut st = self.conn.prepare(

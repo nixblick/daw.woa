@@ -758,8 +758,7 @@ impl WoaApp {
             if ui
                 .checkbox(&mut self.sendeprotokoll.open, "Sendeprotokoll")
                 .on_hover_text(
-                    "Was auf Sendung lief, mit Dauer und Hörern; als CSV speichern \
-                     (Grundlage für die Meldung an GEMA und GVL)",
+                    "Was auf Sendung lief, mit Dauer und Hörern; als CSV speichern",
                 )
                 .clicked()
             {

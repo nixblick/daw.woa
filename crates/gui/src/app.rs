@@ -958,7 +958,10 @@ impl WoaApp {
             return;
         };
         tracing::info!(server = %applied.config.label(), "stream settings applied");
+        // Der Entwurf des Fensters ist älter als eine Änderung in den Einstellungen.
+        let air_log = self.config.stream.air_log;
         self.config.stream = applied.config;
+        self.config.stream.air_log = air_log;
         if let Some(neu) = applied.neues_kennwort {
             if neu.is_empty() {
                 if let Err(e) = woa_stream::kennwort::clear(&self.data_dir) {
@@ -2080,6 +2083,7 @@ impl eframe::App for WoaApp {
         }
         let player_active = self.player.as_ref().is_some_and(Player::is_active);
         if let Some(r) = self.radio.as_mut() {
+            r.set_air_log(self.config.stream.air_log);
             r.tick(player_active);
             if let Some(dir) = r.take_wish_choice() {
                 self.config.wish_folder = Some(dir);
@@ -2250,8 +2254,19 @@ impl eframe::App for WoaApp {
             .show(&ctx, &crate::protokoll::log_dir(&self.data_dir));
         self.hoerer
             .show(&ctx, &self.config.hoerer_url, self.photo.is_some());
-        self.sendeprotokoll
-            .show(&ctx, &self.data_dir, self.photo.is_some());
+        let stand = crate::sendeprotokoll::Stand {
+            enabled: self.config.stream.air_log,
+            on_air: self
+                .radio
+                .as_ref()
+                .is_some_and(|r| r.is_broadcasting() || r.stream_running()),
+            photo: self.photo.is_some(),
+        };
+        self.sendeprotokoll.show(&ctx, &self.data_dir, stand);
+        if self.sendeprotokoll.take_settings_request() {
+            self.settings
+                .goto(crate::settings::SettingId::AirLog, self.now);
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             if self.settings.open {
                 self.settings.open = false;

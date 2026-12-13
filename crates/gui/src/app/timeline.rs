@@ -1848,6 +1848,16 @@ impl WoaApp {
                     self.save_config();
                 }
             }
+            S::AirLog => {
+                let mut on = self.config.stream.air_log;
+                if crate::radio::toggle(ui, &mut on, "Sendeprotokoll führen").changed() {
+                    self.config.stream.air_log = on;
+                    self.save_config();
+                }
+                if ui.button("Ansehen").clicked() {
+                    self.sendeprotokoll.open = true;
+                }
+            }
             S::CheckUpdates => {
                 if ui
                     .add_enabled(!self.update.busy(), egui::Button::new("Jetzt suchen"))

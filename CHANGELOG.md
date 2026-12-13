@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.57 — 2026-12-13
+
+- **Sendeprotokoll abschaltbar (#636):** Einstellungen › Radio › „Sendeprotokoll führen“, Vorgabe an. Aus heißt: keine Zeile, keine Datenbank, auch nicht aus der Notfall-Playlist (`stream.air_log` in `config.json`, weil der Stream-Prozess nur diesen Teil liest; dort gilt eine Änderung ab der nächsten Sendung). Schaltet man mitten im Titel ab, endet er mit der Dauer bis dahin. Neu im Fenster: „Leeren …“ mit Rückfrage, während einer Sendung gesperrt, und ein Hinweis, wenn das Protokoll aus ist. Menü und Fenster nennen keine Verwertungsgesellschaften mehr. `air_log` (MCP) meldet den Schalter als `enabled`.
+
 ## 0.42.56 — 2026-12-13
 
 - **Sendeprotokoll, Teil 2: mitschreiben, ansehen, speichern (#633):** Solange die Sendung läuft und den Server erreicht, schreibt WOA mit, was hörbar lief (Playlist, Decks A–C, Party-Seiten, Carts), je Titel mit Beginn, gespielter Dauer, Titel, Interpret, Album, Jahr, Komponist, Label, ISRC und Hörern. Der laufende Titel wird alle 10 s nachgetragen, Tags und Datenbank liegen in einem eigenen Thread. Der Stream-Prozess schreibt die Titel der Notfall-Playlist in `sendeprotokoll-notfall.jsonl`; sie wandern beim Öffnen des Fensters ins Protokoll (Quelle „Notfall“). Neues Fenster **Ansicht › Sendeprotokoll** mit Zeitraum (letzte 24 Stunden, Monat, Quartal, letztes Quartal, alles), Summen, Hinweis auf fehlende Titelangaben und „Als CSV speichern“. Neues MCP-Werkzeug `air_log` (Netzwerk-Modus: nur Projekt- und Datenordner). Beschreibung in `docs/stream.md`, vier Prüfpunkte. WOA meldet nichts selbst und ersetzt keine Rechtsberatung.

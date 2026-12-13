@@ -132,6 +132,8 @@ pub enum SettingId {
     BusProcessing,
     MicChain,
     WishFolder,
+    /// Sendeprotokoll führen (#636).
+    AirLog,
     // Party
     DjCurve,
     DjKnobStyle,
@@ -450,6 +452,14 @@ pub const REGISTRY: &[Entry] = &[
         "wunsch wunschtitel ordner hörer",
     )
     .fields(&["wish_folder"]),
+    row(
+        S::AirLog,
+        A::Radio,
+        "Sendeprotokoll",
+        "Sendeprotokoll führen",
+        "Schreibt auf diesem Rechner mit, was auf Sendung lief. Während einer Sendung geändert, gilt es für die Notfall-Playlist erst ab der nächsten Sendung",
+        "sendeprotokoll gema gvl meldung nachweis gespielte titel liste was lief playlist mitschreiben",
+    ),
     // ── Party
     row(
         S::DjCurve,

@@ -4,6 +4,11 @@ André nimmt fertige Pakete ab, nicht einzelne Funktionen (29.10.2026). Claude b
 Stück, prüft selbst (Tests, Offline-Render, Probelauf am Gerät) und merged. Hier steht je Paket
 eine kurze Klickliste. Ein „passt“ von André schließt das Paket; was hakt, wird ein Issue.
 
+## Sendeprotokoll abschalten (0.42.57, offen)
+
+1. **Aus:** Einstellungen › Radio › „Sendeprotokoll führen“ aus, auf Sendung gehen, zwei Titel spielen: im Fenster Sendeprotokoll kommt nichts dazu, oben steht, dass es aus ist.
+2. **Leeren:** Sendung beenden, „Leeren …“, „Alles löschen“: Liste leer, auch nach Schließen und Öffnen. Während einer Sendung ist der Knopf grau.
+
 ## Sendeprotokoll (0.42.56, offen)
 
 1. **Mitschreiben:** Auf Sendung gehen, zwei Titel mit Überblendung, ein Cart, einen Titel nur antippen. Ansicht › Sendeprotokoll: zwei Titel und das Cart stehen mit Beginn, Dauer und Quelle da, der angetippte nicht.
