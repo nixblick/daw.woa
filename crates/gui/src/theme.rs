@@ -180,7 +180,7 @@ pub static PALETTES: [Palette; 6] = [
         lcd_bg: c(0x0a0c10),
         led_off: c(0x1c2028),
         text: c(0xecf0f8),
-        text_dim: c(0x8a94a6),
+        text_dim: c(0x9aa4b6),
         lcd_text: c(0xd8e0ec),
         lcd_ink: c(0xff9838),
         accent: c(0xff9838),
@@ -226,7 +226,7 @@ pub static PALETTES: [Palette; 6] = [
         lcd_bg: c(0x0b0d10),
         led_off: c(0x1d2228),
         text: c(0xedf1f6),
-        text_dim: c(0x8f99a8),
+        text_dim: c(0x9ea8b8),
         lcd_text: c(0xd8e0ec),
         lcd_ink: c(0xff4650),
         accent: c(0xff4650),
@@ -272,7 +272,7 @@ pub static PALETTES: [Palette; 6] = [
         lcd_bg: c(0x08070c),
         led_off: c(0x1c1824),
         text: c(0xf3eefa),
-        text_dim: c(0x9c92ae),
+        text_dim: c(0xaaa0bc),
         lcd_text: c(0xe4dcf0),
         lcd_ink: c(0xff3da6),
         accent: c(0xff3da6),
@@ -607,18 +607,18 @@ pub fn emphasize(c: Color32, t: f32) -> Color32 {
     }
 }
 
-/// Modulkopf wie auf ein Pult gedruckt (`panel-label`): Barlow Condensed Bold, 12 px,
-/// Sperrung 0,1 em, `text-dim`. Einheitlich für alle Karten in Radio, Party und Produzent.
+/// Modulkopf wie auf ein Pult gedruckt (`panel-label`): Barlow SemiBold (nicht condensed, scharf bei 13 px),
+/// Sperrung 0,06 em, `text-dim`. Einheitlich für alle Karten in Radio, Party und Produzent.
 pub fn panel_label(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text)
         .font(panel_label_font())
-        .extra_letter_spacing(TYPE_SMALL * 0.1)
+        .extra_letter_spacing(TYPE_SMALL * 0.06)
         .color(text_dim())
 }
 
 /// Schrift des Modulkopfs (`panel-label`).
 pub fn panel_label_font() -> FontId {
-    FontId::new(TYPE_SMALL, egui::FontFamily::Name(FAMILY_LABEL_BOLD.into()))
+    FontId::new(TYPE_SMALL, egui::FontFamily::Name("ui-semibold".into()))
 }
 
 /// Farbe für Fehler- und Warntext. `on-air` erreicht als Statusmarke 3:1, im dunklen Thema
@@ -1004,8 +1004,8 @@ fn style_for(s: &mut egui::Style, p: &Palette, dark: bool) {
 }
 
 /// Typo-Skala des Design Systems (px): `body`, `small`, `title`.
-pub const TYPE_BODY: f32 = 14.0;
-pub const TYPE_SMALL: f32 = 12.0;
+pub const TYPE_BODY: f32 = 15.0;
+pub const TYPE_SMALL: f32 = 13.0;
 pub const TYPE_TITLE: f32 = 22.0;
 
 /// Name der Familie für Pult-Beschriftungen (Barlow Condensed, `font-label`).
