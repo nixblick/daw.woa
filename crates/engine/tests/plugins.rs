@@ -107,7 +107,7 @@ fn render(project: &Project, rack: &mut PluginRack, seconds: f64) -> (Vec<f32>, 
         project,
         SR,
         seconds,
-        &mut |p| (p == "dc.wav").then(dc),
+        &mut |p| (p == "dc.wav").then(|| dc().into()),
         &mut |t| rack.track_plugins(t),
     )
     .expect("render")
@@ -245,7 +245,7 @@ fn plugin_graph_does_not_allocate_in_the_audio_thread() {
         &project,
         &engine.transport(),
         SR as f32,
-        &mut |p| (p == "dc.wav").then(dc),
+        &mut |p| (p == "dc.wav").then(|| dc().into()),
         None,
         None,
         false,
@@ -307,7 +307,7 @@ fn render_impulses(project: &Project, rack: &mut PluginRack) -> Vec<f32> {
         project,
         SR,
         0.1,
-        &mut |p| (p == "imp.wav").then(impulse),
+        &mut |p| (p == "imp.wav").then(|| impulse().into()),
         &mut |t| rack.track_plugins(t),
     )
     .expect("render")

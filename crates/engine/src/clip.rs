@@ -1,8 +1,8 @@
 //! Audio-Clips abspielen: ein [`ClipPlayer`] je Spur liest die Transportposition
 //! lock-frei aus dem [`TransportHandle`] und mischt alle Clips der Spur, die gerade laufen.
 //!
-//! Die Samples liegen fertig dekodiert (mono, Engine-Rate) in `Arc<[f32]>`; der Audio-Thread
-//! liest nur, er allokiert nicht.
+//! Die Samples liegen fertig dekodiert (mono oder stereo, Engine-Rate) in `Arc<[f32]>`; der
+//! Audio-Thread liest nur, er allokiert nicht.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use woa_dsp::{Node, ProcessBuffers};
+use woa_dsp::{Node, ProcessBuffers, StereoBuffers, StereoNode};
 
 use woa_model::{Clip, FadeCurve, Project, TrackId, TrackKind};
 
@@ -19,20 +19,40 @@ use woa_dsp::instrument::NoteEvent;
 
 use crate::midi_clip::midi_track_source;
 use crate::plugin_node::PluginChain;
-use crate::project::{ProjectGraph, build_project_graph_plugins, build_project_graph_taps};
+use crate::project::{ProjectGraph, Source, build_project_graph_sources};
 use crate::transport::{TransportHandle, beats_to_samples};
 use crate::{Engine, EngineError};
 use woa_dsp::plugin::TrackPlugins;
 
 use crate::decode::{MAX_RATE, MIN_RATE, decode_file, resample_linear};
 
+/// Dekodierte Datei eines Clips in Engine-Rate: mono (`right` fehlt) oder stereo.
+#[derive(Debug, Clone)]
+pub struct ClipAudio {
+    /// Linker Kanal, bei mono der einzige.
+    pub left: Arc<[f32]>,
+    /// Rechter Kanal (so lang wie `left`).
+    pub right: Option<Arc<[f32]>>,
+}
+
+impl From<Arc<[f32]>> for ClipAudio {
+    fn from(mono: Arc<[f32]>) -> Self {
+        Self {
+            left: mono,
+            right: None,
+        }
+    }
+}
+
 /// Ein Clip auf der Zeitachse in Samples.
 #[derive(Debug, Clone)]
 pub struct PlacedClip {
     /// Start auf der Zeitachse (Samples).
     pub start: u64,
-    /// Mono-Samples in Engine-Rate, schon auf Versatz und Länge zugeschnitten.
+    /// Samples in Engine-Rate (mono oder links), schon auf Versatz und Länge zugeschnitten.
     pub samples: Arc<[f32]>,
+    /// Rechter Kanal eines Stereoclips, so lang wie `samples`.
+    pub right: Option<Arc<[f32]>>,
     /// Fade-in-Länge in Samples.
     pub fade_in: u64,
     /// Fade-out-Länge in Samples.
@@ -51,6 +71,7 @@ impl PlacedClip {
         Self {
             start,
             samples,
+            right: None,
             fade_in: 0,
             fade_out: 0,
             fade_in_curve: FadeCurve::Linear,
@@ -114,11 +135,12 @@ pub fn apply_crossfades(clips: &mut [PlacedClip]) {
 /// und Halbtöne als Schlüssel.
 struct StretchEntry {
     file: std::sync::Weak<[f32]>,
+    file_right: Option<std::sync::Weak<[f32]>>,
     from: usize,
     until: usize,
     ratio: u64,
     semitones: u64,
-    result: Arc<[f32]>,
+    result: ClipAudio,
 }
 
 /// Kleiner Zwischenspeicher, damit ein erneuter Graphbau (jede Änderung am Projekt) nicht jedes
@@ -126,15 +148,19 @@ struct StretchEntry {
 static STRETCH_CACHE: std::sync::Mutex<Vec<StretchEntry>> = std::sync::Mutex::new(Vec::new());
 const STRETCH_CACHE_LEN: usize = 6;
 
+fn same_file(cached: &std::sync::Weak<[f32]>, file: &Arc<[f32]>) -> bool {
+    cached.upgrade().is_some_and(|f| Arc::ptr_eq(&f, file))
+}
+
 /// Dehnt und verschiebt die Tonhöhe von `file[from..until]` (Control-Thread, rechnet
 /// gegebenenfalls Sekunden lang bei sehr langem Audio, daher mit Zwischenspeicher).
 fn processed_samples(
-    file: &Arc<[f32]>,
+    file: &ClipAudio,
     from: usize,
     until: usize,
     ratio: f64,
     semitones: f64,
-) -> Arc<[f32]> {
+) -> ClipAudio {
     let (rb, sb) = (ratio.to_bits(), semitones.to_bits());
     if let Ok(mut cache) = STRETCH_CACHE.lock() {
         cache.retain(|e| e.file.strong_count() > 0);
@@ -143,24 +169,45 @@ fn processed_samples(
                 && e.until == until
                 && e.ratio == rb
                 && e.semitones == sb
-                && e.file.upgrade().is_some_and(|f| Arc::ptr_eq(&f, file))
+                && same_file(&e.file, &file.left)
+                && match (&e.file_right, &file.right) {
+                    (Some(cached), Some(right)) => same_file(cached, right),
+                    (cached, right) => cached.is_none() && right.is_none(),
+                }
         }) {
-            return Arc::clone(&e.result);
+            return e.result.clone();
         }
     }
-    let result: Arc<[f32]> =
-        woa_dsp::stretch::stretch_and_pitch(&file[from..until], ratio, semitones).into();
+    let left = &file.left[from..until];
+    let result = match &file.right {
+        None => ClipAudio::from(Arc::<[f32]>::from(woa_dsp::stretch::stretch_and_pitch(
+            left, ratio, semitones,
+        ))),
+        Some(right) => {
+            let (l, r) = woa_dsp::stretch::stretch_and_pitch_stereo(
+                left,
+                &right[from..until],
+                ratio,
+                semitones,
+            );
+            ClipAudio {
+                left: l.into(),
+                right: Some(r.into()),
+            }
+        }
+    };
     if let Ok(mut cache) = STRETCH_CACHE.lock() {
         if cache.len() >= STRETCH_CACHE_LEN {
             cache.remove(0);
         }
         cache.push(StretchEntry {
-            file: Arc::downgrade(file),
+            file: Arc::downgrade(&file.left),
+            file_right: file.right.as_ref().map(Arc::downgrade),
             from,
             until,
             ratio: rb,
             semitones: sb,
-            result: Arc::clone(&result),
+            result: result.clone(),
         });
     }
     result
@@ -170,26 +217,30 @@ fn processed_samples(
 /// Fades werden in Samples umgerechnet. Hat der Clip Dehnung, Tonhöhe oder folgt er dem
 /// Tempo (Paket 23), wird das Stück hier fertig gerechnet; der Audio-Thread spielt es dann
 /// wie jedes andere.
-pub fn place_clip(clip: &Clip, file: &Arc<[f32]>, tempo_bpm: f64, rate: f32) -> PlacedClip {
+pub fn place_clip(clip: &Clip, file: &ClipAudio, tempo_bpm: f64, rate: f32) -> PlacedClip {
     let to = |b: f64| beats_to_samples(b.max(0.0), tempo_bpm, rate);
     // Quell-Beats beziehen sich auf das Tempo der Datei (bei Tempo-Folgen das gemerkte).
     let src = |b: f64| beats_to_samples(b.max(0.0), clip.source_bpm(tempo_bpm), rate);
     // Beide Grenzen einzeln gerundet: zwei Teile eines geteilten Clips schließen so ohne
     // Lücke und ohne Doppelung an derselben Dateistelle an.
-    let from = (src(clip.offset_beats) as usize).min(file.len());
-    let until =
-        (src(clip.offset_beats + clip.source_length_beats()) as usize).clamp(from, file.len());
-    let samples: Arc<[f32]> = if clip.is_processed(tempo_bpm) {
+    let len = file.left.len();
+    let from = (src(clip.offset_beats) as usize).min(len);
+    let until = (src(clip.offset_beats + clip.source_length_beats()) as usize).clamp(from, len);
+    let audio = if clip.is_processed(tempo_bpm) {
         let ratio = clip.time_ratio(tempo_bpm);
         processed_samples(file, from, until, ratio, clip.pitch_semitones)
-    } else if from == 0 && until == file.len() {
-        Arc::clone(file)
+    } else if from == 0 && until == len {
+        file.clone()
     } else {
-        file[from..until].into()
+        ClipAudio {
+            left: file.left[from..until].into(),
+            right: file.right.as_ref().map(|r| r[from..until].into()),
+        }
     };
     PlacedClip {
         start: to(clip.start_beats),
-        samples,
+        samples: audio.left,
+        right: audio.right,
         fade_in: to(clip.fade_in_beats),
         fade_out: to(clip.fade_out_beats),
         fade_in_curve: clip.fade_in_curve,
@@ -205,7 +256,7 @@ pub fn clip_graph(
     project: &Project,
     transport: &TransportHandle,
     rate: f32,
-    load: &mut dyn FnMut(&str) -> Option<Arc<[f32]>>,
+    load: &mut dyn FnMut(&str) -> Option<ClipAudio>,
     meters: Option<&mut HashMap<TrackId, Arc<AtomicU32>>>,
 ) -> ProjectGraph {
     clip_graph_live(project, transport, rate, load, meters, None)
@@ -219,7 +270,7 @@ pub fn clip_graph_live(
     project: &Project,
     transport: &TransportHandle,
     rate: f32,
-    load: &mut dyn FnMut(&str) -> Option<Arc<[f32]>>,
+    load: &mut dyn FnMut(&str) -> Option<ClipAudio>,
     meters: Option<&mut HashMap<TrackId, Arc<AtomicU32>>>,
     live: Option<(TrackId, Consumer<NoteEvent>)>,
 ) -> ProjectGraph {
@@ -232,7 +283,7 @@ pub fn clip_graph_analysis(
     project: &Project,
     transport: &TransportHandle,
     rate: f32,
-    load: &mut dyn FnMut(&str) -> Option<Arc<[f32]>>,
+    load: &mut dyn FnMut(&str) -> Option<ClipAudio>,
     meters: Option<&mut HashMap<TrackId, Arc<AtomicU32>>>,
     live: Option<(TrackId, Consumer<NoteEvent>)>,
 ) -> ProjectGraph {
@@ -246,7 +297,7 @@ pub fn clip_graph_mode(
     project: &Project,
     transport: &TransportHandle,
     rate: f32,
-    load: &mut dyn FnMut(&str) -> Option<Arc<[f32]>>,
+    load: &mut dyn FnMut(&str) -> Option<ClipAudio>,
     meters: Option<&mut HashMap<TrackId, Arc<AtomicU32>>>,
     live: Option<(TrackId, Consumer<NoteEvent>)>,
     offline: bool,
@@ -264,7 +315,7 @@ pub fn clip_graph_plugins(
     project: &Project,
     transport: &TransportHandle,
     rate: f32,
-    load: &mut dyn FnMut(&str) -> Option<Arc<[f32]>>,
+    load: &mut dyn FnMut(&str) -> Option<ClipAudio>,
     meters: Option<&mut HashMap<TrackId, Arc<AtomicU32>>>,
     live: Option<(TrackId, Consumer<NoteEvent>)>,
     offline: bool,
@@ -289,7 +340,7 @@ pub(crate) fn clip_graph_inner(
     project: &Project,
     transport: &TransportHandle,
     rate: f32,
-    load: &mut dyn FnMut(&str) -> Option<Arc<[f32]>>,
+    load: &mut dyn FnMut(&str) -> Option<ClipAudio>,
     meters: Option<&mut HashMap<TrackId, Arc<AtomicU32>>>,
     live: Option<(TrackId, Consumer<NoteEvent>)>,
     offline: bool,
@@ -308,14 +359,14 @@ pub(crate) fn clip_graph_inner(
             }
         }
     };
-    let mut source = |t: &woa_model::Track| -> Option<Box<dyn Node>> {
+    let mut source = |t: &woa_model::Track| -> Option<Source> {
         if t.kind == TrackKind::Midi {
             let queue = take_live(t);
             let mut player = midi_track_source(t, project.tempo_bpm, rate, transport, queue)?;
             if let Some(m) = meters.borrow_mut().as_deref_mut() {
                 player = player.with_meter(Arc::clone(m.entry(t.id).or_default()));
             }
-            return Some(Box::new(player));
+            return Some(Source::Mono(Box::new(player)));
         }
         if t.kind != TrackKind::Audio {
             return None;
@@ -329,14 +380,20 @@ pub(crate) fn clip_graph_inner(
             })
             .collect();
         apply_crossfades(&mut clips);
+        // Ein Stereoclip genügt: Dann läuft die ganze Spur in Stereo.
+        let stereo = clips.iter().any(|c| c.right.is_some());
         let mut player = ClipPlayer::new(clips, transport.clone());
         if let Some(m) = meters.borrow_mut().as_deref_mut() {
             player = player.with_meter(Arc::clone(m.entry(t.id).or_default()));
         }
-        Some(Box::new(player))
+        Some(if stereo {
+            Source::Stereo(Box::new(player))
+        } else {
+            Source::Mono(Box::new(player))
+        })
     };
     match plugins {
-        None => build_project_graph_taps(project, &mut source, offline, with_taps),
+        None => build_project_graph_sources(project, &mut source, offline, with_taps, None),
         Some(f) => {
             let mut chain = |t: &woa_model::Track| -> Option<PluginChain> {
                 if t.plugins.is_empty() {
@@ -357,7 +414,7 @@ pub(crate) fn clip_graph_inner(
                 };
                 PluginChain::build(t, f(t), project.tempo_bpm, rate, queue, meter)
             };
-            build_project_graph_plugins(project, &mut source, offline, with_taps, Some(&mut chain))
+            build_project_graph_sources(project, &mut source, offline, with_taps, Some(&mut chain))
         }
     }
 }
@@ -382,7 +439,7 @@ pub fn render_clips(
     project: &Project,
     rate: u32,
     seconds: f64,
-    load: &mut dyn FnMut(&str) -> Option<Arc<[f32]>>,
+    load: &mut dyn FnMut(&str) -> Option<ClipAudio>,
 ) -> Result<(Vec<f32>, Vec<f32>), EngineError> {
     render_clips_plugins(project, rate, seconds, load, &mut |_| {
         TrackPlugins::default()
@@ -396,7 +453,7 @@ pub fn render_clips_until(
     project: &Project,
     rate: u32,
     seconds: f64,
-    load: &mut dyn FnMut(&str) -> Option<Arc<[f32]>>,
+    load: &mut dyn FnMut(&str) -> Option<ClipAudio>,
     stop: &dyn Fn() -> bool,
 ) -> Result<Option<Stereo>, EngineError> {
     render_clips_plugins_until(
@@ -414,7 +471,7 @@ pub fn render_clips_plugins(
     project: &Project,
     rate: u32,
     seconds: f64,
-    load: &mut dyn FnMut(&str) -> Option<Arc<[f32]>>,
+    load: &mut dyn FnMut(&str) -> Option<ClipAudio>,
     plugins: &mut dyn FnMut(&woa_model::Track) -> TrackPlugins,
 ) -> Result<(Vec<f32>, Vec<f32>), EngineError> {
     render_clips_plugins_until(project, rate, seconds, load, plugins, &|| false)
@@ -427,7 +484,7 @@ pub fn render_clips_plugins_until(
     project: &Project,
     rate: u32,
     seconds: f64,
-    load: &mut dyn FnMut(&str) -> Option<Arc<[f32]>>,
+    load: &mut dyn FnMut(&str) -> Option<ClipAudio>,
     plugins: &mut dyn FnMut(&woa_model::Track) -> TrackPlugins,
     stop: &dyn Fn() -> bool,
 ) -> Result<Option<Stereo>, EngineError> {
@@ -523,13 +580,9 @@ impl ClipPlayer {
     }
 }
 
-impl Node for ClipPlayer {
-    fn prepare(&mut self, _sample_rate: f32) {}
-
-    fn set_param(&mut self, _param: u32, _value: f32) {}
-
-    fn process(&mut self, buffers: ProcessBuffers<'_>) {
-        let out = buffers.output;
+impl ClipPlayer {
+    /// Mischt die laufenden Clips in `out`; `right` wählt bei Stereoclips den rechten Kanal.
+    fn mix(&self, out: &mut [f32], right: bool) {
         out.fill(0.0);
         if !self.transport.is_playing() {
             return;
@@ -541,6 +594,10 @@ impl Node for ClipPlayer {
             if end <= pos || clip.start >= pos + len {
                 continue;
             }
+            let samples = match &clip.right {
+                Some(r) if right => r,
+                _ => &clip.samples,
+            };
             let from = pos.max(clip.start);
             let to = (pos + len).min(end);
             let out_off = (from - pos) as usize;
@@ -550,7 +607,7 @@ impl Node for ClipPlayer {
             let g = clip.gain;
             for (k, (o, s)) in out[out_off..out_off + n]
                 .iter_mut()
-                .zip(&clip.samples[src_off..src_off + n])
+                .zip(&samples[src_off..src_off + n])
                 .enumerate()
             {
                 let v = if faded {
@@ -568,6 +625,28 @@ impl Node for ClipPlayer {
     }
 }
 
+impl Node for ClipPlayer {
+    fn prepare(&mut self, _sample_rate: f32) {}
+
+    fn set_param(&mut self, _param: u32, _value: f32) {}
+
+    fn process(&mut self, buffers: ProcessBuffers<'_>) {
+        self.mix(buffers.output, false);
+    }
+}
+
+/// Spur mit Stereoclips: Monoclips derselben Spur liegen auf beiden Kanälen.
+impl StereoNode for ClipPlayer {
+    fn prepare(&mut self, _sample_rate: f32) {}
+
+    fn set_param(&mut self, _param: u32, _value: f32) {}
+
+    fn process(&mut self, b: StereoBuffers<'_>) {
+        self.mix(b.out_left, false);
+        self.mix(b.out_right, true);
+    }
+}
+
 /// Merkt sich den Spitzenpegel von `block` in `meter`, falls höher. Echtzeitsicher.
 pub(crate) fn store_peak(meter: &AtomicU32, block: &[f32]) {
     let peak = block.iter().fold(0.0f32, |a, s| a.max(s.abs()));
@@ -579,6 +658,33 @@ pub(crate) fn store_peak(meter: &AtomicU32, block: &[f32]) {
             Err(seen) => cur = seen,
         }
     }
+}
+
+/// Liest die Datei eines Clips: Zwei Kanäle bleiben stereo, alles andere wird wie bei
+/// [`load_wav_mono`] mono, auch zwei bitgleiche Kanäle. Nur außerhalb des Audio-Threads.
+#[tracing::instrument(level = "info", skip_all, name = "load_wav")]
+pub fn load_clip_audio(path: &Path, sample_rate: u32) -> Result<ClipAudio, EngineError> {
+    if !(MIN_RATE..=MAX_RATE).contains(&sample_rate) {
+        return Err(EngineError::InvalidConfig("sample rate out of range"));
+    }
+    let d = decode_file(path).map_err(|e| EngineError::Read(format!("{}: {e}", path.display())))?;
+    let resampled = |x: Vec<f32>| -> Arc<[f32]> {
+        if d.rate == sample_rate || x.is_empty() {
+            x.into()
+        } else {
+            resample_linear(&x, d.rate, sample_rate).into()
+        }
+    };
+    if d.channels == 2 {
+        let (l, r) = d.stereo();
+        if l != r {
+            return Ok(ClipAudio {
+                left: resampled(l),
+                right: Some(resampled(r)),
+            });
+        }
+    }
+    Ok(resampled(d.mono()).into())
 }
 
 /// Liest eine Audiodatei (alle `decode::EXTENSIONS`), mischt auf mono und rechnet linear auf
@@ -637,7 +743,7 @@ mod tests {
         let mut c = Clip::new(woa_model::ClipId(1), "c", 1.0, 3.0, None);
         c.offset_beats = 2.0;
         c.fade_in_beats = 1.0;
-        let p = place_clip(&c, &file, 120.0, 4.0);
+        let p = place_clip(&c, &file.into(), 120.0, 4.0);
         assert_eq!(p.start, 2);
         assert_eq!(&p.samples[..], &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
         assert_eq!(p.fade_in, 2);
@@ -698,8 +804,10 @@ mod tests {
         ));
         project.tracks.push(t);
         let file: Arc<[f32]> = vec![0.5; 48_000].into();
-        let (l, _r) =
-            render_clips(&project, 48_000, 3.0, &mut |_| Some(Arc::clone(&file))).unwrap();
+        let (l, _r) = render_clips(&project, 48_000, 3.0, &mut |_| {
+            Some(Arc::clone(&file).into())
+        })
+        .unwrap();
         assert_eq!(l.len(), 144_000);
         assert_eq!(l[47_999], 0.0, "silent before the clip at 1 s");
         assert!(l[48_100] > 0.3, "clip plays at 1 s");

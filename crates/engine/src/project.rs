@@ -29,6 +29,12 @@ use crate::plugin_node::PluginChain;
 use crate::tap::{TapHandle, tap};
 use crate::{Engine, EngineError, GraphBuilder, NodeId};
 
+/// Quelle einer Spur: mono oder (Audiospur mit Stereoclips) stereo.
+pub(crate) enum Source {
+    Mono(Box<dyn Node>),
+    Stereo(Box<dyn StereoNode>),
+}
+
 /// Parameter-IDs des Bus-Zugs ([`BusStrip`]).
 pub mod bus_params {
     /// Fader (linear, inkl. Mute/Solo).
@@ -160,7 +166,7 @@ pub struct TrackNodes {
     /// Effekte der Kette, in Reihenfolge.
     pub inserts: Vec<(InsertId, NodeId)>,
     pub sends: Vec<SendNodes>,
-    /// Rechter Spur-Gain, wenn die Spur Plugins hat: sie läuft dann in Stereo (`gain` ist
+    /// Rechter Spur-Gain, wenn die Spur in Stereo läuft (Plugins, Hall, Stereoclips; `gain` ist
     /// der linke, `pan` die beiden Balance-Gains).
     pub gain_r: Option<NodeId>,
     /// Plugin-Knoten (Instrument und Effekte) mit der Kennung ihres Platzes.
@@ -255,8 +261,8 @@ impl ProjectGraph {
             let (bal_l, bal_r) = balance(t.pan);
             // Mit abgespielter Kurve bleibt vom festen Faktor nur Mute/Solo (Gain) bzw. 1.
             let gain_lane = active_lane(t, AutoTarget::Gain).is_some();
-            // Spuren mit Plugins laufen in Stereo; eine Panorama-Kurve gilt dort nicht.
-            let pan_lane = n.gain_r.is_none() && active_lane(t, AutoTarget::Pan).is_some();
+            // Bei Spuren mit Plugins gilt eine Panorama-Kurve nicht.
+            let pan_lane = n.plugins.is_empty() && active_lane(t, AutoTarget::Pan).is_some();
             let g = if gain_lane {
                 if on { 1.0 } else { 0.0 }
             } else {
@@ -280,21 +286,21 @@ impl ProjectGraph {
                 }
             }
             for ins in &t.inserts {
-                let Some(&(_, node)) = n.inserts.iter().find(|(id, _)| *id == ins.id) else {
-                    continue;
-                };
-                for (i, v) in ins.params.iter().enumerate() {
-                    // Eine abgespielte Kurve führt den Regler selbst.
-                    let target = AutoTarget::InsertParam {
-                        insert: ins.id,
-                        param: i,
-                    };
-                    if active_lane(t, target).is_some() {
-                        continue;
+                // Zwei Knoten, wenn ein Sidechain-Effekt je Kanal rechnet.
+                for &(_, node) in n.inserts.iter().filter(|(id, _)| *id == ins.id) {
+                    for (i, v) in ins.params.iter().enumerate() {
+                        // Eine abgespielte Kurve führt den Regler selbst.
+                        let target = AutoTarget::InsertParam {
+                            insert: ins.id,
+                            param: i,
+                        };
+                        if active_lane(t, target).is_some() {
+                            continue;
+                        }
+                        engine.set_param(node, i as u32, *v as f32)?;
                     }
-                    engine.set_param(node, i as u32, *v as f32)?;
+                    engine.set_param(node, BYPASS, if ins.bypass { 1.0 } else { 0.0 })?;
                 }
-                engine.set_param(node, BYPASS, if ins.bypass { 1.0 } else { 0.0 })?;
             }
             for slot in &t.plugins {
                 let Some(&(_, node)) = n.plugins.iter().find(|(id, _)| *id == slot.id) else {
@@ -499,6 +505,18 @@ pub fn build_project_graph_plugins(
     source: &mut dyn FnMut(&Track) -> Option<Box<dyn Node>>,
     offline: bool,
     with_taps: bool,
+    plugins: Option<&mut PluginHook<'_>>,
+) -> ProjectGraph {
+    let mut mono = |t: &Track| source(t).map(Source::Mono);
+    build_project_graph_sources(project, &mut mono, offline, with_taps, plugins)
+}
+
+/// Wie [`build_project_graph_plugins`], die Quelle darf auch stereo sein.
+pub(crate) fn build_project_graph_sources(
+    project: &Project,
+    source: &mut dyn FnMut(&Track) -> Option<Source>,
+    offline: bool,
+    with_taps: bool,
     mut plugins: Option<&mut PluginHook<'_>>,
 ) -> ProjectGraph {
     let ctx = FxContext {
@@ -656,19 +674,25 @@ pub fn build_project_graph_plugins(
         let own_latency = chain.as_ref().map_or(0, |c| c.latency);
         let head = chain.as_mut().and_then(|c| c.head.take());
         let stereo_head = head.is_some();
-        // Ab dem ersten Hall läuft eine Mono-Kette in Stereo, sonst wäre der Hall mono.
-        let mut chain_stereo = stereo_head;
+        let mut file_stereo = false;
         let src = match head {
             Some((_, node)) => b.add_stereo(node),
-            None => {
-                let Some(src) = source(t) else { continue };
-                b.add_boxed(src)
-            }
+            None => match source(t) {
+                Some(Source::Mono(node)) => b.add_boxed(node),
+                Some(Source::Stereo(node)) => {
+                    file_stereo = true;
+                    b.add_stereo(node)
+                }
+                None => continue,
+            },
         };
+        let stereo_source = stereo_head || file_stereo;
+        // Ab dem ersten Hall läuft eine Mono-Kette in Stereo, sonst wäre der Hall mono.
+        let mut chain_stereo = stereo_source;
         let on = audible_of(t.id);
         let (g, l, r) = track_gains_with(t, on);
         // Eingangs-Trim direkt hinter der Quelle, vor Inserts und Plugin-Effekten.
-        let trim = if stereo_head {
+        let trim = if stereo_source {
             let n = b.add_stereo(Box::new(BusStrip::new(trim_gain(t), 1.0, 1.0, None)));
             b.connect_ch(src, 0, n, 0);
             b.connect_ch(src, 1, n, 1);
@@ -696,7 +720,26 @@ pub fn build_project_graph_plugins(
                 .sidechain
                 .filter(|&s| ins.kind.supports_sidechain() && project.track(s).is_some());
             let widen = !chain_stereo && key.is_none() && ins.kind == EffectKind::Reverb;
-            let n = if chain_stereo || widen {
+            let split_key = key.filter(|_| file_stereo);
+            let n = if let Some(source) = split_key {
+                // Sidechain auf einer Stereospur: je Kanal ein Knoten am selben Schlüssel, so
+                // regeln beide gleich. Der Durchgang fügt sie wieder zum Paar.
+                let join = b.add_stereo(Box::new(BusInput));
+                for ch in 0..2u8 {
+                    let mut fx =
+                        KeyedFxNode::with_context(fx_kind(ins.kind), &ins.params, ins.bypass, ctx);
+                    fx.set_lanes(insert_lanes(t, ins, tempo));
+                    if let Some(m) = &meter {
+                        fx.set_meter(Arc::clone(m));
+                    }
+                    let n = b.add_stereo(Box::new(fx));
+                    b.connect_ch(tail, ch, n, 0);
+                    b.connect_ch(n, 0, join, ch);
+                    pending_keys.push((n, source));
+                    inserts.push((ins.id, n));
+                }
+                join
+            } else if chain_stereo || widen {
                 // Ab dem Plugin-Instrument oder dem ersten Hall läuft die Kette in Stereo
                 // (ohne Sidechain).
                 let mut fx =
@@ -735,7 +778,9 @@ pub fn build_project_graph_plugins(
             if let Some(m) = meter {
                 reductions.insert(ins.id, m);
             }
-            inserts.push((ins.id, n));
+            if split_key.is_none() {
+                inserts.push((ins.id, n));
+            }
             tail = n;
         }
         // Plugin-Effekte: Stereo, nach den eingebauten Effekten. Eine Mono-Kette speist beide
@@ -871,7 +916,7 @@ pub fn build_project_graph_plugins(
             continue;
         };
         if let Some(gr) = src.gain_r {
-            // Plugin-Spur in Stereo: Mitte aus links und rechts.
+            // Spur in Stereo: Mitte aus links und rechts.
             for node in [src.gain, gr] {
                 let half = b.add_node(Gain::new(0.5));
                 b.connect(node, half);

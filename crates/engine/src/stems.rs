@@ -13,11 +13,10 @@
 //! als Datei, genau wie sie im Mixdown fehlen.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use woa_model::{Project, TrackId, TrackKind};
 
-use crate::clip::clip_graph_inner;
+use crate::clip::{ClipAudio, clip_graph_inner};
 use crate::export::{ExportSpec, export_with};
 use crate::project::audibility;
 use crate::{Engine, EngineError};
@@ -69,7 +68,7 @@ pub fn render_stems(
     rate: u32,
     seconds: f64,
     select: StemSelect,
-    load: &mut dyn FnMut(&str) -> Option<Arc<[f32]>>,
+    load: &mut dyn FnMut(&str) -> Option<ClipAudio>,
 ) -> Result<StemRender, EngineError> {
     render_stems_plugins(project, rate, seconds, select, load, &mut |_| {
         woa_dsp::plugin::TrackPlugins::default()
@@ -82,7 +81,7 @@ pub fn render_stems_plugins(
     rate: u32,
     seconds: f64,
     select: StemSelect,
-    load: &mut dyn FnMut(&str) -> Option<Arc<[f32]>>,
+    load: &mut dyn FnMut(&str) -> Option<ClipAudio>,
     plugins: &mut dyn FnMut(&woa_model::Track) -> woa_dsp::plugin::TrackPlugins,
 ) -> Result<StemRender, EngineError> {
     const BLOCK: usize = 512;
@@ -225,7 +224,7 @@ pub fn render_track(
     rate: u32,
     seconds: f64,
     track: TrackId,
-    load: &mut dyn FnMut(&str) -> Option<Arc<[f32]>>,
+    load: &mut dyn FnMut(&str) -> Option<ClipAudio>,
     plugins: &mut dyn FnMut(&woa_model::Track) -> woa_dsp::plugin::TrackPlugins,
 ) -> Result<Stem, EngineError> {
     let t = project

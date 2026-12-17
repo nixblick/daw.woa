@@ -1082,15 +1082,19 @@ impl WoaApp {
                 )
             }),
             // Ohne Wiedergabe-Engine (Tests): Datei direkt lesen, sample-genau.
-            (Some(file), None) => woa_engine::clip::load_wav_mono(&file, 48_000)
+            (Some(file), None) => woa_engine::clip::load_clip_audio(&file, 48_000)
                 .ok()
                 .map(|s| {
                     let per_beat = 48_000.0 * 60.0 / c.source_bpm(tempo);
-                    let a = ((c.offset_beats * per_beat) as usize).min(s.len());
+                    let a = ((c.offset_beats * per_beat) as usize).min(s.left.len());
                     let b = (((c.offset_beats + c.source_length_beats()) * per_beat).ceil()
                         as usize)
-                        .clamp(a, s.len());
-                    s[a..b].iter().fold(0.0f32, |m, v| m.max(v.abs()))
+                        .clamp(a, s.left.len());
+                    let right = s.right.as_deref().map_or(&[][..], |r| &r[a..b]);
+                    s.left[a..b]
+                        .iter()
+                        .chain(right)
+                        .fold(0.0f32, |m, v| m.max(v.abs()))
                 }),
             _ => None,
         };

@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use woa_engine::clip::ClipAudio;
 use woa_engine::decode::decode_file;
 use woa_engine::export::{BitDepth, ExportFormat, ExportSpec, export_with};
 use woa_engine::ffmpeg::{Codec, Ffmpeg, MISSING};
@@ -24,7 +25,7 @@ fn rms(x: &[f32]) -> f32 {
     (x.iter().map(|s| s * s).sum::<f32>() / x.len().max(1) as f32).sqrt()
 }
 
-fn load(rel: &str) -> Option<Arc<[f32]>> {
+fn load(rel: &str) -> Option<ClipAudio> {
     let f = match rel {
         "a" => 220.0,
         "b" => 330.0,
@@ -32,7 +33,7 @@ fn load(rel: &str) -> Option<Arc<[f32]>> {
         "d" => 550.0,
         _ => return None,
     };
-    Some(sine(f, 4 * RATE as usize))
+    Some(sine(f, 4 * RATE as usize).into())
 }
 
 fn add_track(s: &mut Session, name: &str, kind: TrackKind, audio: Option<&str>) -> TrackId {

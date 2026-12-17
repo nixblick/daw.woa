@@ -1338,6 +1338,14 @@
       "tun": "Ansicht › Sendeprotokoll öffnen. Danach Einstellungen › Radio › „Hilfe zur Meldung (GEMA, GVL)“ einschalten, eine kurze Sendung mit zwei Titeln und einer Minute Moderation ohne Musik machen und das Fenster wieder ansehen. „Anleitung: GEMA und GVL“ aufklappen.",
       "erwartet": "Vorher steht nichts von GEMA, GVL oder Anmeldung im Fenster. Danach zeigt es Sendedauer, Musikanteil (unter 100 %), Hörer im Schnitt und Musiktitel in der Bibliothek, dazu die Anleitung mit zwei Links. Liegen ältere Sendungen im Zeitraum, steht „–“ mit einer Erklärung.",
       "version": "0.42.58"
+    },
+    {
+      "id": "stereo-auf-audiospur",
+      "ansicht": "Studio",
+      "titel": "Stereodateien bleiben stereo (#640)",
+      "tun": "Ein Stereo-Musikstück auf eine Audiospur ziehen, mit Kopfhörer abspielen, das Panorama der Spur ganz nach links und ganz nach rechts drehen, dann exportieren und die Datei anhören.",
+      "erwartet": "Das Stück klingt breit wie im Original, nicht in der Mitte zusammengezogen. Ganz links hört man nur den linken Kanal der Datei, ganz rechts nur den rechten. Der Export klingt wie die Wiedergabe.",
+      "version": "0.42.59"
     }
   ]
 }

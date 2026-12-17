@@ -35,12 +35,44 @@ pub fn time_stretch(input: &[f32], ratio: f64) -> Vec<f32> {
     if input.is_empty() || (ratio - 1.0).abs() < 1e-12 {
         return input.to_vec();
     }
-    wsola(input, ratio, target)
+    wsola(input, &[input], ratio, target)
+        .pop()
+        .unwrap_or_default()
 }
 
 /// Ändert die Tonhöhe um `semitones` und dehnt zugleich auf das `ratio`-fache der Länge.
 /// Ergebnislänge genau `round(len * ratio)`. Bei 0 Halbtönen ist das [`time_stretch`].
 pub fn stretch_and_pitch(input: &[f32], ratio: f64, semitones: f64) -> Vec<f32> {
+    stretch_linked(input, &[input], ratio, semitones)
+        .pop()
+        .unwrap_or_default()
+}
+
+/// Wie [`stretch_and_pitch`] für ein Stereopaar (gleich lang): Beide Kanäle werden an
+/// denselben Stellen geschnitten, sonst verschmiert das Stereobild.
+pub fn stretch_and_pitch_stereo(
+    left: &[f32],
+    right: &[f32],
+    ratio: f64,
+    semitones: f64,
+) -> (Vec<f32>, Vec<f32>) {
+    // Die Schnittstellen sucht die Mitte; löscht sie sich (Gegenphase) fast aus, der linke Kanal.
+    let mid: Vec<f32> = left.iter().zip(right).map(|(l, r)| 0.5 * (l + r)).collect();
+    let energy = |x: &[f32]| x.iter().map(|s| s * s).sum::<f32>();
+    let guide = if energy(&mid) < 0.1 * energy(left) {
+        left
+    } else {
+        &mid
+    };
+    let mut out = stretch_linked(guide, &[left, right], ratio, semitones).into_iter();
+    (
+        out.next().unwrap_or_default(),
+        out.next().unwrap_or_default(),
+    )
+}
+
+/// Dehnt alle `channels` (so lang wie `guide`) mit den an `guide` gefundenen Schnittstellen.
+fn stretch_linked(guide: &[f32], channels: &[&[f32]], ratio: f64, semitones: f64) -> Vec<Vec<f32>> {
     let ratio = if ratio.is_finite() {
         ratio.clamp(MIN_RATIO, MAX_RATIO)
     } else {
@@ -51,29 +83,35 @@ pub fn stretch_and_pitch(input: &[f32], ratio: f64, semitones: f64) -> Vec<f32> 
     } else {
         0.0
     };
-    if semitones.abs() < 1e-9 {
-        return time_stretch(input, ratio);
+    let unchanged = || channels.iter().map(|c| c.to_vec()).collect::<Vec<_>>();
+    let target = (guide.len() as f64 * ratio).round() as usize;
+    if guide.is_empty() {
+        return unchanged();
     }
-    let target = (input.len() as f64 * ratio).round() as usize;
-    if input.is_empty() {
-        return Vec::new();
+    if semitones.abs() < 1e-9 {
+        if (ratio - 1.0).abs() < 1e-12 {
+            return unchanged();
+        }
+        return wsola(guide, channels, ratio, target);
     }
     // Tonhöhe um den Faktor p heben: auf das ratio*p-fache dehnen (Tonhöhe bleibt), dann mit
     // p-facher Geschwindigkeit lesen (Tonhöhe mal p, Länge durch p).
     let p = 2f64.powf(semitones / 12.0);
-    let stretched = wsola_len(input, ratio * p);
-    let mut out = resample_cubic(&stretched, p, target);
-    out.resize(target, 0.0);
-    out
-}
-
-fn wsola_len(input: &[f32], ratio: f64) -> Vec<f32> {
-    let ratio = ratio.clamp(MIN_RATIO, MAX_RATIO * 4.0);
-    let target = (input.len() as f64 * ratio).round() as usize;
-    if (ratio - 1.0).abs() < 1e-12 {
-        return input.to_vec();
-    }
-    wsola(input, ratio, target)
+    let long = (ratio * p).clamp(MIN_RATIO, MAX_RATIO * 4.0);
+    let stretched = if (long - 1.0).abs() < 1e-12 {
+        unchanged()
+    } else {
+        let len = (guide.len() as f64 * long).round() as usize;
+        wsola(guide, channels, long, len)
+    };
+    stretched
+        .iter()
+        .map(|c| {
+            let mut out = resample_cubic(c, p, target);
+            out.resize(target, 0.0);
+            out
+        })
+        .collect()
 }
 
 /// Liest `x` mit Schrittweite `step` (kubisch, Catmull-Rom) und liefert höchstens `max` Werte.
@@ -100,12 +138,17 @@ fn resample_cubic(x: &[f32], step: f64, max: usize) -> Vec<f32> {
         .collect()
 }
 
-fn wsola(input: &[f32], ratio: f64, target: usize) -> Vec<f32> {
+fn wsola(guide: &[f32], channels: &[&[f32]], ratio: f64, target: usize) -> Vec<Vec<f32>> {
     // Gepolsterte Kopie: vorn Platz für Fenster vor dem Anfang, hinten Nullen hinter dem Ende.
     let pad = (HOP + TOLERANCE).div_ceil(DECIM) * DECIM + DECIM;
     let tail = WINDOW + TOLERANCE + HOP + 2 * DECIM;
-    let mut buf = vec![0.0f32; pad + input.len() + tail];
-    buf[pad..pad + input.len()].copy_from_slice(input);
+    let padded = |x: &[f32]| {
+        let mut buf = vec![0.0f32; pad + guide.len() + tail];
+        buf[pad..pad + x.len()].copy_from_slice(x);
+        buf
+    };
+    let buf = padded(guide);
+    let sources: Vec<Vec<f32>> = channels.iter().map(|c| padded(c)).collect();
     // Grobe Fassung (Mittel über DECIM Samples) für die Suche.
     let dec: Vec<f32> = buf
         .chunks(DECIM)
@@ -115,7 +158,7 @@ fn wsola(input: &[f32], ratio: f64, target: usize) -> Vec<f32> {
         .map(|i| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / WINDOW as f64).cos() as f32)
         .collect();
 
-    let mut out = vec![0.0f32; target + WINDOW];
+    let mut outs = vec![vec![0.0f32; target + WINDOW]; channels.len()];
     // Das erste Fenster beginnt eine halbe Länge vor dem Anfang (Ausgabe und Eingabe), damit
     // die Summe der Fenster vom ersten Sample an 1 ist.
     let mut prev = pad - HOP; // Lage des letzten Fensters in `buf`
@@ -136,17 +179,21 @@ fn wsola(input: &[f32], ratio: f64, target: usize) -> Vec<f32> {
             let hi = (nominal + TOLERANCE).min(buf.len() - WINDOW - 1);
             best_position(&buf, &dec, prev + HOP, nominal.clamp(lo, hi), lo, hi)
         };
-        for (i, w) in window.iter().enumerate() {
-            let o = out_start + i as isize;
-            if o >= 0 && (o as usize) < out.len() {
-                out[o as usize] += w * buf[pos + i];
+        for (out, src) in outs.iter_mut().zip(&sources) {
+            for (i, w) in window.iter().enumerate() {
+                let o = out_start + i as isize;
+                if o >= 0 && (o as usize) < out.len() {
+                    out[o as usize] += w * src[pos + i];
+                }
             }
         }
         prev = pos;
         k += 1;
     }
-    out.truncate(target);
-    out
+    for out in &mut outs {
+        out.truncate(target);
+    }
+    outs
 }
 
 /// Wählt die Lage in `lo..=hi`, deren erste Fensterhälfte der natürlichen Fortsetzung
