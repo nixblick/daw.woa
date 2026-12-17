@@ -1341,7 +1341,7 @@
     },
     {
       "id": "stereo-auf-audiospur",
-      "ansicht": "Studio",
+      "ansicht": "Produzent",
       "titel": "Stereodateien bleiben stereo (#640)",
       "tun": "Ein Stereo-Musikstück auf eine Audiospur ziehen, mit Kopfhörer abspielen, das Panorama der Spur ganz nach links und ganz nach rechts drehen, dann exportieren und die Datei anhören.",
       "erwartet": "Das Stück klingt breit wie im Original, nicht in der Mitte zusammengezogen. Ganz links hört man nur den linken Kanal der Datei, ganz rechts nur den rechten. Der Export klingt wie die Wiedergabe.",
