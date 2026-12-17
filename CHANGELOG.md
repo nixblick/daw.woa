@@ -2,7 +2,7 @@
 
 ## 0.42.59 — 2026-12-17
 
-- **Stereodateien bleiben auf Audiospuren stereo (#640):** Bisher mischte WOA jede Datei beim Laden auf mono. Eine Spur mit mindestens einem Stereoclip läuft jetzt in Stereo, mit Pan als Balance und Pan-Automation, in Wiedergabe, Export, Stems, `analyze` und `woa-headless`. Dehnen und Tonhöhe schneiden beide Kanäle an denselben Stellen, ein Sidechain-Kompressor regelt beide gleich. Monospuren klingen unverändert. Projekte mit Stereodateien klingen ab jetzt breit; Pegel in der Mitte je Kanal -3 dB, wie bisher bei Mono.
+- **Stereodateien bleiben auf Audiospuren stereo (#640):** Bisher mischte WOA jede Datei beim Laden auf mono. Eine Spur mit mindestens einem Stereoclip läuft jetzt in Stereo, mit Pan als Balance und Pan-Automation, in Wiedergabe, Export, Stems, `analyze` und `woa-headless`. Dehnen und Tonhöhe schneiden beide Kanäle an denselben Stellen, ein Sidechain-Kompressor regelt beide gleich. Monospuren klingen unverändert. Projekte mit Stereodateien klingen ab jetzt breit; Pegel in der Mitte je Kanal -3 dB, wie bisher bei Mono. Nebenbei behoben: Auf Monospuren mit Hall wirkte die Pan-Automation in der Wiedergabe doppelt.
 
 ## 0.42.58 — 2026-12-13
 
