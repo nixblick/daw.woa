@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.42.60 — 2026-12-18
+
+- **Sendemixer öffnet ohne langen Stillstand (#642):** Beim Öffnen lud WOA alle Carts und Decks nacheinander, bevor die Oberfläche wieder reagierte (gemessen 13 s). Jetzt lädt sie der Sende-Thread im Hintergrund nach; ein Cart oder Deck, das vorher gedrückt wird, lädt sofort.
+- **Meldungen stapeln sich nicht mehr (#644, Hinweis eines Moderators):** Beim Verschieben in der Playlist kam dieselbe Meldung („Voice-Track … übersprungen“) immer wieder dazu, bis sie die Sendeanzeige verdeckte. Jetzt steht dieselbe Meldung nur einmal da, jede verschwindet nach 30 Sekunden, und es stehen höchstens drei Zeilen übereinander. Die Meldung sagt außerdem, wo man bestätigt (Eintrag „prüfen“ in der Playlist öffnen).
+- **„Zurück zur Playlist“ ist jetzt im Log zu sehen (#645):** Im Test startet die Playlist nach einem Deck auch dann, wenn sie noch nie lief; sechs Tests decken das ab (mit und ohne Überblendung, nach Stopp, über „Übernehmen“). Der gemeldete Fall ließ sich damit nicht nachstellen. Deshalb schreibt WOA jetzt als festen Code mit, ob die Rückkehr ausgelöst hat oder warum nicht (lief schon, Playlist leer, Rückkehr aus, Start gelang nicht). Wie immer nur Code und Zahl, kein Titel.
+- **Zwei weitere feste Codes fürs Log (#647):** „Voice-Track übersprungen“ und „Sendung still, obwohl am Pult etwas zu hören ist“. `docs/telemetrie.md` ist ergänzt.
+
 ## 0.42.59 — 2026-12-17
 
 - **Stereodateien bleiben auf Audiospuren stereo (#640):** Bisher mischte WOA jede Datei beim Laden auf mono. Eine Spur mit mindestens einem Stereoclip läuft jetzt in Stereo, mit Pan als Balance und Pan-Automation, in Wiedergabe, Export, Stems, `analyze` und `woa-headless`. Dehnen und Tonhöhe schneiden beide Kanäle an denselben Stellen, ein Sidechain-Kompressor regelt beide gleich. Monospuren klingen unverändert. Projekte mit Stereodateien klingen ab jetzt breit; Pegel in der Mitte je Kanal -3 dB, wie bisher bei Mono. Nebenbei behoben: Auf Monospuren mit Hall wirkte die Pan-Automation in der Wiedergabe doppelt.

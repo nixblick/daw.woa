@@ -211,3 +211,71 @@ fn take_over_with_empty_deck_says_why() {
     let e = c.deck_take_over(1, true).unwrap_err();
     assert!(e.contains("Deck B ist leer"), "{e}");
 }
+
+/// #645 (Tester, 18.12.2026): „Zurück zur Playlist“ muss auch greifen, wenn die Playlist in
+/// dieser Sendung noch nie lief (nur geladen). Deck starten, auslaufen lassen: die Playlist
+/// startet von selbst.
+#[test]
+fn back_to_playlist_starts_a_playlist_that_never_ran() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut c, mut m) = setup(tmp.path());
+    c.set_deck_return(0, true);
+    assert!(!c.is_running() && !c.is_paused(), "Playlist nie gestartet");
+
+    c.deck_play(0);
+    let v = run(&mut c, &mut m, 1.0);
+    assert!(
+        (last(&v) - *DECK_OUT).abs() < 1e-3,
+        "Deck läuft: {}",
+        last(&v)
+    );
+
+    // Rest des 3-s-Decks und etwas darüber: danach läuft die Playlist.
+    let v = run(&mut c, &mut m, 3.0);
+    assert!(c.is_running(), "Playlist ist gestartet");
+    assert!(last(&v) > 0.3, "Playlist am Ausgang: {}", last(&v));
+}
+
+/// Gegenprobe zu #645 mit einem Deck über „Übernehmen“ aus dem Stand (Playlist nie gelaufen).
+#[test]
+fn back_to_playlist_after_take_over_without_a_running_playlist() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut c, mut m) = setup(tmp.path());
+    c.set_deck_return(0, true);
+
+    c.deck_take_over(0, true).unwrap();
+    run(&mut c, &mut m, 1.0);
+    let v = run(&mut c, &mut m, 3.0);
+    assert!(c.is_running(), "Playlist ist gestartet");
+    assert!(last(&v) > 0.3, "Playlist am Ausgang: {}", last(&v));
+}
+
+/// #645, Varianten: ohne Überblendung (harter Schnitt, Rückkehr erst beim Ereignis „Deck
+/// fertig“) und nach einem Stopp der Playlist.
+#[test]
+fn back_to_playlist_without_crossfade_from_a_fresh_playlist() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut c, mut m) = setup(tmp.path());
+    c.set_crossfade(0.0);
+    c.set_deck_return(0, true);
+    c.deck_play(0);
+    run(&mut c, &mut m, 3.5);
+    let v = run(&mut c, &mut m, 1.0);
+    assert!(c.is_running(), "Playlist ist gestartet");
+    assert!(last(&v) > 0.3, "Playlist am Ausgang: {}", last(&v));
+}
+
+#[test]
+fn back_to_playlist_after_the_playlist_was_stopped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut c, mut m) = setup(tmp.path());
+    c.set_deck_return(0, true);
+    let _ = music_running(&mut c, &mut m);
+    c.stop();
+    run(&mut c, &mut m, 0.5);
+    c.deck_play(0);
+    run(&mut c, &mut m, 3.5);
+    let v = run(&mut c, &mut m, 1.0);
+    assert!(c.is_running(), "Playlist ist gestartet");
+    assert!(last(&v) > 0.3, "Playlist am Ausgang: {}", last(&v));
+}

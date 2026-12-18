@@ -16,6 +16,41 @@ use crate::{CARTS, mixer::NONE};
 
 /// Takt des Control-Threads.
 const TICK: Duration = Duration::from_millis(10);
+/// So lange steht eine Meldung in der Ansicht (#644).
+const MESSAGE_TTL: Duration = Duration::from_secs(30);
+/// Höchstens so viele Meldungszeilen gleichzeitig (#644: der Stapel verdeckte die Sendeanzeige).
+const MESSAGE_MAX: usize = 3;
+
+/// Die Meldungszeilen der Radio-Ansicht (#644, Tester 18.12.2026: „die Zeilen werden immer
+/// mehr“). Dieselbe Meldung steht nur einmal da (die neue ersetzt die alte), jede läuft nach
+/// [`MESSAGE_TTL`] ab, und es bleiben höchstens [`MESSAGE_MAX`] Zeilen.
+#[derive(Debug, Default)]
+struct MessageLog {
+    lines: Vec<(String, Instant)>,
+}
+
+impl MessageLog {
+    fn push(&mut self, text: String) {
+        self.push_at(text, Instant::now());
+    }
+
+    fn push_at(&mut self, text: String, now: Instant) {
+        self.lines.retain(|(t, _)| *t != text);
+        self.lines.push((text, now));
+        if self.lines.len() > MESSAGE_MAX {
+            self.lines.drain(..self.lines.len() - MESSAGE_MAX);
+        }
+    }
+
+    fn expire(&mut self, now: Instant) {
+        self.lines
+            .retain(|(_, at)| now.saturating_duration_since(*at) < MESSAGE_TTL);
+    }
+
+    fn texts(&self) -> Vec<String> {
+        self.lines.iter().map(|(t, _)| t.clone()).collect()
+    }
+}
 
 type Job = Box<dyn FnOnce(&mut Controller) + Send>;
 
@@ -379,7 +414,7 @@ fn run(
 ) {
     let mut revision = 0u64;
     let mut last_show = c.show().clone();
-    let mut messages: Vec<String> = Vec::new();
+    let mut messages = MessageLog::default();
     loop {
         loop {
             match rx.try_recv() {
@@ -403,6 +438,9 @@ fn run(
                 Err(TryRecvError::Empty) => break,
             }
         }
+        // Nach dem Öffnen offene Carts und Decks nachladen (#642), eines je Runde, damit
+        // Befehle und Ansicht dazwischen drankommen.
+        c.load_next_audio();
         c.pump();
         if let Some(m) = c.take_message() {
             messages.push(m);
@@ -549,7 +587,7 @@ fn run(
             first_open: c.first_open_index(),
             recording: c.recording_file().map(|p| p.to_path_buf()),
             recording_on: c.is_recording(),
-            messages: messages.clone(),
+            messages: messages.texts(),
             measuring: measuring.load(Ordering::Relaxed),
             revision,
             last_load: c
@@ -571,9 +609,54 @@ fn run(
         if let Ok(mut out) = view.lock() {
             *out = v;
         }
-        if messages.len() > 5 {
-            messages.drain(..messages.len() - 5);
-        }
+        messages.expire(Instant::now());
         std::thread::sleep(TICK);
+    }
+}
+
+#[cfg(test)]
+mod message_log_tests {
+    use super::*;
+
+    /// #644: viermal dieselbe Meldung (jede Verschiebung in der Playlist) ergibt eine Zeile.
+    #[test]
+    fn the_same_message_shows_once() {
+        let mut m = MessageLog::default();
+        let t0 = Instant::now();
+        for i in 0..4 {
+            m.push_at(
+                "Voice-Track übersprungen".into(),
+                t0 + Duration::from_secs(i),
+            );
+        }
+        assert_eq!(m.texts(), vec!["Voice-Track übersprungen".to_string()]);
+    }
+
+    #[test]
+    fn at_most_three_lines_and_the_newest_stay() {
+        let mut m = MessageLog::default();
+        let t0 = Instant::now();
+        for i in 0..5 {
+            m.push_at(format!("Meldung {i}"), t0);
+        }
+        assert_eq!(m.texts(), vec!["Meldung 2", "Meldung 3", "Meldung 4"]);
+    }
+
+    #[test]
+    fn a_message_goes_away_after_its_time_and_a_repeat_keeps_it() {
+        let mut m = MessageLog::default();
+        let t0 = Instant::now();
+        m.push_at("alt".into(), t0);
+        m.push_at("neu".into(), t0 + Duration::from_secs(20));
+        m.expire(t0 + Duration::from_secs(29));
+        assert_eq!(m.texts().len(), 2, "vor Ablauf stehen beide");
+        m.expire(t0 + Duration::from_secs(31));
+        assert_eq!(m.texts(), vec!["neu".to_string()]);
+        // Dieselbe Meldung noch einmal: die Frist beginnt neu.
+        m.push_at("neu".into(), t0 + Duration::from_secs(45));
+        m.expire(t0 + Duration::from_secs(60));
+        assert_eq!(m.texts(), vec!["neu".to_string()]);
+        m.expire(t0 + Duration::from_secs(76));
+        assert!(m.texts().is_empty());
     }
 }

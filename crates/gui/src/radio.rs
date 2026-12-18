@@ -1587,7 +1587,8 @@ impl RadioDesk {
             buffer_frames,
         };
         let rate = plan.devices[0].info.rate;
-        let (mut controller, mixer) = Controller::new(show, rate);
+        // Ohne Dekodieren: Wir sind im Oberflächen-Thread, Carts und Decks lädt die Station (#642).
+        let (mut controller, mixer) = Controller::new_deferred(show, rate);
         let device = plan.devices[0].info.name.clone();
         let underruns = Arc::new(AtomicU64::new(0));
         let counter = Arc::clone(&underruns);
@@ -2229,6 +2230,8 @@ impl RadioDesk {
         if alarm && !alarm_before {
             tracing::warn!(
                 pult = self.pult.is_some(),
+                art = "radio.stream_silent",
+                wert = 1i64,
                 "stream silent while outputs are audible"
             );
         }
@@ -8669,5 +8672,14 @@ mod input_watch_605 {
         desk.watch_inputs(t0 + Duration::from_secs(1));
         assert!(!desk.pult_lost());
         assert_eq!(desk.error.as_deref(), Some("Fremd"));
+    }
+
+    /// #642: `RadioDesk::open` läuft im Oberflächen-Thread und darf dort keine Carts und
+    /// Decks dekodieren (13 s Stillstand beim Start).
+    #[test]
+    fn opening_the_desk_does_not_decode_on_the_ui_thread() {
+        let src = include_str!("radio.rs");
+        let loading = concat!("Controller::new(", "show,");
+        assert!(!src.contains(loading), "nimm `Controller::new_deferred`");
     }
 }
