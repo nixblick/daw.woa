@@ -495,9 +495,10 @@ impl Controller {
     }
 
     /// Meldung für die Oberfläche hinterlegen (etwa ein Fehler aus einem Auftrag).
-    pub fn report(&mut self, message: String) {
-        let n = self.codes.count(codes::MSG_REPORT);
-        tracing::warn!(%message, art = codes::MSG_REPORT, wert = n, "radio");
+    /// `art` sagt, welche Bedienaktion scheiterte (#647).
+    pub fn report(&mut self, art: &'static str, message: String) {
+        let n = self.codes.count(art);
+        tracing::warn!(%message, art = art, wert = n, "radio");
         self.message = Some(message);
     }
 
@@ -2862,12 +2863,12 @@ impl Controller {
             Ok(Ok(s)) => {
                 self.preview = None;
                 if let Err(e) = self.pfl_stereo(s) {
-                    self.report(e);
+                    self.report(codes::MSG_PREVIEW_FAILED, e);
                 }
             }
             Ok(Err(e)) => {
                 self.preview = None;
-                self.report(format!("Vorhören: {e}"));
+                self.report(codes::MSG_PREVIEW_FAILED, format!("Vorhören: {e}"));
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => self.preview = None,

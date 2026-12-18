@@ -5,7 +5,17 @@ use std::collections::HashMap;
 
 /// Meldung auf dem Schirm (`radio.msg.*`), Wert = wie oft seit Programmstart.
 pub const MSG_COMMAND_LOST: &str = "radio.msg.command_lost";
-pub const MSG_REPORT: &str = "radio.msg.report";
+/// Eine Bedienaktion scheiterte mit Meldung.
+pub const MSG_PREVIEW_FAILED: &str = "radio.msg.preview_failed";
+pub const MSG_DJ_FAILED: &str = "radio.msg.dj_failed";
+pub const MSG_CART_KEY_FAILED: &str = "radio.msg.cart_key_failed";
+pub const MSG_DECK_FAILED: &str = "radio.msg.deck_failed";
+pub const MSG_CART_FAILED: &str = "radio.msg.cart_failed";
+pub const MSG_PLAYLIST_FAILED: &str = "radio.msg.playlist_failed";
+pub const MSG_M3U_FAILED: &str = "radio.msg.m3u_failed";
+pub const MSG_VOICE_EDIT_FAILED: &str = "radio.msg.voice_edit_failed";
+pub const MSG_RENAME_FAILED: &str = "radio.msg.rename_failed";
+pub const MSG_CUE_FAILED: &str = "radio.msg.cue_failed";
 pub const MSG_PLAYLIST_EMPTY: &str = "radio.msg.playlist_empty";
 pub const MSG_TRACK_LOAD_FAILED: &str = "radio.msg.track_load_failed";
 pub const MSG_DECK_LOAD_FAILED: &str = "radio.msg.deck_load_failed";
@@ -84,7 +94,16 @@ pub const DECK_RETURN_SKIPPED: &str = "radio.deck_return.skipped";
 /// Alle Codes oben (Test: jeder passiert den Scrubber und steht in `docs/telemetrie.md`).
 pub const ALL: &[&str] = &[
     MSG_COMMAND_LOST,
-    MSG_REPORT,
+    MSG_PREVIEW_FAILED,
+    MSG_DJ_FAILED,
+    MSG_CART_KEY_FAILED,
+    MSG_DECK_FAILED,
+    MSG_CART_FAILED,
+    MSG_PLAYLIST_FAILED,
+    MSG_M3U_FAILED,
+    MSG_VOICE_EDIT_FAILED,
+    MSG_RENAME_FAILED,
+    MSG_CUE_FAILED,
     MSG_PLAYLIST_EMPTY,
     MSG_TRACK_LOAD_FAILED,
     MSG_DECK_LOAD_FAILED,

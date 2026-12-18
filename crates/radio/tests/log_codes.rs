@@ -150,27 +150,25 @@ fn moving_around_a_voice_track_shows_up_as_four_moves_and_a_skipped_voice() {
         let (mut c, mut m) = Controller::new(show, SR);
         c.start();
         run(&mut c, &mut m, 0.5);
-        for (from, to) in [(3, 2), (2, 3), (3, 2), (2, 3)] {
-            assert!(c.move_entry(from, to));
-            run(&mut c, &mut m, 0.2);
-        }
-        // Der neue Nachbar wird erst vorab dekodiert (#595), dann erst kommt der Voice-Track dran.
         let mut ev = cap.drain();
-        for _ in 0..500 {
-            if !values(&ev, codes::MSG_VOICE_SKIPPED).is_empty() {
-                break;
+        for (n, (from, to)) in [(3, 2), (2, 3), (3, 2), (2, 3)].into_iter().enumerate() {
+            assert!(c.move_entry(from, to));
+            // Der neue Nachbar wird erst vorab dekodiert (#595), dann erst kommt der
+            // Voice-Track dran.
+            for _ in 0..500 {
+                if values(&ev, codes::MSG_VOICE_SKIPPED).len() > n {
+                    break;
+                }
+                run(&mut c, &mut m, 0.04);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                ev.extend(cap.drain());
             }
-            run(&mut c, &mut m, 0.04);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            ev.extend(cap.drain());
         }
         assert_eq!(values(&ev, codes::PLAYLIST_START), [1]);
         assert_eq!(values(&ev, codes::PLAYLIST_MOVE), [1, 2, 3, 4]);
         assert_eq!(values(&ev, codes::MSG_VOICE_CHECK), [1]);
-        let skipped = values(&ev, codes::MSG_VOICE_SKIPPED);
-        assert!(!skipped.is_empty(), "{ev:?}");
-        assert_eq!(skipped.len(), values(&ev, codes::VOICE_SKIPPED).len());
-        assert_eq!(skipped.last(), Some(&(skipped.len() as i64)));
+        assert_eq!(values(&ev, codes::MSG_VOICE_SKIPPED), [1, 2, 3, 4]);
+        assert_eq!(values(&ev, codes::VOICE_SKIPPED), [1, 1, 1, 1]);
 
         c.confirm_voice(1).unwrap();
         c.stop();
@@ -223,13 +221,16 @@ fn playlist_end_empty_playlist_and_load_errors_are_codes() {
 
         let missing = tmp.path().join("geheim-fehlt.wav");
         assert!(c.deck_load(0, missing.clone(), Cues::default()).is_err());
-        c.report("geheim: Text nur für den Schirm".into());
+        c.report(
+            codes::MSG_DECK_FAILED,
+            "geheim: Text nur für den Schirm".into(),
+        );
         c.add(&[missing], Some(0));
         c.set_cue(0);
         c.start();
         let ev = cap.drain();
         assert_eq!(values(&ev, codes::MSG_DECK_LOAD_FAILED), [1], "{ev:?}");
-        assert_eq!(values(&ev, codes::MSG_REPORT), [1], "{ev:?}");
+        assert_eq!(values(&ev, codes::MSG_DECK_FAILED), [1], "{ev:?}");
         assert_eq!(values(&ev, codes::MSG_TRACK_LOAD_FAILED), [1], "{ev:?}");
         assert_no_text(&ev);
     });

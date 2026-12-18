@@ -120,7 +120,10 @@ Meldungen auf dem Schirm, `wert` = Anzahl:
 | `art` | Meldung |
 |---|---|
 | `radio.msg.command_lost` | Befehl verloren, Warteschlange voll |
-| `radio.msg.report` | Fehler aus einer Bedienaktion |
+| `radio.msg.preview_failed` | Vorhören ging nicht |
+| `radio.msg.deck_failed`, `radio.msg.cart_failed`, `radio.msg.cart_key_failed` | Deck laden oder übernehmen, Cart belegen oder Satz wechseln, Cart-Taste |
+| `radio.msg.playlist_failed`, `radio.msg.m3u_failed`, `radio.msg.rename_failed` | Playlist umbenennen oder löschen, M3U ein- oder auslesen, Umbenennen |
+| `radio.msg.voice_edit_failed`, `radio.msg.cue_failed`, `radio.msg.dj_failed` | Voice-Track anlegen, ändern oder bestätigen, Cue-Punkte, DJ-Kommando |
 | `radio.msg.playlist_empty` | Playlist ist leer |
 | `radio.msg.track_load_failed`, `radio.msg.deck_load_failed`, `radio.msg.cart_load_failed`, `radio.msg.measure_failed` | Datei für Playlist, Deck oder Cart nicht ladbar bzw. nicht messbar |
 | `radio.msg.voice_check`, `radio.msg.voice_skipped`, `radio.msg.voice_load_failed`, `radio.msg.voice_empty` | Voice-Track: bitte prüfen, übersprungen, nicht ladbar, leer |

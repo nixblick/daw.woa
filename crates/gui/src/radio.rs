@@ -2592,7 +2592,7 @@ impl RadioDesk {
             }
             Target::Deck(k, DeckAction::Pfl) if k < self.view.decks.len() => self.with(move |c| {
                 if let Err(e) = c.pfl_toggle(PflSource::Deck(k)) {
-                    c.report(e);
+                    c.report(codes::MSG_PREVIEW_FAILED, e);
                 }
             }),
             // DJ-Modus (Moderator 05.11.2026): nur solange die DJ-Ansicht offen ist.
@@ -2689,7 +2689,7 @@ impl RadioDesk {
     pub fn dj(&self, cmd: woa_radio::control::DjCommand) {
         self.with(move |c| {
             if let Err(e) = c.dj(cmd) {
-                c.report(e);
+                c.report(codes::MSG_DJ_FAILED, e);
             }
         });
     }
@@ -3411,7 +3411,7 @@ impl RadioDesk {
                         let name = k.name();
                         self.with(move |c| {
                             if let Err(e) = c.set_cart_key(slot, Some(name)) {
-                                c.report(e);
+                                c.report(codes::MSG_CART_KEY_FAILED, e);
                             }
                         });
                     }
@@ -5379,7 +5379,7 @@ impl RadioDesk {
                                                     if let Err(e) =
                                                         c.pfl_toggle(PflSource::Title(i))
                                                     {
-                                                        c.report(e);
+                                                        c.report(codes::MSG_PREVIEW_FAILED, e);
                                                     }
                                                 });
                                             }
@@ -5562,7 +5562,7 @@ impl RadioDesk {
             ) {
                 RowDrop::Deck(k) => self.with(move |c| {
                     if let Err(e) = c.deck_load_title(k, from) {
-                        c.report(e);
+                        c.report(codes::MSG_DECK_FAILED, e);
                     }
                 }),
                 RowDrop::Cart(slot) => {
@@ -5600,7 +5600,7 @@ impl RadioDesk {
                 if r.clicked() && i != v.cart_set {
                     self.with(move |c| {
                         if let Err(e) = c.select_cart_set(i) {
-                            c.report(e);
+                            c.report(codes::MSG_CART_FAILED, e);
                         }
                     });
                 }
@@ -5732,7 +5732,7 @@ impl RadioDesk {
                         if pr.clicked() {
                             self.with(move |c| {
                                 if let Err(e) = c.pfl_toggle(PflSource::Cart(slot)) {
-                                    c.report(e);
+                                    c.report(codes::MSG_PREVIEW_FAILED, e);
                                 }
                             });
                         }
@@ -5780,7 +5780,7 @@ impl RadioDesk {
                         {
                             self.with(move |c| {
                                 if let Err(e) = c.pfl_toggle(PflSource::Cart(slot)) {
-                                    c.report(e);
+                                    c.report(codes::MSG_PREVIEW_FAILED, e);
                                 }
                             });
                             ui.close();
@@ -5862,7 +5862,7 @@ impl RadioDesk {
                         c.pfl_toggle(PflSource::Title(i))
                     };
                     if let Err(e) = r {
-                        c.report(e);
+                        c.report(codes::MSG_PREVIEW_FAILED, e);
                     }
                 });
                 ui.close();
@@ -5875,7 +5875,7 @@ impl RadioDesk {
                     if ui.button(label).clicked() {
                         self.with(move |c| {
                             if let Err(e) = c.deck_load_title(k, i) {
-                                c.report(e);
+                                c.report(codes::MSG_DECK_FAILED, e);
                             }
                         });
                         ui.close();
@@ -5970,7 +5970,7 @@ impl RadioDesk {
                 }
                 Action::Rename(i, name) => self.with(move |c| {
                     if let Err(e) = c.rename_playlist(i, &name) {
-                        c.report(e);
+                        c.report(codes::MSG_PLAYLIST_FAILED, e);
                     }
                 }),
                 Action::Duplicate(i) => {
@@ -5993,7 +5993,7 @@ impl RadioDesk {
                                 });
                             }
                         }
-                        Err(e) => c.report(e),
+                        Err(e) => c.report(codes::MSG_PLAYLIST_FAILED, e),
                     });
                     self.manage.marked = None;
                 }
@@ -6008,12 +6008,12 @@ impl RadioDesk {
                 }
                 Action::Import(p) => self.with(move |c| {
                     if let Err(e) = c.import_m3u(&p) {
-                        c.report(e);
+                        c.report(codes::MSG_M3U_FAILED, e);
                     }
                 }),
                 Action::Export(i, p) => self.with(move |c| {
                     if let Err(e) = c.export_m3u(i, &p) {
-                        c.report(e);
+                        c.report(codes::MSG_M3U_FAILED, e);
                     }
                 }),
                 Action::Add(i, files) => {
@@ -6055,7 +6055,7 @@ impl RadioDesk {
     pub fn add_voice_file(&self, path: PathBuf, at: Option<usize>) {
         self.with(move |c| {
             if let Err(e) = c.add_voice(&path, at) {
-                c.report(e);
+                c.report(codes::MSG_VOICE_EDIT_FAILED, e);
             }
         });
     }
@@ -6115,17 +6115,17 @@ impl RadioDesk {
             match a {
                 VoiceAction::Apply(i, p) => self.with(move |c| {
                     if let Err(e) = c.set_voice(i, p) {
-                        c.report(e);
+                        c.report(codes::MSG_VOICE_EDIT_FAILED, e);
                     }
                 }),
                 VoiceAction::Confirm(i) => self.with(move |c| {
                     if let Err(e) = c.confirm_voice(i) {
-                        c.report(e);
+                        c.report(codes::MSG_VOICE_EDIT_FAILED, e);
                     }
                 }),
                 VoiceAction::Preview(i) => self.with(move |c| {
                     if let Err(e) = c.pfl_voice(i) {
-                        c.report(e);
+                        c.report(codes::MSG_PREVIEW_FAILED, e);
                     }
                 }),
                 VoiceAction::StopPreview => self.with(Controller::pfl_stop),
@@ -6207,7 +6207,7 @@ impl RadioDesk {
         {
             self.with(move |c| {
                 if let Err(e) = what.apply(c, &name) {
-                    c.report(e);
+                    c.report(codes::MSG_RENAME_FAILED, e);
                 }
             });
         }
@@ -6254,7 +6254,7 @@ impl RadioDesk {
                         c.set_cues(i, cues)
                     };
                     if let Err(e) = r {
-                        c.report(e);
+                        c.report(codes::MSG_CUE_FAILED, e);
                     }
                 }),
                 CueAction::Preview(i, from) => self.with(move |c| {
@@ -6266,7 +6266,7 @@ impl RadioDesk {
                         c.pfl_title_at(i, from)
                     };
                     if let Err(e) = r {
-                        c.report(e);
+                        c.report(codes::MSG_PREVIEW_FAILED, e);
                     }
                 }),
                 CueAction::StopPreview => self.with(Controller::pfl_stop),
@@ -6307,7 +6307,7 @@ impl RadioDesk {
     pub fn preview_file(&self, path: PathBuf) {
         self.with(move |c| {
             if let Err(e) = c.pfl_file(&path) {
-                c.report(e);
+                c.report(codes::MSG_PREVIEW_FAILED, e);
             }
         });
     }
@@ -6348,7 +6348,7 @@ impl RadioDesk {
     fn assign_cart_file(&self, slot: usize, path: PathBuf) {
         self.with(move |c| {
             if let Err(e) = c.assign_cart(slot, Some(path)) {
-                c.report(e);
+                c.report(codes::MSG_CART_FAILED, e);
             }
         });
     }
@@ -6357,7 +6357,7 @@ impl RadioDesk {
     fn deck_load_file(&self, k: usize, path: PathBuf) {
         self.with(move |c| {
             if let Err(e) = c.deck_load(k, path, woa_radio::Cues::default()) {
-                c.report(e);
+                c.report(codes::MSG_DECK_FAILED, e);
             }
         });
     }
@@ -6655,7 +6655,7 @@ impl RadioDesk {
                         if r.clicked() {
                             self.with(move |c| {
                                 if let Err(e) = c.pfl_toggle(PflSource::Deck(k)) {
-                                    c.report(e);
+                                    c.report(codes::MSG_PREVIEW_FAILED, e);
                                 }
                             });
                         }
@@ -6836,7 +6836,7 @@ impl RadioDesk {
                     if let Some(fade) = deck_take_menu(ui, k, v.crossfade_seconds) {
                         self.with(move |c| {
                             if let Err(e) = c.deck_take_over(k, fade) {
-                                c.report(e);
+                                c.report(codes::MSG_DECK_FAILED, e);
                             }
                         });
                         ui.close();
