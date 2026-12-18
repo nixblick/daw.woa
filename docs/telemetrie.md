@@ -92,6 +92,10 @@ Alle 120 Sekunden statt alle 5 Minuten (André 30.10.). Weiter nur Bezeichner un
 | `audio.xruns`, `audio.cb_avg_pct`, `audio.cb_max_pct` | Zahl bzw. Prozent | mit der Zusammenfassung alle 120 s (#582): Aussetzer aller Ausgänge im Zeitraum, höchste mittlere und höchste Callback-Last (Prozent der Pufferzeit) über alle Ausgänge; im Log je Ausgang eine Zeile `audio summary` (`output`, `xruns`, `late`, `driver`, `cb_avg_pct`, `cb_max_pct`, `buffer_frames`, `rate`, `device`) |
 | `audio.xrun` | neue Aussetzer | ein Ausgang hatte Aussetzer (Callback länger als sein Puffer oder Unterlauf vom Treiber), sofort, danach höchstens alle 10 s je Ausgang; im Log `WARN audio xrun` mit Ausgang, Abspielposition `beat` (Player), `playing`, aktiven Spuren und Inserts, Last, Puffer, Rate, Gerät |
 | `ui.hang_open` | Dauer in ms | ein Frame hängt seit 2 s, danach alle 10 s erneut, auch wenn das Fenster nie mehr reagiert (Logzeile `ui stall`) |
+| `radio.deck_return.fired` | Deck (0 bis 2) | „Zurück zur Playlist“ hat nach einem Deck die Playlist gestartet oder fortgesetzt (#645) |
+| `radio.deck_return.skipped` | Grund: 1 Playlist lief schon, 2 Playlist leer, 3 Rückkehr am Deck aus, 4 Start gelang nicht | ein Deck ist zu Ende, die Playlist wurde nicht gestartet (#645) |
+| `radio.voice.skipped` | 1 | ein Voice-Track ging nicht auf Sendung, weil er auf „prüfen“ steht (#644); ohne Namen des Tracks |
+| `radio.stream_silent` | 1 | die Sendung ist still, obwohl am Pult etwas zu hören ist (oft Absicht: Playlist zu Ende) |
 | `ui.stall_ended` | Gesamtdauer in ms | der gemeldete Hänger ist vorbei (Logzeile `ui stall ended`) |
 
 **Hänger-Wächter (#583):** Gemessen werden der gezeichnete Frame und die Arbeit davor im

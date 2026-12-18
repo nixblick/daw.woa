@@ -1346,6 +1346,22 @@
       "tun": "Ein Stereo-Musikstück auf eine Audiospur ziehen, mit Kopfhörer abspielen, das Panorama der Spur ganz nach links und ganz nach rechts drehen, dann exportieren und die Datei anhören.",
       "erwartet": "Das Stück klingt breit wie im Original, nicht in der Mitte zusammengezogen. Ganz links hört man nur den linken Kanal der Datei, ganz rechts nur den rechten. Der Export klingt wie die Wiedergabe.",
       "version": "0.42.59"
+    },
+    {
+      "id": "meldungen-stapeln-nicht",
+      "ansicht": "Radio",
+      "titel": "Meldungen stapeln sich nicht mehr (#644)",
+      "tun": "Eine Playlist mit einem Voice-Track laden, die Sendung starten und einen Titel neben dem Voice-Track mehrmals verschieben.",
+      "erwartet": "Die Meldung zum Voice-Track steht nur einmal da und verschwindet nach etwa 30 Sekunden. Es stehen nie mehr als drei Meldungszeilen übereinander, Studio-Uhr und Zähler bleiben sichtbar.",
+      "version": "0.42.60"
+    },
+    {
+      "id": "deck-zurueck-zur-playlist-frisch",
+      "ansicht": "Radio",
+      "titel": "Zurück zur Playlist aus der frisch geladenen Playlist (#645)",
+      "tun": "Eine Playlist laden, aber nicht starten. Ein Deck belegen, dort „Zurück zur Playlist“ einschalten, das Deck starten und auslaufen lassen.",
+      "erwartet": "Nach dem Deck startet die Playlist von selbst mit dem ersten Titel. Wenn nicht: bitte per Feedback melden, das Log zeigt jetzt den Grund.",
+      "version": "0.42.60"
     }
   ]
 }

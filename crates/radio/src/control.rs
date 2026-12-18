@@ -231,6 +231,15 @@ pub struct Controller {
     duo: Option<duo::Duo>,
     /// DJ-Ansicht der Party (flüchtig).
     dj: dj::DjCtl,
+    /// Decks und Carts, deren Datei noch nicht dekodiert ist (#642).
+    unloaded: Vec<Unloaded>,
+}
+
+/// Platz, dessen Datei noch geladen werden muss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unloaded {
+    Deck(usize),
+    Cart(usize),
 }
 
 /// Ab so vielen Sekunden Restzeit wartet der Ablauf auf einen laufenden Vorab-Auftrag.
@@ -281,7 +290,17 @@ impl Controller {
     }
 
     /// Legt Controller und Mixer an. Der Mixer gehört danach in den Audio-Callback.
+    /// Carts und Decks sind beim Zurückkehren geladen (blockiert so lange).
     pub fn new(show: RadioShow, rate: u32) -> (Controller, Mixer) {
+        let (mut c, mixer) = Self::new_deferred(show, rate);
+        while c.load_next_audio() {}
+        (c, mixer)
+    }
+
+    /// Wie [`Controller::new`], aber ohne Carts und Decks zu dekodieren (#642, für den
+    /// Oberflächen-Thread). Die Sendung ist sofort vollständig; die Dateien holt
+    /// [`Controller::load_next_audio`] nach, im Betrieb der Control-Thread.
+    pub fn new_deferred(show: RadioShow, rate: u32) -> (Controller, Mixer) {
         let (producer, consumer) = rtrb::RingBuffer::new(QUEUE);
         let status = Arc::new(Status::default());
         let (guests, bank) = woa_guests::channel(rate);
@@ -330,9 +349,33 @@ impl Controller {
             deck_return_fired: [false; crate::DECKS],
             duo: None,
             dj: dj::DjCtl::default(),
+            unloaded: Vec::new(),
         };
-        c.replace_show(show);
+        c.adopt_show(show, true);
         (c, mixer)
+    }
+
+    /// Lädt das nächste noch offene Deck oder Cart; `false`, wenn nichts mehr offen ist.
+    pub fn load_next_audio(&mut self) -> bool {
+        let Some(&next) = self.unloaded.first() else {
+            return false;
+        };
+        self.load_slot(next);
+        true
+    }
+
+    fn load_slot(&mut self, slot: Unloaded) {
+        match slot {
+            Unloaded::Deck(k) => self.load_deck(k),
+            Unloaded::Cart(i) => self.load_cart(i),
+        }
+    }
+
+    /// Lädt `slot` sofort, falls er noch auf seine Reihe wartet (Tastendruck kam früher).
+    fn load_if_waiting(&mut self, slot: Unloaded) {
+        if self.unloaded.contains(&slot) {
+            self.load_slot(slot);
+        }
     }
 
     fn send(&mut self, cmd: Cmd) {
@@ -344,7 +387,12 @@ impl Controller {
 
     /// Ersetzt Playlist, Carts und Einstellungen (etwa nach Laden von radio.json).
     /// Was gerade läuft, läuft weiter, wenn es noch in der Playlist steht.
-    pub fn replace_show(&mut self, mut show: RadioShow) {
+    pub fn replace_show(&mut self, show: RadioShow) {
+        self.adopt_show(show, false);
+    }
+
+    /// `defer`: geänderte Decks und Carts nur vormerken statt gleich zu dekodieren.
+    fn adopt_show(&mut self, mut show: RadioShow, defer: bool) {
         show.sanitize();
         let old: Vec<(PathBuf, u32)> = self
             .show
@@ -374,13 +422,21 @@ impl Controller {
         self.show = show;
         for deck in 0..crate::DECKS {
             if old_decks.get(deck) != self.show.decks.get(deck) {
-                self.load_deck(deck);
+                if defer && self.show.decks.get(deck).is_some_and(Option::is_some) {
+                    self.unloaded.push(Unloaded::Deck(deck));
+                } else {
+                    self.load_deck(deck);
+                }
             }
         }
         for slot in 0..CARTS {
             if old_carts.get(slot) != self.show.carts.get(slot) {
                 self.carts[slot] = None;
-                self.load_cart(slot);
+                if defer && self.show.carts.get(slot).is_some_and(Option::is_some) {
+                    self.unloaded.push(Unloaded::Cart(slot));
+                } else {
+                    self.load_cart(slot);
+                }
             }
         }
         self.apply_settings();
@@ -1270,6 +1326,7 @@ impl Controller {
 
     /// Lädt den Titel von Deck `deck` aus `show.decks` und legt ihn in den Mixer.
     fn load_deck(&mut self, deck: usize) {
+        self.unloaded.retain(|u| *u != Unloaded::Deck(deck));
         let Some(Some(e)) = self.show.decks.get(deck) else {
             self.decks[deck] = None;
             self.send(Cmd::DeckEject(deck));
@@ -1359,6 +1416,7 @@ impl Controller {
 
     /// Deck starten.
     pub fn deck_play(&mut self, deck: usize) {
+        self.load_if_waiting(Unloaded::Deck(deck));
         if self.decks.get(deck).is_some_and(Option::is_some) {
             self.deck_return_fired[deck] = false;
             tracing::info!(deck = %crate::show::deck_name(deck), "deck start");
@@ -1460,6 +1518,7 @@ impl Controller {
     /// startet. `fade`: beide blenden über die eingestellte Überblendung, sonst harter
     /// Schnitt. Läuft das Deck schon, pausiert nur die Playlist.
     pub fn deck_take_over(&mut self, deck: usize, fade: bool) -> Result<(), String> {
+        self.load_if_waiting(Unloaded::Deck(deck));
         if !self.decks.get(deck).is_some_and(Option::is_some) {
             return Err(format!(
                 "Deck {} ist leer",
@@ -1491,7 +1550,20 @@ impl Controller {
             let done = self.status.deck_done[k].load(Ordering::Acquire);
             let ended = done != self.deck_done_seen[k];
             self.deck_done_seen[k] = done;
-            if !self.deck_return(k) || self.deck_return_fired[k] {
+            if !self.deck_return(k) {
+                if ended {
+                    // Feste Codes fürs Log (#645, #647): 1 läuft schon, 2 Playlist leer,
+                    // 3 Rückkehr aus, 4 Start gelang nicht.
+                    tracing::info!(
+                        deck = k,
+                        art = "radio.deck_return.skipped",
+                        wert = 3i64,
+                        "deck ended, back to playlist is off"
+                    );
+                }
+                continue;
+            }
+            if self.deck_return_fired[k] {
                 continue;
             }
             let playing =
@@ -1508,7 +1580,22 @@ impl Controller {
                 continue;
             };
             self.deck_return_fired[k] = true;
-            if self.running || (self.paused.is_none() && self.show.playlist.is_empty()) {
+            if self.running {
+                tracing::info!(
+                    deck = k,
+                    art = "radio.deck_return.skipped",
+                    wert = 1i64,
+                    "deck ended, playlist already running"
+                );
+                continue;
+            }
+            if self.paused.is_none() && self.show.playlist.is_empty() {
+                tracing::info!(
+                    deck = k,
+                    art = "radio.deck_return.skipped",
+                    wert = 2i64,
+                    "deck ended, playlist is empty"
+                );
                 continue;
             }
             if fade > 0 {
@@ -1516,13 +1603,29 @@ impl Controller {
             }
             self.send(Cmd::FadeIn(fade));
             self.play();
-            tracing::info!(deck = k, fade, "deck ended, back to playlist");
+            if self.running {
+                tracing::info!(
+                    deck = k,
+                    fade,
+                    art = "radio.deck_return.fired",
+                    wert = k as i64,
+                    "deck ended, back to playlist"
+                );
+            } else {
+                tracing::warn!(
+                    deck = k,
+                    art = "radio.deck_return.skipped",
+                    wert = 4i64,
+                    "deck ended, playlist did not start"
+                );
+            }
         }
     }
 
     // ---- Carts -----------------------------------------------------------------------
 
     fn load_cart(&mut self, slot: usize) {
+        self.unloaded.retain(|u| *u != Unloaded::Cart(slot));
         let Some(Some(c)) = self.show.carts.get(slot) else {
             return;
         };
@@ -1544,6 +1647,7 @@ impl Controller {
         if slot >= CARTS {
             return Err(format!("Cart {slot} gibt es nicht"));
         }
+        self.unloaded.retain(|u| *u != Unloaded::Cart(slot));
         match path {
             None => {
                 self.show.carts[slot] = None;
@@ -1622,6 +1726,7 @@ impl Controller {
             self.send(Cmd::CartStop(slot));
             return;
         }
+        self.load_if_waiting(Unloaded::Cart(slot));
         if let Some(Some(buf)) = self.carts.get(slot) {
             tracing::info!(
                 slot = slot + 1,
@@ -2574,9 +2679,15 @@ impl Controller {
         let Some(v) = ve.voice.clone() else { return };
         let (path, name) = (ve.path.clone(), ve.title());
         if v.check {
-            tracing::warn!(voice = %name, "voice track skipped: needs check");
+            tracing::warn!(
+                voice = %name,
+                art = "radio.voice.skipped",
+                wert = 1i64,
+                "voice track skipped: needs check"
+            );
             self.message = Some(format!(
-                "Voice-Track „{name}“ übersprungen: Nachbar geändert, erst bestätigen"
+                "Voice-Track „{name}“ übersprungen: Nachbar geändert. Zum Senden den Eintrag „prüfen“ \
+                 in der Playlist öffnen und bestätigen"
             ));
             return;
         }
