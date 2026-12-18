@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.62 — 2026-12-18
+
+- **Logs im Radio-Teil sagen, was auf dem Schirm stand (#647):** Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt zu jeder Meldung und zu Bedienschritten (Start, Stopp, Verschieben, Deck, Voice-Track) einen festen Code mit Zahl, dazu alle 120 Sekunden den Zustand des Pults (auf Sendung, Länge der Playlist, gestapelte Meldungen). Warnungen heißen nach der Sache statt nach Datei und Zeile. Weiter nur Codes und Zahlen: keine Texte, Titel, Dateinamen oder Pfade.
+
 ## 0.42.61 — 2026-12-18
 
 - **Hörer-Seite zeigt keine Hörerzahl mehr (#646, Wunsch eines Moderators):** „Hörer jetzt“ und „Spitze“ sind von der Seite am Stream verschwunden, und `/api/jetzt` liefert die Werte nicht mehr. Gezählt wird wie bisher, die Hörer-Statistik in der App bleibt unverändert. Wer die Zahlen öffentlich zeigen will, setzt am Sammler `HOERER_ZAHL_OEFFENTLICH=1`. Wirksam wird die Änderung erst, wenn Sammler und Seite auf dem Server neu ausgerollt sind.

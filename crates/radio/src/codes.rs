@@ -1,0 +1,182 @@
+//! Feste Codes für Meldungen und Bedienereignisse im Radio-Teil (#647). Hochgeladen werden
+//! nur Code und Zahl, nie der Text der Meldung (`docs/telemetrie.md`).
+
+use std::collections::HashMap;
+
+/// Meldung auf dem Schirm (`radio.msg.*`), Wert = wie oft seit Programmstart.
+pub const MSG_COMMAND_LOST: &str = "radio.msg.command_lost";
+pub const MSG_REPORT: &str = "radio.msg.report";
+pub const MSG_PLAYLIST_EMPTY: &str = "radio.msg.playlist_empty";
+pub const MSG_TRACK_LOAD_FAILED: &str = "radio.msg.track_load_failed";
+pub const MSG_DECK_LOAD_FAILED: &str = "radio.msg.deck_load_failed";
+pub const MSG_CART_LOAD_FAILED: &str = "radio.msg.cart_load_failed";
+pub const MSG_MEASURE_FAILED: &str = "radio.msg.measure_failed";
+pub const MSG_GUESTS_NO_NETWORK: &str = "radio.msg.guests_no_network";
+pub const MSG_GUESTS_FAILED: &str = "radio.msg.guests_failed";
+pub const MSG_GUEST_NOTICE: &str = "radio.msg.guest_notice";
+pub const MSG_RECORDING_FAILED: &str = "radio.msg.recording_failed";
+pub const MSG_RECORDING_STOPPED: &str = "radio.msg.recording_stopped";
+pub const MSG_RECORDING_DROPPED: &str = "radio.msg.recording_dropped";
+pub const MSG_EVENT_MISSED: &str = "radio.msg.event_missed";
+pub const MSG_EVENT_LOAD_FAILED: &str = "radio.msg.event_load_failed";
+pub const MSG_VOICE_CHECK: &str = "radio.msg.voice_check";
+pub const MSG_VOICE_SKIPPED: &str = "radio.msg.voice_skipped";
+pub const MSG_VOICE_LOAD_FAILED: &str = "radio.msg.voice_load_failed";
+pub const MSG_VOICE_EMPTY: &str = "radio.msg.voice_empty";
+pub const MSG_PARTY_FAILED: &str = "radio.msg.party_failed";
+pub const MSG_PARTY_LOAD_FAILED: &str = "radio.msg.party_load_failed";
+
+/// Fehlerbanner des Pults (Oberfläche).
+pub const MSG_OPEN_FAILED: &str = "radio.msg.open_failed";
+pub const MSG_PFL_OFF: &str = "radio.msg.pfl_off";
+pub const MSG_PFL_FAILED: &str = "radio.msg.pfl_failed";
+pub const MSG_TRIGGER_FAILED: &str = "radio.msg.trigger_failed";
+pub const MSG_TRIGGER_LOST: &str = "radio.msg.trigger_lost";
+pub const MSG_PULT_MISSING: &str = "radio.msg.pult_missing";
+pub const MSG_PULT_FAILED: &str = "radio.msg.pult_failed";
+pub const MSG_PULT_LOST: &str = "radio.msg.pult_lost";
+pub const MSG_PULT_MIC: &str = "radio.msg.pult_mic";
+pub const MSG_AIR_FAILED: &str = "radio.msg.air_failed";
+pub const MSG_NO_STATION: &str = "radio.msg.no_station";
+pub const MSG_STREAMD_FAILED: &str = "radio.msg.streamd_failed";
+pub const MSG_RECONNECT_FAILED: &str = "radio.msg.reconnect_failed";
+pub const MSG_CART_KEYS: &str = "radio.msg.cart_keys";
+pub const MSG_OUTPUT_LOST: &str = "radio.msg.output_lost";
+pub const MSG_SHOW_CHANGED_OUTSIDE: &str = "radio.msg.show_changed_outside";
+pub const MSG_SHOW_LOAD_FAILED: &str = "radio.msg.show_load_failed";
+pub const MSG_SAVE_FAILED: &str = "radio.msg.save_failed";
+pub const MSG_MIC_BACK: &str = "radio.msg.mic_back";
+pub const MSG_MIC_LOST: &str = "radio.msg.mic_lost";
+pub const MSG_MIC_SILENT: &str = "radio.msg.mic_silent";
+pub const MSG_MIC_RATE: &str = "radio.msg.mic_rate";
+pub const MSG_MIC_FAILED: &str = "radio.msg.mic_failed";
+pub const MSG_KEY_TAKEN: &str = "radio.msg.key_taken";
+pub const MSG_DROP_FAILED: &str = "radio.msg.drop_failed";
+
+/// Zeilen der Meldungszeile (Oberfläche), gemeldet beim Erscheinen.
+pub const NOTICE_PULT_LOST: &str = "radio.notice.pult_lost";
+pub const NOTICE_TRIGGER_LOST: &str = "radio.notice.trigger_lost";
+pub const NOTICE_SILENT: &str = "radio.notice.stream_silent";
+pub const NOTICE_EMERGENCY: &str = "radio.notice.emergency";
+pub const NOTICE_EMERGENCY_EMPTY: &str = "radio.notice.emergency_empty";
+pub const NOTICE_STREAM: &str = "radio.notice.stream";
+pub const NOTICE_LINK: &str = "radio.notice.link";
+pub const NOTICE_PHONE: &str = "radio.notice.phone";
+pub const NOTICE_OUTPUT: &str = "radio.notice.output";
+pub const NOTICE_SAVE: &str = "radio.notice.save";
+pub const NOTICE_OTHER: &str = "radio.notice.other";
+
+/// Bedienereignisse. Wert = wie oft seit Programmstart.
+pub const PLAYLIST_MOVE: &str = "radio.playlist.move";
+pub const PLAYLIST_START: &str = "radio.playlist.start";
+pub const PLAYLIST_STOP: &str = "radio.playlist.stop";
+pub const PLAYLIST_END: &str = "radio.playlist.end";
+pub const VOICE_CONFIRMED: &str = "radio.voice.confirmed";
+/// Wert = 1.
+pub const VOICE_SKIPPED: &str = "radio.voice.skipped";
+/// Wert = Deck 0 bis 2.
+pub const DECK_START: &str = "radio.deck.start";
+pub const DECK_END: &str = "radio.deck.end";
+/// Wert = Deck bzw. Grundcode (#645).
+pub const DECK_RETURN_FIRED: &str = "radio.deck_return.fired";
+pub const DECK_RETURN_SKIPPED: &str = "radio.deck_return.skipped";
+
+/// Alle Codes oben (Test: jeder passiert den Scrubber und steht in `docs/telemetrie.md`).
+pub const ALL: &[&str] = &[
+    MSG_COMMAND_LOST,
+    MSG_REPORT,
+    MSG_PLAYLIST_EMPTY,
+    MSG_TRACK_LOAD_FAILED,
+    MSG_DECK_LOAD_FAILED,
+    MSG_CART_LOAD_FAILED,
+    MSG_MEASURE_FAILED,
+    MSG_GUESTS_NO_NETWORK,
+    MSG_GUESTS_FAILED,
+    MSG_GUEST_NOTICE,
+    MSG_RECORDING_FAILED,
+    MSG_RECORDING_STOPPED,
+    MSG_RECORDING_DROPPED,
+    MSG_EVENT_MISSED,
+    MSG_EVENT_LOAD_FAILED,
+    MSG_VOICE_CHECK,
+    MSG_VOICE_SKIPPED,
+    MSG_VOICE_LOAD_FAILED,
+    MSG_VOICE_EMPTY,
+    MSG_PARTY_FAILED,
+    MSG_PARTY_LOAD_FAILED,
+    MSG_OPEN_FAILED,
+    MSG_PFL_OFF,
+    MSG_PFL_FAILED,
+    MSG_TRIGGER_FAILED,
+    MSG_TRIGGER_LOST,
+    MSG_PULT_MISSING,
+    MSG_PULT_FAILED,
+    MSG_PULT_LOST,
+    MSG_PULT_MIC,
+    MSG_AIR_FAILED,
+    MSG_NO_STATION,
+    MSG_STREAMD_FAILED,
+    MSG_RECONNECT_FAILED,
+    MSG_CART_KEYS,
+    MSG_OUTPUT_LOST,
+    MSG_SHOW_CHANGED_OUTSIDE,
+    MSG_SHOW_LOAD_FAILED,
+    MSG_SAVE_FAILED,
+    MSG_MIC_BACK,
+    MSG_MIC_LOST,
+    MSG_MIC_SILENT,
+    MSG_MIC_RATE,
+    MSG_MIC_FAILED,
+    MSG_KEY_TAKEN,
+    MSG_DROP_FAILED,
+    NOTICE_PULT_LOST,
+    NOTICE_TRIGGER_LOST,
+    NOTICE_SILENT,
+    NOTICE_EMERGENCY,
+    NOTICE_EMERGENCY_EMPTY,
+    NOTICE_STREAM,
+    NOTICE_LINK,
+    NOTICE_PHONE,
+    NOTICE_OUTPUT,
+    NOTICE_SAVE,
+    NOTICE_OTHER,
+    PLAYLIST_MOVE,
+    PLAYLIST_START,
+    PLAYLIST_STOP,
+    PLAYLIST_END,
+    VOICE_CONFIRMED,
+    VOICE_SKIPPED,
+    DECK_START,
+    DECK_END,
+    DECK_RETURN_FIRED,
+    DECK_RETURN_SKIPPED,
+];
+
+/// Bis hierher geht jedes Auftreten raus, danach nur noch bei Zweierpotenzen: eine Meldung,
+/// die in jedem Takt wiederkommt, flutet so weder die Queue noch den Server.
+const EVERY: i64 = 20;
+
+/// Zählt je Code und schreibt das Upload-Ereignis.
+#[derive(Debug, Default)]
+pub struct Codes {
+    seen: HashMap<&'static str, i64>,
+    /// Kein Ereignis (Offline-Rendern ist keine Bedienung).
+    pub quiet: bool,
+}
+
+impl Codes {
+    /// Zählt `art` und liefert die neue Zahl.
+    pub fn count(&mut self, art: &'static str) -> i64 {
+        let n = self.seen.entry(art).or_insert(0);
+        *n = n.saturating_add(1);
+        *n
+    }
+
+    /// Ein Auftreten von `art`, Wert = Zahl seit Programmstart.
+    pub fn emit(&mut self, art: &'static str) {
+        let n = self.count(art);
+        if !self.quiet && (n <= EVERY || (n & (n - 1)) == 0) {
+            tracing::info!(art = art, wert = n, "radio code");
+        }
+    }
+}

@@ -706,7 +706,8 @@ where
         else {
             return;
         };
-        if !own_art {
+        // Warnungen und Fehler auch mit eigenem Code bremsen: manche kommen je Takt.
+        if !own_art || matches!(stufe, Level::Warn | Level::Error) {
             let (pass, dropped) = match self.throttle.lock() {
                 Ok(mut t) => t.admit((modul.clone(), art.clone()), Instant::now()),
                 Err(_) => (true, Vec::new()),
@@ -723,6 +724,35 @@ where
         if let Some(e) = Event::new(stufe, &modul, &art, f.wert) {
             let _ = tx.try_send(Msg::Event(e));
         }
+    }
+}
+
+/// Test-Naht: die echte Senke ohne Thread und Netz.
+#[doc(hidden)]
+pub fn capture_layer() -> (UploadLayer, Capture) {
+    let (tx, rx) = mpsc::sync_channel(4096);
+    let layer = UploadLayer {
+        tx: Some(tx),
+        on: Arc::new(AtomicBool::new(true)),
+        throttle: Mutex::new(Throttle::default()),
+    };
+    (layer, Capture(rx))
+}
+
+/// Empfänger zu [`capture_layer`].
+#[doc(hidden)]
+pub struct Capture(Receiver<Msg>);
+
+impl Capture {
+    /// Alle seit dem letzten Aufruf erfassten Ereignisse.
+    pub fn drain(&self) -> Vec<Event> {
+        self.0
+            .try_iter()
+            .filter_map(|m| match m {
+                Msg::Event(e) => Some(e),
+                _ => None,
+            })
+            .collect()
     }
 }
 

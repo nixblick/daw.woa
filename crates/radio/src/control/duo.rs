@@ -245,7 +245,7 @@ impl Controller {
         if self.dj.view {
             // DJ-Ansicht: dasselbe wie die Taste „Weiter · Übergang“ (#331).
             if let Err(e) = self.dj(super::dj::DjCommand::Transition) {
-                self.message = Some(e);
+                self.say(crate::codes::MSG_PARTY_FAILED, e);
             }
             return;
         }
@@ -445,9 +445,9 @@ impl Controller {
                 true
             }
             Err(err) => {
-                tracing::warn!(error = %err, "party: load failed");
+                tracing::warn!(art = "radio.party_load_failed", error = %err, "party: load failed");
                 self.failed.push(uid);
-                self.message = Some(err);
+                self.say(crate::codes::MSG_PARTY_LOAD_FAILED, err);
                 false
             }
         }

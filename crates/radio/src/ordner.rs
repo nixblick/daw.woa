@@ -97,7 +97,9 @@ impl Ordner {
             }
             match std::fs::create_dir_all(&dir) {
                 Ok(()) => made.push(dir),
-                Err(e) => tracing::warn!(error = %e, dir = %dir.display(), "folder not created"),
+                Err(e) => {
+                    tracing::warn!(art = "radio.folder_failed", error = %e, dir = %dir.display(), "folder not created")
+                }
             }
         }
         if !made.is_empty() {

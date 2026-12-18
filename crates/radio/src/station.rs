@@ -277,7 +277,7 @@ impl Station {
     /// Führt `f` im Control-Thread aus.
     pub fn with(&self, f: impl FnOnce(&mut Controller) + Send + 'static) {
         if self.tx.send(Msg::Job(Box::new(f), Instant::now())).is_err() {
-            tracing::warn!("radio control thread gone");
+            tracing::warn!(art = "radio.control_gone", "radio control thread gone");
         }
     }
 
@@ -339,7 +339,7 @@ impl Station {
                 Ok(_) => *guard = Some(qtx),
                 Err(e) => {
                     self.measuring.fetch_sub(1, Ordering::Relaxed);
-                    tracing::warn!(error = %e, "measure thread failed");
+                    tracing::warn!(art = "radio.measure_thread_failed", error = %e, "measure thread failed");
                 }
             }
         }
@@ -426,7 +426,10 @@ fn run(
                     measuring.fetch_sub(1, Ordering::Relaxed);
                     match r {
                         Ok(m) => c.set_measured(&p, m),
-                        Err(e) => messages.push(e),
+                        Err(e) => {
+                            c.note(crate::codes::MSG_MEASURE_FAILED);
+                            messages.push(e);
+                        }
                     }
                 }
                 Ok(Msg::Quit) | Err(TryRecvError::Disconnected) => {

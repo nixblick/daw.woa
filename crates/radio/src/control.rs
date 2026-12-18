@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::codes::{self, Codes};
+
 use basedrop::{Collector, Owned, Shared};
 
 use crate::audio::{Stereo, load_stereo, measure};
@@ -205,6 +207,8 @@ pub struct Controller {
     load_trace: Option<LoadTrace>,
     /// Undo/Redo der Cue-Punkte (Paket 15).
     cue_history: CueHistory,
+    /// Zähler der Log-Codes (#647).
+    codes: Codes,
     /// Vorhören (PFL), falls ein Kopfhörer-Ausgang eingehängt ist.
     pfl: Option<PflHandle>,
     /// Was gerade vorgehört wird (Titel, Cart, Deck), für den Umschalt-Knopf.
@@ -336,6 +340,7 @@ impl Controller {
             queue_wait: std::time::Duration::ZERO,
             load_trace: None,
             cue_history: CueHistory::default(),
+            codes: Codes::default(),
             pfl: None,
             pfl_source: None,
             events: EventClock::default(),
@@ -380,8 +385,11 @@ impl Controller {
 
     fn send(&mut self, cmd: Cmd) {
         if self.cmds.push(cmd).is_err() {
-            tracing::warn!("radio command queue full");
-            self.message = Some("Befehl verloren (Warteschlange voll)".into());
+            tracing::warn!(art = "radio.queue_full", "radio command queue full");
+            self.say(
+                codes::MSG_COMMAND_LOST,
+                "Befehl verloren (Warteschlange voll)".into(),
+            );
         }
     }
 
@@ -488,8 +496,20 @@ impl Controller {
 
     /// Meldung für die Oberfläche hinterlegen (etwa ein Fehler aus einem Auftrag).
     pub fn report(&mut self, message: String) {
-        tracing::warn!(%message, "radio");
+        let n = self.codes.count(codes::MSG_REPORT);
+        tracing::warn!(%message, art = codes::MSG_REPORT, wert = n, "radio");
         self.message = Some(message);
+    }
+
+    /// Meldung mit festem Code (#647): der Code geht ins Log, der Text nur auf den Schirm.
+    fn say(&mut self, art: &'static str, message: String) {
+        self.codes.emit(art);
+        self.message = Some(message);
+    }
+
+    /// Code ohne Meldung im Controller (die Zeile entsteht in [`crate::station`]).
+    pub(crate) fn note(&mut self, art: &'static str) {
+        self.codes.emit(art);
     }
 
     /// Letzte Meldung für die Oberfläche (einmal abholen).
@@ -556,6 +576,7 @@ impl Controller {
     pub fn move_entry(&mut self, from: usize, to: usize) -> bool {
         let ok = self.show.move_entry(from, to);
         if ok {
+            self.codes.emit(codes::PLAYLIST_MOVE);
             self.requeue();
         }
         ok
@@ -696,6 +717,7 @@ impl Controller {
             Some(v) if from < v.len() && to < v.len() => {
                 let e = v.remove(from);
                 v.insert(to, e);
+                self.codes.emit(codes::PLAYLIST_MOVE);
                 true
             }
             _ => false,
@@ -736,7 +758,9 @@ impl Controller {
             if !e.is_measured() {
                 match load_stereo(&e.path, rate) {
                     Ok(s) => e.set_measured(measure(&s, rate)),
-                    Err(err) => tracing::warn!(error = %err, "measure failed"),
+                    Err(err) => {
+                        tracing::warn!(art = "radio.measure_failed", error = %err, "measure failed")
+                    }
                 }
             }
         }
@@ -1015,7 +1039,7 @@ impl Controller {
             .first_music_from(self.cue_index())
             .unwrap_or(usize::MAX);
         if from >= self.show.playlist.len() {
-            self.message = Some("Playlist ist leer".into());
+            self.say(codes::MSG_PLAYLIST_EMPTY, "Playlist ist leer".into());
             return;
         }
         if self.paused.take().is_some() {
@@ -1034,6 +1058,7 @@ impl Controller {
                 self.played.push(uid);
             }
             self.send(Cmd::Play);
+            self.codes.emit(codes::PLAYLIST_START);
         } else {
             self.running = false;
         }
@@ -1049,6 +1074,7 @@ impl Controller {
         self.running = false;
         self.pending = None;
         tracing::info!("playlist stop");
+        self.codes.emit(codes::PLAYLIST_STOP);
         self.send(Cmd::Stop);
     }
 
@@ -1069,6 +1095,7 @@ impl Controller {
         self.running = false;
         self.pending = None;
         tracing::info!("playlist fade");
+        self.codes.emit(codes::PLAYLIST_STOP);
         let f = self.fade_frames();
         self.send(Cmd::FadeMusic(f));
     }
@@ -1098,6 +1125,7 @@ impl Controller {
         self.running = false;
         self.pending = None;
         tracing::info!("fade all");
+        self.codes.emit(codes::PLAYLIST_STOP);
         let f = self.fade_frames();
         self.send(Cmd::FadeAll(f));
     }
@@ -1187,6 +1215,7 @@ impl Controller {
             self.paused = None;
             self.running = true;
             self.send(Cmd::Resume);
+            self.codes.emit(codes::PLAYLIST_START);
             return;
         }
         let plays = self.status.plays.load(Ordering::Acquire);
@@ -1307,8 +1336,8 @@ impl Controller {
                 true
             }
             Err(err) => {
-                tracing::warn!(error = %err, "track load failed");
-                self.message = Some(err);
+                tracing::warn!(art = "radio.track_load_failed", error = %err, "track load failed");
+                self.say(codes::MSG_TRACK_LOAD_FAILED, err);
                 false
             }
         }
@@ -1365,11 +1394,11 @@ impl Controller {
                 });
             }
             Err(err) => {
-                tracing::warn!(error = %err, "deck load failed");
+                tracing::warn!(art = "radio.deck_load_failed", error = %err, "deck load failed");
                 self.show.decks[deck] = None;
                 self.decks[deck] = None;
                 self.send(Cmd::DeckEject(deck));
-                self.message = Some(err);
+                self.say(codes::MSG_DECK_LOAD_FAILED, err);
             }
         }
     }
@@ -1419,7 +1448,12 @@ impl Controller {
         self.load_if_waiting(Unloaded::Deck(deck));
         if self.decks.get(deck).is_some_and(Option::is_some) {
             self.deck_return_fired[deck] = false;
-            tracing::info!(deck = %crate::show::deck_name(deck), "deck start");
+            tracing::info!(
+                deck = %crate::show::deck_name(deck),
+                art = codes::DECK_START,
+                wert = deck as i64,
+                "deck start"
+            );
             self.send(Cmd::DeckPlay(deck));
         }
     }
@@ -1550,6 +1584,9 @@ impl Controller {
             let done = self.status.deck_done[k].load(Ordering::Acquire);
             let ended = done != self.deck_done_seen[k];
             self.deck_done_seen[k] = done;
+            if ended {
+                tracing::info!(art = codes::DECK_END, wert = k as i64, "deck end");
+            }
             if !self.deck_return(k) {
                 if ended {
                     // Feste Codes fürs Log (#645, #647): 1 läuft schon, 2 Playlist leer,
@@ -1636,8 +1673,8 @@ impl Controller {
                 self.carts[slot] = Some(Shared::new(&self.collector.handle(), s));
             }
             Err(e) => {
-                tracing::warn!(error = %e, "cart load failed");
-                self.message = Some(e);
+                tracing::warn!(art = "radio.cart_load_failed", error = %e, "cart load failed");
+                self.say(codes::MSG_CART_LOAD_FAILED, e);
             }
         }
     }
@@ -1862,7 +1899,10 @@ impl Controller {
             return;
         }
         let Some(ip) = ip else {
-            self.message = Some("Browser-Gäste: kein Netzwerk gefunden (WLAN verbunden?)".into());
+            self.say(
+                codes::MSG_GUESTS_NO_NETWORK,
+                "Browser-Gäste: kein Netzwerk gefunden (WLAN verbunden?)".into(),
+            );
             return;
         };
         let cfg = woa_guests::WebConfig {
@@ -1872,8 +1912,8 @@ impl Controller {
             engine_rate: self.rate,
         };
         if let Err(e) = self.guests.web_start(&cfg) {
-            tracing::warn!(error = %e, "guest web start failed");
-            self.message = Some(format!("Browser-Gäste: {e}"));
+            tracing::warn!(art = "radio.guest_web_failed", error = %e, "guest web start failed");
+            self.say(codes::MSG_GUESTS_FAILED, format!("Browser-Gäste: {e}"));
         }
     }
 
@@ -1926,8 +1966,8 @@ impl Controller {
         };
         tracing::info!("mitschnitt stop");
         if let Err(e) = r.drain().and_then(|()| r.close_file()) {
-            tracing::warn!(error = %e, "mitschnitt failed");
-            self.message = Some(e);
+            tracing::warn!(art = "radio.recording_failed", error = %e, "mitschnitt failed");
+            self.say(codes::MSG_RECORDING_FAILED, e);
         }
         r.files
     }
@@ -2020,13 +2060,16 @@ impl Controller {
     fn pump_queue(&mut self) {
         self.collector.collect();
         if let Some(m) = self.guests.poll() {
-            self.message = Some(m);
+            self.say(codes::MSG_GUEST_NOTICE, m);
         }
         if let Some(r) = self.recording.as_mut()
             && let Err(e) = r.drain()
         {
-            tracing::warn!(error = %e, "mitschnitt failed, stopped");
-            self.message = Some(format!("Mitschnitt angehalten: {e}"));
+            tracing::warn!(art = "radio.recording_stopped", error = %e, "mitschnitt failed, stopped");
+            self.say(
+                codes::MSG_RECORDING_STOPPED,
+                format!("Mitschnitt angehalten: {e}"),
+            );
             self.stop_recording();
         }
         let dropped = self.status.record_dropped.load(Ordering::Relaxed);
@@ -2034,8 +2077,16 @@ impl Controller {
             let frames = (dropped - self.record_dropped_seen) / 2;
             self.record_dropped_seen = dropped;
             let ms = (frames * 1000 / u64::from(self.rate.max(1))).max(1);
-            tracing::warn!(frames, ms, "mitschnitt: samples dropped (queue full)");
-            self.message = Some(format!("Mitschnitt: {ms} ms verloren"));
+            tracing::warn!(
+                art = "radio.recording_dropped",
+                frames,
+                ms,
+                "mitschnitt: samples dropped (queue full)"
+            );
+            self.say(
+                codes::MSG_RECORDING_DROPPED,
+                format!("Mitschnitt: {ms} ms verloren"),
+            );
         }
         if !self.running {
             return;
@@ -2066,6 +2117,7 @@ impl Controller {
                         self.cue = None;
                     }
                     self.send(Cmd::Stop);
+                    self.codes.emit(codes::PLAYLIST_END);
                 }
                 return;
             }
@@ -2357,7 +2409,7 @@ impl Controller {
         if let Some(h) = self.pfl.as_mut()
             && h.cmds.push(PflCmd::Stop).is_err()
         {
-            tracing::warn!("pfl queue full");
+            tracing::warn!(art = "radio.pfl_queue_full", "pfl queue full");
         }
     }
 
@@ -2378,6 +2430,7 @@ pub fn render(show: &RadioShow, rate: u32) -> Result<Stereo, String> {
         return Err("Playlist ist leer".into());
     }
     let (mut c, mut mixer) = Controller::new(show.clone(), rate);
+    c.codes.quiet = true;
     c.measure_missing();
     let total: f64 = c.show().total_seconds_from(0);
     let limit = ((total + 10.0) * f64::from(rate)) as usize;
@@ -2405,7 +2458,7 @@ pub fn render(show: &RadioShow, rate: u32) -> Result<Stereo, String> {
     out.left.truncate(end);
     out.right.truncate(end);
     if let Some(m) = c.take_message() {
-        tracing::warn!(message = %m, "radio render");
+        tracing::warn!(art = "radio.render_failed", message = %m, "radio render");
     }
     Ok(out)
 }
@@ -2561,8 +2614,11 @@ impl Controller {
                         MissedWhy::NotOnAir => "Sendung lief nicht".to_string(),
                         MissedWhy::TooLate(s) => format!("{s:.0} s zu spät erkannt"),
                     };
-                    tracing::warn!(event = %name, at, %why, "time event missed");
-                    self.message = Some(format!("Event „{name}“ verpasst: {why}"));
+                    tracing::warn!(art = "radio.event_missed", event = %name, at, %why, "time event missed");
+                    self.say(
+                        codes::MSG_EVENT_MISSED,
+                        format!("Event „{name}“ verpasst: {why}"),
+                    );
                 }
             }
         }
@@ -2579,8 +2635,11 @@ impl Controller {
                     self.event_files.insert(id, sh);
                 }
                 Err(err) => {
-                    tracing::warn!(event = %ev.name, error = %err, "event file load failed");
-                    self.message = Some(format!("Event „{}“: {err}", ev.name));
+                    tracing::warn!(art = "radio.event_load_failed", event = %ev.name, error = %err, "event file load failed");
+                    self.say(
+                        codes::MSG_EVENT_LOAD_FAILED,
+                        format!("Event „{}“: {err}", ev.name),
+                    );
                     self.events_missed += 1;
                     return;
                 }
@@ -2654,8 +2713,8 @@ impl Controller {
                 .get(i)
                 .map(PlaylistEntry::title)
                 .unwrap_or_default();
-            tracing::warn!(index = i, voice = %name, "voice track neighbour changed, needs check");
-            self.message = Some(format!(
+            tracing::warn!(art = "radio.voice_check", index = i, voice = %name, "voice track neighbour changed, needs check");
+            self.say(codes::MSG_VOICE_CHECK, format!(
                 "Voice-Track „{name}“ (Eintrag {}): ein Nachbar hat sich geändert, bitte prüfen",
                 i + 1
             ));
@@ -2685,7 +2744,7 @@ impl Controller {
                 wert = 1i64,
                 "voice track skipped: needs check"
             );
-            self.message = Some(format!(
+            self.say(codes::MSG_VOICE_SKIPPED, format!(
                 "Voice-Track „{name}“ übersprungen: Nachbar geändert. Zum Senden den Eintrag „prüfen“ \
                  in der Playlist öffnen und bestätigen"
             ));
@@ -2694,13 +2753,19 @@ impl Controller {
         let stereo = match load_stereo(&path, self.rate) {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!(error = %e, "voice track load failed");
-                self.message = Some(format!("Voice-Track „{name}“: {e}"));
+                tracing::warn!(art = "radio.voice_load_failed", error = %e, "voice track load failed");
+                self.say(
+                    codes::MSG_VOICE_LOAD_FAILED,
+                    format!("Voice-Track „{name}“: {e}"),
+                );
                 return;
             }
         };
         if stereo.frames() == 0 {
-            self.message = Some(format!("Voice-Track „{name}“ ist leer"));
+            self.say(
+                codes::MSG_VOICE_EMPTY,
+                format!("Voice-Track „{name}“ ist leer"),
+            );
             return;
         }
         let m = measure(&stereo, self.rate);
@@ -2766,6 +2831,7 @@ impl Controller {
     /// Bestätigt einen Voice-Track auf „prüfen“.
     pub fn confirm_voice(&mut self, index: usize) -> Result<(), String> {
         self.show.confirm_voice(index)?;
+        self.codes.emit(codes::VOICE_CONFIRMED);
         self.requeue();
         Ok(())
     }

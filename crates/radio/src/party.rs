@@ -161,7 +161,7 @@ impl Wishlist {
                 l
             }
             Err(e) => {
-                tracing::warn!(error = %e, "party: wishes not readable");
+                tracing::warn!(art = "radio.party_wishes_failed", error = %e, "party: wishes not readable");
                 Self::default()
             }
         }

@@ -98,6 +98,64 @@ Alle 120 Sekunden statt alle 5 Minuten (André 30.10.). Weiter nur Bezeichner un
 | `radio.stream_silent` | 1 | die Sendung ist still, obwohl am Pult etwas zu hören ist (oft Absicht: Playlist zu Ende) |
 | `ui.stall_ended` | Gesamtdauer in ms | der gemeldete Hänger ist vorbei (Logzeile `ui stall ended`) |
 
+### Radio-Teil: Meldungen und Bedienung (#647)
+
+Alles feste Codes (`crates/radio/src/codes.rs`), nie der Text der Meldung, kein Titel, kein
+Dateiname. `wert` ist, wo nichts anderes steht, das wievielte Auftreten seit Programmstart:
+viermal dieselbe Meldung kommt als vier Zeilen mit 1 bis 4 an. Ab dem 21. Mal gehen nur noch
+die Zweierpotenzen raus. Warnungen und Fehler sind zusätzlich auf 20 je Art und Minute gebremst.
+
+| `art` | `wert` | Wann |
+|---|---|---|
+| `radio.playlist.move` | Anzahl | Eintrag verschoben |
+| `radio.playlist.start` | Anzahl | Playlist gestartet oder fortgesetzt |
+| `radio.playlist.stop` | Anzahl | Playlist gestoppt oder ausgeblendet (nicht Pause) |
+| `radio.playlist.end` | Anzahl | Playlist von selbst zu Ende |
+| `radio.voice.confirmed` | Anzahl | Voice-Track bestätigt |
+| `radio.deck.start` | Deck (0 bis 2) | Deck gestartet |
+| `radio.deck.end` | Deck (0 bis 2) | Deck zu Ende |
+
+Meldungen auf dem Schirm, `wert` = Anzahl:
+
+| `art` | Meldung |
+|---|---|
+| `radio.msg.command_lost` | Befehl verloren, Warteschlange voll |
+| `radio.msg.report` | Fehler aus einer Bedienaktion |
+| `radio.msg.playlist_empty` | Playlist ist leer |
+| `radio.msg.track_load_failed`, `radio.msg.deck_load_failed`, `radio.msg.cart_load_failed`, `radio.msg.measure_failed` | Datei für Playlist, Deck oder Cart nicht ladbar bzw. nicht messbar |
+| `radio.msg.voice_check`, `radio.msg.voice_skipped`, `radio.msg.voice_load_failed`, `radio.msg.voice_empty` | Voice-Track: bitte prüfen, übersprungen, nicht ladbar, leer |
+| `radio.msg.event_missed`, `radio.msg.event_load_failed` | Zeit-Event verpasst, Datei nicht ladbar |
+| `radio.msg.guests_no_network`, `radio.msg.guests_failed`, `radio.msg.guest_notice` | Browser-Gäste |
+| `radio.msg.recording_failed`, `radio.msg.recording_stopped`, `radio.msg.recording_dropped` | Mitschnitt |
+| `radio.msg.party_failed`, `radio.msg.party_load_failed` | Party-Betrieb |
+| `radio.msg.open_failed`, `radio.msg.pfl_off`, `radio.msg.pfl_failed` | Fehler beim Öffnen des Pults, Vorhören aus bzw. gescheitert |
+| `radio.msg.trigger_failed`, `radio.msg.trigger_lost` | Ducking-Auslöser |
+| `radio.msg.pult_missing`, `radio.msg.pult_failed`, `radio.msg.pult_lost`, `radio.msg.pult_mic` | Pult-Modus |
+| `radio.msg.air_failed`, `radio.msg.no_station`, `radio.msg.streamd_failed` | Sendung lässt sich nicht starten |
+| `radio.msg.reconnect_failed`, `radio.msg.output_lost` | Audio-Ausgang |
+| `radio.msg.mic_back`, `radio.msg.mic_lost`, `radio.msg.mic_silent`, `radio.msg.mic_rate`, `radio.msg.mic_failed` | Mikrofon |
+| `radio.msg.cart_keys`, `radio.msg.key_taken`, `radio.msg.drop_failed` | Tasten und Ablage |
+| `radio.msg.show_changed_outside`, `radio.msg.show_load_failed`, `radio.msg.save_failed` | radio.json |
+
+Zeilen der Meldungszeile, einmal je Erscheinen: `radio.notice.pult_lost`,
+`radio.notice.trigger_lost`, `radio.notice.stream_silent`, `radio.notice.emergency`,
+`radio.notice.emergency_empty`, `radio.notice.stream`, `radio.notice.link`,
+`radio.notice.phone`, `radio.notice.output`, `radio.notice.save`, `radio.notice.other`.
+
+Zustand mit der Zusammenfassung alle 120 s (Modul `woa_telemetry`):
+
+| `art` | `wert` |
+|---|---|
+| `radio.onair` | 1 = das Pult sendet |
+| `radio.playlist.len` | Einträge der Playlist |
+| `radio.playlist.running` | 1 = Playlist läuft |
+| `radio.voice.check_count` | Voice-Tracks auf „prüfen“ |
+| `radio.messages_visible` | höchste Zahl gleichzeitig gestapelter Meldungszeilen seit der letzten Zusammenfassung (höchstens 3) |
+| `radio.emergency_playlist.len` | Dateien der Notfall-Playlist, nur während der Sendung |
+
+Warnungen des Radio-Teils tragen feste Namen (`radio.pult_faults`, `radio.mic_faults`,
+`radio.output_lost`, `radio.track_load_failed` usw.) statt `log.warn.<datei>.<zeile>`.
+
 **Hänger-Wächter (#583):** Gemessen werden der gezeichnete Frame und die Arbeit davor im
 UI-Thread (`App::logic`: KI-Werkzeuge, Graph, Laden). Vor teuren Schritten setzt der UI-Thread
 einen kurzen Aktionsnamen (`woa_telemetry::action`: `MCP <werkzeug>`, `Projekt laden`,

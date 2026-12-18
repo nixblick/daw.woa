@@ -1956,7 +1956,10 @@ impl WoaApp {
         metric("ui.zoom_pct", (self.zoom * 100.0) as u64);
         metric("player.open", u64::from(self.player.is_some()));
         self.audio_summary();
-        if let Some(r) = &self.radio {
+        if let Some(r) = &mut self.radio {
+            for (art, wert) in r.state_metrics() {
+                metric(art, wert);
+            }
             metric("radio.underruns_total", r.underruns());
             metric("radio.link_faults_total", r.link_faults());
             metric("radio.pult_faults_total", r.pult_faults());

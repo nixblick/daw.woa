@@ -64,7 +64,7 @@ pub fn load_stereo(path: &Path, rate: u32) -> Result<Stereo, String> {
             .extension()
             .map_or_else(String::new, |x| x.to_string_lossy().to_ascii_lowercase());
         let bytes = std::fs::metadata(path).ok().map(|m| m.len());
-        tracing::warn!(ext = %ext, bytes = ?bytes, error = %e, "track decode failed");
+        tracing::warn!(art = "radio.decode_failed", ext = %ext, bytes = ?bytes, error = %e, "track decode failed");
     })
 }
 

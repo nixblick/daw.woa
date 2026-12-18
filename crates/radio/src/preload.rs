@@ -147,7 +147,7 @@ impl Preloader {
         match spawned {
             Ok(_) => Some(tx),
             Err(e) => {
-                tracing::warn!(error = %e, "preload thread failed");
+                tracing::warn!(art = "radio.preload_failed", error = %e, "preload thread failed");
                 None
             }
         }

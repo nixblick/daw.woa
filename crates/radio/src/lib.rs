@@ -21,6 +21,7 @@ use std::path::PathBuf;
 pub mod airlog;
 pub mod audio;
 pub mod cart_sets;
+pub mod codes;
 pub mod control;
 pub mod cues;
 pub mod djmix;
