@@ -1,4 +1,6 @@
 target/
+# Von den Python-Tests unter server/ erzeugt
+__pycache__/
 
 # Linux-Pakete (Paket 39): entstehen im Bau
 /dist/
