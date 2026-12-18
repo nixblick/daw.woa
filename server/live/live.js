@@ -12,6 +12,30 @@
     return new Date(t * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
   }
 
+  // Zahlen nur, wenn der Sammler sie liefert (HOERER_ZAHL_OEFFENTLICH), sonst kein Kasten.
+  function zahlen(d) {
+    var box = $("zahlen");
+    if (!("hoerer" in d)) { if (box) box.remove(); return; }
+    if (!box) {
+      box = document.createElement("dl");
+      box.id = "zahlen";
+      box.className = "zahlen";
+      [["hoerer", "Hörer jetzt"], ["spitze", "Spitze"]].forEach(function (f) {
+        var div = document.createElement("div");
+        var dt = document.createElement("dt");
+        dt.className = "label";
+        dt.textContent = f[1];
+        var dd = document.createElement("dd");
+        dd.id = f[0];
+        div.appendChild(dt); div.appendChild(dd); box.appendChild(div);
+      });
+      audio.parentNode.appendChild(box);
+    }
+    $("hoerer").textContent = d.hoerer == null ? "–" : String(d.hoerer);
+    $("hoerer").classList.toggle("an", d.hoerer > 0);
+    $("spitze").textContent = d.spitze == null ? "–" : String(d.spitze);
+  }
+
   function zeige(d) {
     var st = STATUS[d.status] ? d.status : "aus";
     $("status").className = "status status-" + st;
@@ -19,9 +43,7 @@
     $("titel").textContent = d.titel || (st === "aus" ? "Gerade keine Sendung" : "–");
     $("seit").textContent = d.sendung_seit ? "Sendung seit " + uhr(d.sendung_seit) + " Uhr"
       : (st === "notfall" ? "Die Musik läuft weiter, bis die Sendung wieder beginnt." : "");
-    $("hoerer").textContent = d.hoerer == null ? "–" : String(d.hoerer);
-    $("hoerer").classList.toggle("an", d.hoerer > 0);
-    $("spitze").textContent = d.spitze == null ? "–" : String(d.spitze);
+    zahlen(d);
     var ol = $("zuletzt");
     ol.textContent = "";
     (d.zuletzt || []).forEach(function (z) {

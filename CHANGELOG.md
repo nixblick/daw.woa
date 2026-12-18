@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.61 — 2026-12-18
+
+- **Hörer-Seite zeigt keine Hörerzahl mehr (#646, Wunsch eines Moderators):** „Hörer jetzt“ und „Spitze“ sind von der Seite am Stream verschwunden, und `/api/jetzt` liefert die Werte nicht mehr. Gezählt wird wie bisher, die Hörer-Statistik in der App bleibt unverändert. Wer die Zahlen öffentlich zeigen will, setzt am Sammler `HOERER_ZAHL_OEFFENTLICH=1`. Wirksam wird die Änderung erst, wenn Sammler und Seite auf dem Server neu ausgerollt sind.
+
 ## 0.42.60 — 2026-12-18
 
 - **Sendemixer öffnet ohne langen Stillstand (#642):** Beim Öffnen lud WOA alle Carts und Decks nacheinander, bevor die Oberfläche wieder reagierte (gemessen 13 s). Jetzt lädt sie der Sende-Thread im Hintergrund nach; ein Cart oder Deck, das vorher gedrückt wird, lädt sofort.

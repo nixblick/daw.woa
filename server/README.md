@@ -41,8 +41,12 @@ den Sammler. Lokal ansehen: Ordner mit einem statischen Server ausliefern und ei
 unter `api/jetzt` danebenlegen.
 
 `GET /api/jetzt` liefert `status` (`on_air` Quelle verbunden, `notfall` Server läuft ohne
-Quelle, `aus` keine frische Probe), `titel`, `hoerer`, `spitze`, `sendung_seit` und `zuletzt`
+Quelle, `aus` keine frische Probe), `titel`, `sendung_seit` und `zuletzt`
 (`[{t, titel}]`). 10 s Zwischenspeicher, keine IPs.
+
+**Hörerzahl öffentlich zeigen:** ab Werk aus. Mit `HOERER_ZAHL_OEFFENTLICH=1` am Sammler liefert
+`/api/jetzt` zusätzlich `hoerer` und `spitze`, und die Seite zeigt „Hörer jetzt“ und „Spitze“.
+Gezählt wird in beiden Fällen; `/api/hoerer` (Hörer-Statistik in der App) bleibt unverändert.
 
 ### Geheimnisse
 

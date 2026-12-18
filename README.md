@@ -55,7 +55,8 @@ Windows (MSI/ZIP) · Linux (AppImage/Flatpak) · eingebauter Updater mit signier
   Verlauf und die Sendungen der letzten 30 Tage; Hörerzahl auch oben in der Kopfleiste. Gesammelt
   wird auf dem eigenen Server, auch wenn die App nicht läuft.
 - **Hörer-Seite** (`server/live/`): eine schlichte Seite zum Hören im Browser mit „Läuft gerade“,
-  Hörerzahl und zuletzt gespielten Titeln – ohne Tracking, Cookies und externe Quellen.
+  nächster Sendung und zuletzt gespielten Titeln – ohne Tracking, Cookies und externe Quellen.
+  Die Hörerzahl zeigt sie nur, wenn der Betreiber das einschaltet.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/design/ist/ist-hoerer-statistik-hell-1920x1030-0.41.11.png"><img src="docs/design/ist/ist-hoerer-statistik-dunkel-1920x1030-0.41.11.png" alt="Fenster Hörer-Statistik mit Hörern jetzt, Spitze, Schnitt und Verlauf" width="100%"></picture>
 
