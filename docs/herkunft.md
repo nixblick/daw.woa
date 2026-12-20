@@ -145,6 +145,14 @@ Lizenztext gehört zu jeder Weitergabe).
   Crate `egui-phosphor` 0.13 (MIT), das die Schriftdateien Regular und Fill mitbringt. Regular für
   Menüs und Knöpfe, Fill für den Transport. Der Über-Dialog nennt die MIT-Lizenz.
 
+## Trainingsdaten für den Gesangsbeginn (Ramp)
+
+Kein Quelltext und keine Aufnahme übernommen. Die Gewichte in `crates/dsp/src/analysis/vocal_model.bin`
+sind mit zwei Datensätzen gerechnet, beide laut Zenodo CC BY 4.0; Anleitung in `scripts/ramp/README.md`:
+
+- Jamendo Corpus for Singing Voice Detection, https://zenodo.org/records/2585988
+- Electrobyte for Singing Voice Detection, https://zenodo.org/records/6757945
+
 ## Regel
 
 Quellen werden nur mit Repository, Datei und Commit genannt, nie mit Pfaden einer Maschine.

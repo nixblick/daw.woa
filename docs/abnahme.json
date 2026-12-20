@@ -1362,6 +1362,22 @@
       "tun": "Eine Playlist laden, aber nicht starten. Ein Deck belegen, dort „Zurück zur Playlist“ einschalten, das Deck starten und auslaufen lassen.",
       "erwartet": "Nach dem Deck startet die Playlist von selbst mit dem ersten Titel. Wenn nicht: bitte per Feedback melden, das Log zeigt jetzt den Grund.",
       "version": "0.42.60"
+    },
+    {
+      "id": "mp3-null-null",
+      "ansicht": "Radio",
+      "titel": "MP3 mit 0:00 startet jetzt (#599)",
+      "tun": "Einen Titel, der bisher 0:00 zeigte und nicht startete, aus der Playlist entfernen, neu hineinziehen und starten.",
+      "erwartet": "Die Länge stimmt und der Titel läuft bis zum Ende. Ist die Datei wirklich unlesbar, steht oben der Dateiname mit dem Grund.",
+      "version": "0.42.63"
+    },
+    {
+      "id": "ramp-neu-geschaetzt",
+      "ansicht": "Radio",
+      "titel": "Gesangsbeginn (Ramp) stimmt öfter (#299)",
+      "tun": "Eine Playlist mit bekannten Songs öffnen, kurz warten, bis alle gemessen sind, und bei einigen die Zeit neben dem Mikrofon-Symbol mit dem echten Gesangsbeginn vergleichen.",
+      "erwartet": "Die angezeigten Zeiten passen meist auf etwa 2 Sekunden. Bei unsicheren Titeln steht keine Zeit; dort lässt sie sich im Cue-Editor mit „Gesang beginnt hier“ setzen.",
+      "version": "0.42.63"
     }
   ]
 }

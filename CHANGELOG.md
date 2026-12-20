@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.42.63 — 2026-12-20
+
+- **MP3 mit 0:00, die nicht starten (#599):** WOA glaubte der Längenangabe im Kopf einer MP3 und schnitt dort ab. Steht dort zu wenig oder null (nach einem Schnitt, aus zusammengehängten Dateien), blieb ein Titel mit 0:00 ohne jede Meldung; VLC spielt ihn. Ebenso brachen MP3 mit variabler Bitrate ohne Kopf zu früh ab. Jetzt zählt, was wirklich in der Datei steht. Wechselt eine MP3 mittendrin Abtastrate oder Kanalzahl, wird sie ganz gelesen statt nur bis zum Wechsel. Eine Datei ganz ohne lesbaren Ton meldet jetzt den Grund, statt als leerer Titel dazustehen.
+- **Gesangsbeginn (Ramp) neu geschätzt (#299, Hinweis eines Moderators):** Die alte Schätzung lag oft weit daneben. Ein kleines, mit markierten Songs trainiertes Netz ersetzt sie (58 KB Gewichte, keine neue Abhängigkeit). Auf 30 Titeln, die das Training nicht kannte, stimmen 17 von 18 Anzeigen auf 2 s (vorher 5 von 18). Ist WOA nicht sicher, steht nichts da. Von Hand gesetzte Ramp-Marken gelten weiter zuerst. Der Cue-Editor schlägt jetzt denselben Wert vor wie die Playlist, und Decks zeigen ihn auch ohne Umweg über die Playlist.
+- **Alte Messungen laufen einmal neu:** Beim ersten Öffnen misst WOA die Titel der Playlist im Hintergrund noch einmal, damit Länge und Ramp stimmen.
+
 ## 0.42.62 — 2026-12-18
 
 - **Logs im Radio-Teil sagen, was auf dem Schirm stand (#647):** Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt zu jeder Meldung und zu Bedienschritten (Start, Stopp, Verschieben, Deck, Voice-Track) einen festen Code mit Zahl, dazu alle 120 Sekunden den Zustand des Pults (auf Sendung, Länge der Playlist, gestapelte Meldungen). Warnungen heißen nach der Sache statt nach Datei und Zeile. Weiter nur Codes und Zahlen: keine Texte, Titel, Dateinamen oder Pfade.

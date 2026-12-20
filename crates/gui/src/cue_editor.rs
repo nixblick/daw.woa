@@ -11,8 +11,9 @@ use woa_radio::Cues;
 
 use crate::theme;
 
-/// Rate, in der die Wellenform gelesen wird (reicht für die Anzeige).
-const PEAK_RATE: u32 = 8_000;
+/// Rate, in der der Titel gelesen wird: dieselbe wie im Sendeablauf, damit der geschätzte
+/// Gesangsbeginn hier und in der Playlist gleich ist.
+const PEAK_RATE: u32 = woa_radio::audio::ESTIMATE_RATE;
 /// Balken der Wellenform.
 const BINS: usize = 600;
 
