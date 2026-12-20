@@ -1383,6 +1383,10 @@ impl Controller {
                         e.cues = cues;
                     }
                 }
+                // Auch ohne Umweg über die Playlist und statt einer älteren Schätzung.
+                if let Some(Some(e)) = self.show.decks.get_mut(deck) {
+                    e.vocal = m.vocal;
+                }
                 let buf = Shared::new(&self.collector.handle(), s);
                 self.decks[deck] = Some(buf.clone());
                 let f = cues.frames(self.rate, buf.frames());

@@ -120,6 +120,9 @@ pub fn measure(s: &Stereo, rate: u32) -> Measured {
     }
 }
 
+/// Rate für Messungen außerhalb des Mixers (Cue-Editor), so fein wie im Sendeablauf.
+pub const ESTIMATE_RATE: u32 = 48_000;
+
 /// Cue-Vorschlag für einen Titel (Stille vorn und hinten, Beginn des Ausklangs).
 pub fn suggest_cues(left: &[f32], right: &[f32], rate: u32) -> crate::cues::Cues {
     let a = woa_dsp::analysis::track::suggest_cues(left, right, rate);

@@ -107,8 +107,9 @@ impl PlaylistEntry {
     }
 }
 
-/// Stand der Playlist-Messung: 1 = mit Gesangseinsatz (#299).
-pub const MEASURE_VERSION: u8 = 1;
+/// Stand der Playlist-Messung: 1 = mit Gesangseinsatz (#299), 2 = neuer Schätzer dafür und volle
+/// Länge bei MP3 mit falscher Angabe im Kopf (#599). Ältere Messungen laufen einmal neu.
+pub const MEASURE_VERSION: u8 = 2;
 
 fn is_zero(v: &u8) -> bool {
     *v == 0
