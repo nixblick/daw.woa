@@ -8,13 +8,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use symphonia::core::codecs::CodecParameters;
-use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3};
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::probe::{Probe, ProbeOptions};
 use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::packet::Packet;
+use symphonia::core::units::Duration;
 
 /// Kleinste und größte Dateirate, die gelesen wird.
 pub const MIN_RATE: u32 = 8_000;
@@ -307,14 +310,17 @@ fn decode_symphonia(path: &Path, ext: &str) -> Result<(Decoded, u64), String> {
     if let Some(n) = num_frames {
         check_len(n, rate)?;
     }
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(&params, &AudioDecoderOptions::default())
-        .map_err(e)?;
-    let mut samples = Vec::new();
-    let mut chunk: Vec<f32> = Vec::new();
-    let mut bad = 0u64;
+    // MP3 und MP2 haben keine verlässliche Länge und dürfen das Format wechseln (nach dem
+    // Codec, nicht nach der Endung: auch FLAC heißt manchmal .mp3).
+    let is_mpeg = matches!(params.codec, CODEC_ID_MP1 | CODEC_ID_MP2 | CODEC_ID_MP3);
+    let mut asm = Assembler::new(&params, rate, channels, is_mpeg)?;
+    // Frames hinter der Länge, die der Kopf nennt (oder der Reader aus den ersten Frames
+    // schätzt). Wenige sind das übliche Auffüllen am Ende; kommen mehr, stimmt die Angabe nicht
+    // und gilt nicht mehr. Sonst bliebe von der Datei nur der Anfang oder gar nichts (#599).
+    let mut tail: Vec<Packet> = Vec::new();
+    let mut length_is_wrong = false;
     loop {
-        let packet = match format.next_packet() {
+        let mut packet = match format.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) => break,
             Err(SymError::IoError(x)) if x.kind() == std::io::ErrorKind::UnexpectedEof => break,
@@ -323,37 +329,217 @@ fn decode_symphonia(path: &Path, ext: &str) -> Result<(Decoded, u64), String> {
         if packet.track_id != track_id {
             continue;
         }
-        match decoder.decode(&packet) {
+        if is_mpeg && length_is_wrong {
+            packet.trim_end = Duration::ZERO;
+        } else if is_mpeg && packet.trim_end > Duration::ZERO {
+            tail.push(packet);
+            if tail.len() > PADDING_FRAMES {
+                length_is_wrong = true;
+                for mut p in tail.drain(..) {
+                    p.trim_end = Duration::ZERO;
+                    asm.feed(p)?;
+                }
+            }
+            continue;
+        }
+        asm.feed(packet)?;
+    }
+    for p in tail {
+        asm.feed(p)?;
+    }
+    asm.finish()
+}
+
+/// So viele Frames hinter der angegebenen Länge gelten noch als Auffüllen des Encoders (LAME
+/// füllt höchstens 4095 Samples auf, das sind knapp vier Frames zu 1152, bei 576 gut sieben).
+const PADDING_FRAMES: usize = 8;
+
+/// Setzt dekodierte Pakete zusammen, auch über einen Formatwechsel in einer MP3 hinweg.
+struct Assembler<'a> {
+    params: &'a AudioCodecParameters,
+    decoder: Box<dyn AudioDecoder>,
+    is_mpeg: bool,
+    /// Ein Abschnitt je Format, der letzte ist offen.
+    parts: Vec<Decoded>,
+    /// Frames eines möglichen neuen Formats, bis feststeht, dass es kein Zufallstreffer ist.
+    other: Vec<Packet>,
+    chunk: Vec<f32>,
+    total: usize,
+    bad: u64,
+}
+
+fn new_decoder(params: &AudioCodecParameters) -> Result<Box<dyn AudioDecoder>, String> {
+    symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .map_err(|x| x.to_string())
+}
+
+impl<'a> Assembler<'a> {
+    fn new(
+        params: &'a AudioCodecParameters,
+        rate: u32,
+        channels: usize,
+        is_mpeg: bool,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            params,
+            decoder: new_decoder(params)?,
+            is_mpeg,
+            parts: vec![Decoded {
+                samples: Vec::new(),
+                channels,
+                rate,
+            }],
+            other: Vec::new(),
+            chunk: Vec::new(),
+            total: 0,
+            bad: 0,
+        })
+    }
+
+    fn feed(&mut self, packet: Packet) -> Result<(), String> {
+        let now = self.parts.last().map(|p| (p.rate, p.channels));
+        let new = mpeg_format(&packet.data).filter(|f| self.is_mpeg && Some(*f) != now);
+        let Some(f) = new else {
+            self.drop_other();
+            return self.decode(&packet);
+        };
+        if self.other.last().and_then(|p| mpeg_format(&p.data)) != Some(f) {
+            self.drop_other();
+        }
+        self.other.push(packet);
+        if self.other.len() < FORMAT_CHANGE_FRAMES {
+            return Ok(());
+        }
+        // Das neue Format bleibt. Der Decoder legt sich auf das erste fest, also ein frischer.
+        check_format(f.0, f.1)?;
+        if self.parts.len() >= MAX_PARTS {
+            return Err("Abtastrate oder Kanalzahl wechselt ständig".into());
+        }
+        self.decoder = new_decoder(self.params)?;
+        self.parts.push(Decoded {
+            samples: Vec::new(),
+            channels: f.1,
+            rate: f.0,
+        });
+        for p in std::mem::take(&mut self.other) {
+            self.decode(&p)?;
+        }
+        Ok(())
+    }
+
+    /// Einzelne Frames in fremdem Format sind Schaden.
+    fn drop_other(&mut self) {
+        self.bad += self.other.len() as u64;
+        self.other.clear();
+    }
+
+    fn decode(&mut self, packet: &Packet) -> Result<(), String> {
+        let Some(part) = self.parts.last_mut() else {
+            return Ok(());
+        };
+        match self.decoder.decode(packet) {
             Ok(buf) => {
-                // Wechselt Rate oder Kanalzahl mitten in der Datei, wird sie abgelehnt.
-                if buf.spec().rate() != rate || buf.spec().channels().count() != channels {
+                // In anderen Formaten als MP3 wird ein Wechsel abgelehnt.
+                if buf.spec().rate() != part.rate || buf.spec().channels().count() != part.channels
+                {
                     return Err("Abtastrate oder Kanalzahl wechselt in der Datei".into());
                 }
-                let more = buf.frames().saturating_mul(channels);
-                check_total(samples.len(), more)?;
-                buf.copy_to_vec_interleaved(&mut chunk);
-                check_total(samples.len(), chunk.len())?;
-                samples.extend_from_slice(&chunk);
+                check_total(self.total, buf.frames().saturating_mul(part.channels))?;
+                buf.copy_to_vec_interleaved(&mut self.chunk);
+                check_total(self.total, self.chunk.len())?;
+                self.total += self.chunk.len();
+                part.samples.extend_from_slice(&self.chunk);
             }
             // Ein kaputter Frame ist kein Abbruch (z. B. MP3 mit Fehlern).
-            Err(SymError::DecodeError(_)) => {
-                bad += 1;
-                continue;
-            }
-            Err(x) => return Err(e(x)),
+            Err(SymError::DecodeError(_)) => self.bad += 1,
+            Err(x) => return Err(x.to_string()),
         }
-        if let Some(frames) = samples.len().checked_div(channels) {
-            check_len(frames as u64, rate)?;
-        }
+        check_len(part.frames() as u64, part.rate)
     }
-    Ok((
-        Decoded {
-            samples,
-            channels,
-            rate,
-        },
-        bad,
-    ))
+
+    fn finish(mut self) -> Result<(Decoded, u64), String> {
+        self.drop_other();
+        let d = join_parts(self.parts)?;
+        // Früher „gelesen“ mit 0 s Länge und ohne Meldung (#599).
+        if d.samples.is_empty() {
+            return Err("kein lesbarer Ton in der Datei".into());
+        }
+        Ok((d, self.bad))
+    }
+}
+
+/// So viele MPEG-Frames hintereinander müssen ein neues Format tragen, bevor es gilt (ein
+/// zufälliges Sync-Wort in kaputten Daten tut das nicht).
+const FORMAT_CHANGE_FRAMES: usize = 4;
+/// Höchstens so viele Abschnitte mit eigenem Format je Datei.
+const MAX_PARTS: usize = 1_000;
+
+/// Abtastrate und Kanalzahl aus dem Kopf eines MPEG-Audio-Frames.
+fn mpeg_format(data: &[u8]) -> Option<(u32, usize)> {
+    let h = data.get(..4)?;
+    if h[0] != 0xff || h[1] & 0xe0 != 0xe0 {
+        return None;
+    }
+    let base = [44_100u32, 48_000, 32_000]
+        .get(usize::from((h[2] >> 2) & 3))
+        .copied()?;
+    let rate = match (h[1] >> 3) & 3 {
+        3 => base,
+        2 => base / 2,
+        0 => base / 4,
+        _ => return None,
+    };
+    Some((rate, if h[3] >> 6 == 3 { 1 } else { 2 }))
+}
+
+/// Fügt Abschnitte mit verschiedener Rate oder Kanalzahl zusammen (#599): Es gilt die Rate des
+/// längsten Abschnitts und die höchste Kanalzahl; mono wird dabei auf alle Kanäle verteilt.
+fn join_parts(mut parts: Vec<Decoded>) -> Result<Decoded, String> {
+    if parts.len() == 1 {
+        return Ok(parts.swap_remove(0));
+    }
+    parts.retain(|p| !p.samples.is_empty());
+    let secs = |p: &Decoded| p.frames() as f64 / f64::from(p.rate.max(1));
+    let Some(rate) = parts
+        .iter()
+        .max_by(|a, b| secs(a).total_cmp(&secs(b)))
+        .map(|p| p.rate)
+    else {
+        return Ok(Decoded::default());
+    };
+    let channels = parts.iter().map(|p| p.channels).max().unwrap_or(1);
+    let need: f64 = parts.iter().map(|p| secs(p) * f64::from(rate)).sum();
+    check_len(need as u64, rate)?;
+    check_total(need as usize * channels, 0)?;
+    let mut samples = Vec::new();
+    for p in parts {
+        if p.rate == rate && p.channels == channels {
+            samples.extend_from_slice(&p.samples);
+            continue;
+        }
+        let lanes: Vec<Vec<f32>> = (0..p.channels)
+            .map(|c| {
+                let x: Vec<f32> = p
+                    .samples
+                    .iter()
+                    .skip(c)
+                    .step_by(p.channels)
+                    .copied()
+                    .collect();
+                resample_linear(&x, p.rate, rate)
+            })
+            .collect();
+        let frames = lanes.first().map_or(0, Vec::len);
+        samples.extend(
+            (0..frames * channels).map(|i| lanes[i % channels % lanes.len()][i / channels]),
+        );
+    }
+    Ok(Decoded {
+        samples,
+        channels,
+        rate,
+    })
 }
 
 /// Linear von `from` auf `to` Hz (wie bisher bei WAV mit anderer Rate).
@@ -586,25 +772,141 @@ mod tests {
         assert!(dl.len().abs_diff(l.len()) <= 2_400, "{}", dl.len());
     }
 
-    /// #599: Eine MP3, in der hinter dem ersten Teil ein Stück mit anderer Rate folgt (zusammen-
-    /// gehängte Dateien), brach ganz ab, VLC spielt sie. Jetzt zählt der Rest als Schaden, der
-    /// lesbare Anfang bleibt erhalten.
-    #[test]
-    fn mp3_with_rate_change_midway_keeps_the_readable_start() {
+    /// Mono-MP3 (der Export schreibt immer stereo).
+    fn mono_mp3(x: &[f32], rate: u32) -> Vec<u8> {
+        use mp3lame_encoder::{Builder, FlushNoGap, Mode, MonoPcm, max_required_buffer_size};
+        let mut b = Builder::new().unwrap();
+        b.set_num_channels(1).unwrap();
+        b.set_sample_rate(rate).unwrap();
+        b.set_mode(Mode::Mono).unwrap();
+        let mut enc = b.build().unwrap();
+        let mut out = Vec::with_capacity(max_required_buffer_size(x.len()) + 7_200);
+        enc.encode_to_vec(MonoPcm(x), &mut out).unwrap();
+        enc.flush_to_vec::<FlushNoGap>(&mut out).unwrap();
+        out
+    }
+
+    /// Hängt MP3-Stücke (Rate, Kanäle, Sekunden) aneinander und liest das Ergebnis.
+    fn joined_mp3(parts: &[(u32, usize, f64)]) -> Decoded {
         let dir = tempfile::tempdir().unwrap();
-        let (a, b) = (dir.path().join("a.mp3"), dir.path().join("b.mp3"));
-        let (l, r) = tone(44_100);
-        export_stereo(&a, &l, &r, 44_100).unwrap();
-        let (l2, r2) = tone(48_000);
-        export_stereo(&b, &l2, &r2, 48_000).unwrap();
-        let mut bytes = std::fs::read(&a).unwrap();
-        bytes.extend_from_slice(&std::fs::read(&b).unwrap());
+        let mut bytes = Vec::new();
+        for (i, &(rate, ch, secs)) in parts.iter().enumerate() {
+            let x: Vec<f32> = (0..(f64::from(rate) * secs) as usize)
+                .map(|i| 0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin())
+                .collect();
+            let p = dir.path().join(format!("{i}.mp3"));
+            if ch == 2 {
+                export_stereo(&p, &x, &x, rate).unwrap();
+                bytes.extend(std::fs::read(&p).unwrap());
+            } else {
+                bytes.extend(mono_mp3(&x, rate));
+            }
+        }
         let p = dir.path().join("joined.mp3");
         std::fs::write(&p, &bytes).unwrap();
-        let d = decode_file(&p).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(d.rate, 44_100);
-        assert!(d.frames() > 40_000, "{}", d.frames());
-        assert!(matches!(damage(&p), Some(Damage::Damaged(n)) if n > 0));
+        decode_file(&p).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// #599: Beginnt eine MP3 mit einem kurzen Stück in anderer Rate, las WOA nur dieses Stück
+    /// (Titel mit 0:00, startet nicht, keine Meldung); VLC spielt alles. Jetzt wird alles gelesen.
+    #[test]
+    fn mp3_with_rate_change_is_read_to_the_end() {
+        for parts in [
+            [(48_000, 2, 0.3), (44_100, 2, 4.0)],
+            [(44_100, 2, 4.0), (48_000, 2, 0.3)],
+            [(44_100, 1, 0.3), (44_100, 2, 4.0)],
+            [(44_100, 2, 4.0), (44_100, 1, 0.3)],
+        ] {
+            let d = joined_mp3(&parts);
+            assert_eq!((d.rate, d.channels), (44_100, 2), "{parts:?}");
+            let secs = d.frames() as f64 / 44_100.0;
+            assert!((secs - 4.3).abs() < 0.15, "{parts:?}: {secs} s");
+            // Auch der Teil nach dem Wechsel klingt, auf beiden Kanälen.
+            let (l, r) = d.stereo();
+            for at in [0.15, 2.0, 4.15] {
+                let i = (at * 44_100.0) as usize;
+                for x in [&l, &r] {
+                    let level = rms(&x[i..i + 2_205]);
+                    assert!((level - 0.353).abs() < 0.05, "{parts:?} {at} s: {level}");
+                }
+            }
+        }
+    }
+
+    /// #599: Der Kopf („Info“/„Xing“) nennt zu wenige Frames, oft nach einem Schnitt oder einem
+    /// abgebrochenen Export. WOA schnitt dort ab: Titel mit 0:00 und ohne Meldung, VLC spielt ihn.
+    #[test]
+    fn mp3_with_wrong_frame_count_in_the_header_is_read_to_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let x: Vec<f32> = (0..44_100 * 4)
+            .map(|i| 0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / 44_100.0).sin())
+            .collect();
+        let raw = dir.path().join("raw.mp3");
+        export_stereo(&raw, &x, &x, 44_100).unwrap();
+        let body = std::fs::read(&raw).unwrap();
+        // Ein leerer Frame mit Info-Kopf davor, wie ihn Encoder schreiben.
+        let first = (0..body.len() - 4)
+            .find(|&i| mpeg_format(&body[i..]).is_some())
+            .unwrap();
+        let next = (first + 4..body.len() - 4)
+            .find(|&i| {
+                body[i..i + 2] == body[first..first + 2] && mpeg_format(&body[i..]).is_some()
+            })
+            .unwrap();
+        for frames in [0u32, 1, 20] {
+            let mut head = vec![0u8; next - first];
+            head[..4].copy_from_slice(&body[first..first + 4]);
+            head[36..40].copy_from_slice(b"Info");
+            head[40..44].copy_from_slice(&1u32.to_be_bytes());
+            head[44..48].copy_from_slice(&frames.to_be_bytes());
+            head.extend_from_slice(&body[first..]);
+            let p = dir.path().join("kopf.mp3");
+            std::fs::write(&p, &head).unwrap();
+            let d = decode_file(&p).unwrap_or_else(|e| panic!("{frames}: {e}"));
+            let secs = d.frames() as f64 / 44_100.0;
+            assert!((secs - 4.0).abs() < 0.15, "Kopf sagt {frames}: {secs} s");
+        }
+    }
+
+    /// FLAC mit Endung .mp3 bleibt lesbar (die Frames sehen am Anfang aus wie MPEG).
+    #[test]
+    fn flac_named_mp3_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (l, r) = tone(44_100);
+        let f = dir.path().join("t.flac");
+        export_stereo(&f, &l, &r, 44_100).unwrap();
+        let p = dir.path().join("t.mp3");
+        std::fs::rename(&f, &p).unwrap();
+        assert_eq!(decode_file(&p).unwrap().frames(), l.len());
+    }
+
+    /// #599: Datei nur aus unlesbaren Frames ist ein Fehler mit Grund, kein Titel mit 0:00.
+    #[test]
+    fn mp3_without_any_readable_frame_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("raw.mp3");
+        let (l, r) = tone(44_100);
+        export_stereo(&raw, &l, &r, 44_100).unwrap();
+        let mut b = std::fs::read(&raw).unwrap();
+        let mut i = 0;
+        // Köpfe stehen lassen, Inhalt der Frames mit 0xff füllen (ungültige Seitendaten).
+        while i + 4 <= b.len() {
+            if mpeg_format(&b[i..]).is_some() {
+                let kbps = [
+                    0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0,
+                ][usize::from(b[i + 2] >> 4)];
+                let len = 144 * kbps * 1000 / 44_100 + usize::from((b[i + 2] >> 1) & 1);
+                let end = (i + len.max(4)).min(b.len());
+                b[i + 4..end].fill(0xff);
+                i = end;
+            } else {
+                i += 1;
+            }
+        }
+        let p = dir.path().join("leer.mp3");
+        std::fs::write(&p, &b).unwrap();
+        assert!(decode_file(&p).is_err());
+        assert!(matches!(damage(&p), Some(Damage::Unreadable(_))));
     }
 
     /// #599: Müll hinter den MP3-Frames (oder ein Lesefehler mitten drin) verwirft nicht das
