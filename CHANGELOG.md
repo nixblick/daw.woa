@@ -1,11 +1,14 @@
 # Changelog
 
+## 0.42.65 — 2026-12-20
+
+- **Bei einem Stream-Abriss steht im Log, wo er lag (#651, Meldung eines Moderators):** Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt aus dem Stream-Prozess Neuverbindungen und verworfene Daten (Leitung oder Server), Lücken im Sendemix (Oberfläche) und Hänger des Stream-Prozesses selbst (Rechner), jeweils als festen Code mit dem Zählerstand. Die Ursache des gemeldeten Abrisses ist damit noch nicht geklärt.
+
 ## 0.42.64 — 2026-12-20
 
 - **MP3 mit 0:00, die nicht starten (#599):** WOA glaubte der Längenangabe im Kopf einer MP3 und schnitt dort ab. Steht dort zu wenig oder null (nach einem Schnitt, aus zusammengehängten Dateien), blieb ein Titel mit 0:00 ohne jede Meldung; VLC spielt ihn. Ebenso brachen MP3 mit variabler Bitrate ohne Kopf zu früh ab. Jetzt zählt, was wirklich in der Datei steht. Wechselt eine MP3 mittendrin Abtastrate oder Kanalzahl, wird sie ganz gelesen statt nur bis zum Wechsel. Eine Datei ganz ohne lesbaren Ton meldet jetzt den Grund, statt als leerer Titel dazustehen.
 - **Gesangsbeginn (Ramp) neu geschätzt (#299, Hinweis eines Moderators):** Die alte Schätzung lag oft weit daneben. Ein kleines, mit markierten Songs trainiertes Netz ersetzt sie (58 KB Gewichte, keine neue Abhängigkeit). Auf 30 Titeln, die das Training nicht kannte, stimmen 17 von 18 Anzeigen auf 2 s (vorher 5 von 18). Ist WOA nicht sicher oder käme der Gesang erst nach 45 s, steht nichts da; bei Gesprochenem über Musik ist das meist so. Es bleibt eine Schätzung. Von Hand gesetzte Ramp-Marken gelten weiter zuerst. Der Cue-Editor schlägt jetzt denselben Wert vor wie die Playlist, und Decks zeigen ihn auch ohne Umweg über die Playlist.
 - **Alte Messungen laufen einmal neu:** Beim ersten Öffnen misst WOA die Titel der Playlist im Hintergrund noch einmal, damit Länge und Ramp stimmen. Vorgeschlagene Cue-Punkte aus einer zu kurz gelesenen Datei werden dabei ersetzt, von Hand gesetzte Ramp- und Hook-Marken bleiben.
-- **Bei einem Stream-Abriss steht im Log, wo er lag (#651, Meldung eines Moderators):** Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt aus dem Stream-Prozess Neuverbindungen und verworfene Daten (Leitung oder Server), Lücken im Sendemix (Oberfläche) und Hänger des Stream-Prozesses selbst (Rechner), jeweils als festen Code mit dem Zählerstand. Die Ursache des gemeldeten Abrisses ist damit noch nicht geklärt.
 
 ## 0.42.62 — 2026-12-18
 
