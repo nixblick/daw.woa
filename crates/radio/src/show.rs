@@ -84,6 +84,14 @@ impl PlaylistEntry {
 
     /// Übernimmt eine Messung samt aktuellem Dateistand.
     pub fn set_measured(&mut self, m: Measured) {
+        // Bis 0.42.62 las WOA manche MP3 nur zum Teil (#599). Die damals vorgeschlagenen Marken
+        // gelten für das falsche Ende: neu vorschlagen. Ramp und Hook setzt nur der Mensch.
+        let was_cut = self.measured_v < 2
+            && self.stamp == file_stamp(&self.path)
+            && self.seconds.is_some_and(|old| m.seconds > old + 1.0);
+        if was_cut && self.cues.ramp.is_none() && self.cues.hook.is_none() {
+            self.cues = Cues::default();
+        }
         self.lufs = m.lufs;
         self.peak_db = m.peak_db;
         self.seconds = Some(m.seconds);
@@ -811,6 +819,41 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
         assert_eq!(back.measured_v, MEASURE_VERSION);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #599: Ein Titel, den eine ältere Version zu kurz las, steht mit alter Länge und alten
+    /// Marken in der gespeicherten Playlist. Die neue Messung berichtigt beides.
+    #[test]
+    fn titles_cut_by_older_versions_get_their_full_length_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.mp3");
+        std::fs::write(&f, b"x").unwrap();
+        let m = Measured {
+            lufs: Some(-14.0),
+            peak_db: Some(-1.0),
+            seconds: 180.0,
+            auto_cues: Cues::default(),
+            vocal: None,
+        };
+        for (old, fade) in [(0.0, None), (0.3, None), (45.0, Some(41.0))] {
+            let mut e = PlaylistEntry::new(&f);
+            e.seconds = Some(old);
+            e.stamp = file_stamp(&f);
+            e.measured_v = 1;
+            e.cues.fade_out = fade;
+            assert!(!e.is_measured());
+            e.set_measured(m);
+            assert_eq!(e.play_seconds(), Some(180.0), "{old}");
+            assert!(e.cues.is_empty(), "{old}");
+        }
+        // Stimmt die alte Länge, bleiben gesetzte Marken.
+        let mut e = PlaylistEntry::new(&f);
+        e.seconds = Some(180.0);
+        e.stamp = file_stamp(&f);
+        e.measured_v = 1;
+        e.cues.fade_out = Some(150.0);
+        e.set_measured(m);
+        assert_eq!(e.cues.fade_out, Some(150.0));
     }
 
     #[test]

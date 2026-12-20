@@ -17,7 +17,7 @@ use realfft::RealFftPlanner;
 /// So viele Sekunden ab Dateianfang gehen in die Messung ein (wie im Training).
 const SEARCH_SECONDS: f64 = 150.0;
 /// Spätester Einsatz, der angezeigt wird; spätere Treffer sind meist übersehener früherer Gesang.
-pub const MAX_ONSET_S: f64 = 60.0;
+pub const MAX_ONSET_S: f64 = 45.0;
 /// Früher Gesang ist keine Ramp.
 const MIN_ONSET_S: f64 = 1.0;
 /// Unter dieser Dateirate fehlt das obere Band.
@@ -218,8 +218,10 @@ impl Model {
             a
         };
         let floats = |b: &[u8]| -> Vec<f32> {
-            b.chunks_exact(4)
-                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            b.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
                 .collect()
         };
         let mean = floats(take(4 * INPUTS));
@@ -229,8 +231,10 @@ impl Model {
                 let scale = floats(take(4))[0];
                 Net {
                     w: take(2 * INPUTS * HIDDEN)
-                        .chunks_exact(2)
-                        .map(|c| f32::from(i16::from_le_bytes([c[0], c[1]])) * scale)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| f32::from(i16::from_le_bytes(*c)) * scale)
                         .collect(),
                     b: floats(take(4 * HIDDEN)),
                     v: floats(take(4 * HIDDEN)),
@@ -246,7 +250,7 @@ impl Model {
         for net in &self.nets {
             let mut h = [0.0f32; HIDDEN];
             h.copy_from_slice(&net.b);
-            for (i, row) in net.w.chunks_exact(HIDDEN).enumerate() {
+            for (i, row) in net.w.as_chunks::<HIDDEN>().0.iter().enumerate() {
                 let z = (x[i] - self.mean[i]) / self.dev[i];
                 for (h, w) in h.iter_mut().zip(row) {
                     *h += z * w;
