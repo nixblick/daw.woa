@@ -21,7 +21,7 @@ gespeicherte Playlists die alten Werte.
 | test, 30 Titel | zeigt etwas an | auf 2 s genau | über 5 s daneben |
 |---|---|---|---|
 | bis 0.42.62 | 18 | 5 | 11 |
-| ab 0.42.63 | 18 | 17 | 1 |
+| ab 0.42.64 | 18 | 17 | 1 |
 
 Angezeigt wird nur ein Einsatz bis 45 s; das ändert an den Zahlen oben nichts.
 
