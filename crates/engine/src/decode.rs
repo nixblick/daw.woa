@@ -332,6 +332,15 @@ fn decode_symphonia(path: &Path, ext: &str) -> Result<(Decoded, u64), String> {
         if is_mpeg && length_is_wrong {
             packet.trim_end = Duration::ZERO;
         } else if is_mpeg && packet.trim_end > Duration::ZERO {
+            // Müll hinter dem Ton trägt zufällige Köpfe: Nur eine Folge gleicher Frames zählt.
+            if tail
+                .last()
+                .is_some_and(|l| frame_kind(l) != frame_kind(&packet))
+            {
+                for p in tail.drain(..) {
+                    asm.feed(p)?;
+                }
+            }
             tail.push(packet);
             if tail.len() > PADDING_FRAMES {
                 length_is_wrong = true;
@@ -348,6 +357,11 @@ fn decode_symphonia(path: &Path, ext: &str) -> Result<(Decoded, u64), String> {
         asm.feed(p)?;
     }
     asm.finish()
+}
+
+/// Version, Layer, Rate und Kanalzahl eines MPEG-Frames.
+fn frame_kind(p: &Packet) -> Option<(u8, (u32, usize))> {
+    Some((*p.data.get(1)?, mpeg_format(&p.data)?))
 }
 
 /// So viele Frames hinter der angegebenen Länge gelten noch als Auffüllen des Encoders (LAME
@@ -833,6 +847,65 @@ mod tests {
         }
     }
 
+    /// Stellt einen leeren Frame mit Info-Kopf voran, wie ihn Encoder schreiben; `None` = die
+    /// richtige Zahl der Frames.
+    fn with_info_header(body: &[u8], frames: Option<u32>) -> Vec<u8> {
+        let first = (0..body.len() - 4)
+            .find(|&i| mpeg_format(&body[i..]).is_some())
+            .unwrap();
+        let starts: Vec<usize> = (first..body.len() - 4)
+            .filter(|&i| {
+                body[i..i + 2] == body[first..first + 2] && mpeg_format(&body[i..]).is_some()
+            })
+            .collect();
+        let size = starts[1] - first;
+        // Frames gleicher Größe (feste Bitrate, ein Byte Auffüllung) abzählen.
+        let (mut at, mut count) = (first, 0u32);
+        while at + 4 <= body.len() {
+            count += 1;
+            match (size - 2..=size + 2).find(|d| starts.contains(&(at + d))) {
+                Some(d) => at += d,
+                None => break,
+            }
+        }
+        let mut out = vec![0u8; size];
+        out[..4].copy_from_slice(&body[first..first + 4]);
+        out[36..40].copy_from_slice(b"Info");
+        out[40..44].copy_from_slice(&1u32.to_be_bytes());
+        out[44..48].copy_from_slice(&frames.unwrap_or(count).to_be_bytes());
+        out.extend_from_slice(&body[first..]);
+        out
+    }
+
+    /// Stimmt der Kopf, kommt Müll hinter dem Ton (Tag-Reste, Bilder) nicht als Geräusch dazu.
+    #[test]
+    fn garbage_behind_a_correct_header_adds_no_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let x: Vec<f32> = (0..44_100 * 4)
+            .map(|i| 0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / 44_100.0).sin())
+            .collect();
+        let raw = dir.path().join("raw.mp3");
+        export_stereo(&raw, &x, &x, 44_100).unwrap();
+        let clean = with_info_header(&std::fs::read(&raw).unwrap(), None);
+        let p = dir.path().join("t.mp3");
+        std::fs::write(&p, &clean).unwrap();
+        let want = decode_file(&p).unwrap().frames();
+        assert!(want.abs_diff(x.len()) < 6_000, "{want}");
+        for len in [50_000usize, 2_000_000] {
+            let mut b = clean.clone();
+            let mut s = 0x1234_5678u32;
+            b.extend((0..len).map(|_| {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                (s >> 11) as u8
+            }));
+            std::fs::write(&p, &b).unwrap();
+            let got = decode_file(&p).unwrap().frames();
+            assert!(got.abs_diff(want) <= 1_152, "{len}: {got} statt {want}");
+        }
+    }
+
     /// #599: Der Kopf („Info“/„Xing“) nennt zu wenige Frames, oft nach einem Schnitt oder einem
     /// abgebrochenen Export. WOA schnitt dort ab: Titel mit 0:00 und ohne Meldung, VLC spielt ihn.
     #[test]
@@ -844,22 +917,8 @@ mod tests {
         let raw = dir.path().join("raw.mp3");
         export_stereo(&raw, &x, &x, 44_100).unwrap();
         let body = std::fs::read(&raw).unwrap();
-        // Ein leerer Frame mit Info-Kopf davor, wie ihn Encoder schreiben.
-        let first = (0..body.len() - 4)
-            .find(|&i| mpeg_format(&body[i..]).is_some())
-            .unwrap();
-        let next = (first + 4..body.len() - 4)
-            .find(|&i| {
-                body[i..i + 2] == body[first..first + 2] && mpeg_format(&body[i..]).is_some()
-            })
-            .unwrap();
         for frames in [0u32, 1, 20] {
-            let mut head = vec![0u8; next - first];
-            head[..4].copy_from_slice(&body[first..first + 4]);
-            head[36..40].copy_from_slice(b"Info");
-            head[40..44].copy_from_slice(&1u32.to_be_bytes());
-            head[44..48].copy_from_slice(&frames.to_be_bytes());
-            head.extend_from_slice(&body[first..]);
+            let head = with_info_header(&body, Some(frames));
             let p = dir.path().join("kopf.mp3");
             std::fs::write(&p, &head).unwrap();
             let d = decode_file(&p).unwrap_or_else(|e| panic!("{frames}: {e}"));

@@ -23,5 +23,8 @@ gespeicherte Playlists die alten Werte.
 | bis 0.42.62 | 18 | 5 | 11 |
 | ab 0.42.63 | 18 | 17 | 1 |
 
-Grenzen: Gesprochenes über Musik ist nicht trainiert. Auf zwölf eigenen Stücken dieser Art in je zwei
-Sprachen zeigt WOA bei 5 von 24 Dateien etwas an, davon stimmen 2.
+Angezeigt wird nur ein Einsatz bis 45 s; das ändert an den Zahlen oben nichts.
+
+Grenzen: Die Testtitel stammen aus denselben Sammlungen wie das Training, fremde Musik kann schlechter
+abschneiden. Gesprochenes über Musik ist kaum trainiert: Auf zwölf eigenen Stücken dieser Art in je zwei
+Sprachen zeigt WOA bei 3 von 24 Dateien etwas an, davon stimmen 2 auf 2 s (bis 0.42.62: 14, davon 8).

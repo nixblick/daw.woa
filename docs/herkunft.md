@@ -148,7 +148,9 @@ Lizenztext gehört zu jeder Weitergabe).
 ## Trainingsdaten für den Gesangsbeginn (Ramp)
 
 Kein Quelltext und keine Aufnahme übernommen. Die Gewichte in `crates/dsp/src/analysis/vocal_model.bin`
-sind mit zwei Datensätzen gerechnet, beide laut Zenodo CC BY 4.0; Anleitung in `scripts/ramp/README.md`:
+sind mit zwei Datensätzen gerechnet; Anleitung in `scripts/ramp/README.md`. Beide sind auf Zenodo als
+CC BY 4.0 veröffentlicht. Zu den einzelnen Songs sagen die Quellen nur „creative-commons licensed music
+pieces“ (Jamendo) und „copyright-free electronic songs“ (Electrobyte), ohne Lizenz je Song:
 
 - Jamendo Corpus for Singing Voice Detection, https://zenodo.org/records/2585988
 - Electrobyte for Singing Voice Detection, https://zenodo.org/records/6757945
