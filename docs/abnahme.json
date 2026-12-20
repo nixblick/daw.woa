@@ -1369,7 +1369,7 @@
       "titel": "MP3 mit 0:00 startet jetzt (#599)",
       "tun": "Einen Titel, der bisher 0:00 zeigte und nicht startete, aus der Playlist entfernen, neu hineinziehen und starten.",
       "erwartet": "Die Länge stimmt und der Titel läuft bis zum Ende. Ist die Datei wirklich unlesbar, steht oben der Dateiname mit dem Grund.",
-      "version": "0.42.63"
+      "version": "0.42.64"
     },
     {
       "id": "ramp-neu-geschaetzt",
@@ -1377,7 +1377,7 @@
       "titel": "Gesangsbeginn (Ramp) stimmt öfter (#299)",
       "tun": "Eine Playlist mit bekannten Songs öffnen, kurz warten, bis alle gemessen sind, und bei einigen die Zeit neben dem Mikrofon-Symbol mit dem echten Gesangsbeginn vergleichen.",
       "erwartet": "Die angezeigten Zeiten passen meist auf etwa 2 Sekunden. Bei unsicheren Titeln steht keine Zeit; dort lässt sie sich im Cue-Editor mit „Gesang beginnt hier“ setzen.",
-      "version": "0.42.63"
+      "version": "0.42.64"
     }
   ]
 }
