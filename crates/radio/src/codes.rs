@@ -2,6 +2,7 @@
 //! nur Code und Zahl, nie der Text der Meldung (`docs/telemetrie.md`).
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 /// Meldung auf dem Schirm (`radio.msg.*`), Wert = wie oft seit Programmstart.
 pub const MSG_COMMAND_LOST: &str = "radio.msg.command_lost";
@@ -91,6 +92,12 @@ pub const DECK_END: &str = "radio.deck.end";
 pub const DECK_RETURN_FIRED: &str = "radio.deck_return.fired";
 pub const DECK_RETURN_SKIPPED: &str = "radio.deck_return.skipped";
 
+/// Zähler von woa-streamd (#651), Wert = Stand seit dessen Start.
+pub const STREAM_RECONNECTS: &str = "radio.stream.reconnects";
+pub const STREAM_BYTES_DROPPED: &str = "radio.stream.bytes_dropped";
+pub const STREAM_LIVE_UNDERRUNS: &str = "radio.stream.live_underruns";
+pub const STREAM_STALLS: &str = "radio.stream.stalls";
+
 /// Alle Codes oben (Test: jeder passiert den Scrubber und steht in `docs/telemetrie.md`).
 pub const ALL: &[&str] = &[
     MSG_COMMAND_LOST,
@@ -169,11 +176,69 @@ pub const ALL: &[&str] = &[
     DECK_END,
     DECK_RETURN_FIRED,
     DECK_RETURN_SKIPPED,
+    STREAM_RECONNECTS,
+    STREAM_BYTES_DROPPED,
+    STREAM_LIVE_UNDERRUNS,
+    STREAM_STALLS,
 ];
 
 /// Bis hierher geht jedes Auftreten raus, danach nur noch bei Zweierpotenzen: eine Meldung,
 /// die in jedem Takt wiederkommt, flutet so weder die Queue noch den Server.
 const EVERY: i64 = 20;
+
+/// Zählerstände aus der Status-Datei von woa-streamd.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StreamCounters {
+    pub pid: u32,
+    pub reconnects: u64,
+    pub bytes_dropped: u64,
+    pub live_underruns: u64,
+    pub stalls: u64,
+}
+
+/// Höchstens so oft je Code: bei hängender Leitung wächst der Zähler bei jedem Lesen.
+pub const STREAM_EVERY: Duration = Duration::from_secs(10);
+
+/// Meldet gewachsene Zähler von woa-streamd (#651). Gebremste Stände gehen beim nächsten
+/// Aufruf nach Ablauf von [`STREAM_EVERY`] raus.
+#[derive(Debug, Default)]
+pub struct StreamWatch {
+    pid: u32,
+    sent: [u64; 4],
+    next: [Option<Instant>; 4],
+}
+
+impl StreamWatch {
+    pub fn observe(&mut self, c: StreamCounters, now: Instant) {
+        if c.pid != self.pid {
+            *self = Self {
+                pid: c.pid,
+                ..Self::default()
+            };
+        }
+        let values = [
+            (STREAM_RECONNECTS, c.reconnects),
+            (STREAM_BYTES_DROPPED, c.bytes_dropped),
+            (STREAM_LIVE_UNDERRUNS, c.live_underruns),
+            (STREAM_STALLS, c.stalls),
+        ];
+        for (i, (art, v)) in values.into_iter().enumerate() {
+            // Kleiner als gemeldet: Zähler haben neu begonnen.
+            if v < self.sent[i] {
+                self.sent[i] = 0;
+            }
+            if v > self.sent[i] && self.next[i].is_none_or(|t| now >= t) {
+                tracing::info!(
+                    art = art,
+                    wert = i64::try_from(v).unwrap_or(i64::MAX),
+                    "stream counter"
+                );
+                self.sent[i] = v;
+                self.next[i] = Some(now + STREAM_EVERY);
+            }
+        }
+    }
+}
 
 /// Zählt je Code und schreibt das Upload-Ereignis.
 #[derive(Debug, Default)]

@@ -279,6 +279,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     let emergency_files = emergency.len() as u32;
     let (mut live_underruns, mut live_trims) = (0u32, 0u32);
     let mut logged = (0u32, 0u32);
+    let mut stalls = 0u32;
     let mut next_jitter_log = Instant::now();
     // Seit wann die Oberfläche fehlt (für Abmelden ohne Notfall-Playlist bzw. nach dem Zeitlimit).
     let mut ui_gone_since: Option<Instant> = None;
@@ -288,6 +289,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
         let (caught, skipped) = catch_up(produced, due, u64::from(rate), block as u64);
         if skipped > 0 {
             tracing::warn!(blocks = skipped, "stream stalled, skipping backlog");
+            stalls = stalls.saturating_add(1);
             produced = caught;
         }
         while produced + block as u64 <= due {
@@ -406,6 +408,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             let mut s = build_status(&cfg, &uplink, started, live_now, ui, &sent_title, "");
             s.live_underruns = live_underruns;
             s.live_trims = live_trims;
+            s.stalls = stalls;
             s.emergency_files = emergency_files;
             if emergency_on {
                 let secs = emergency_since.elapsed().as_secs();
@@ -428,6 +431,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     let mut s = build_status(&cfg, &uplink, started, false, false, &sent_title, "beendet");
     s.live_underruns = live_underruns;
     s.live_trims = live_trims;
+    s.stalls = stalls;
     drop(uplink);
     // Nur die eigenen Dateien löschen, nie die eines Nachfolgers (#367). Socket zuerst:
     // Wer auf das Verschwinden der Link-Datei wartet, startet danach gleich neu.
@@ -505,6 +509,7 @@ fn build_status(
         bytes_dropped: u.bytes_dropped,
         live_underruns: 0,
         live_trims: 0,
+        stalls: 0,
         emergency_reason: String::new(),
         emergency_seconds: 0,
         emergency_files: 0,

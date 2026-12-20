@@ -249,3 +249,55 @@ fn a_repeating_message_keeps_its_count_without_flooding() {
         assert_eq!(v.last(), Some(&64));
     });
 }
+
+/// #651: Neuverbindungen, verworfene Daten, Unterläufe und Hänger von woa-streamd kommen
+/// mit ihrem Stand an, gebremst, und je Prozess von vorn.
+#[test]
+fn stream_counters_are_codes_with_their_totals() {
+    let base = codes::StreamCounters {
+        pid: 1,
+        ..Default::default()
+    };
+    let t = std::time::Instant::now();
+    let at = |s: u64| t + std::time::Duration::from_secs(s);
+    captured(|cap| {
+        let mut w = codes::StreamWatch::default();
+        w.observe(base, at(0));
+        assert!(cap.drain().is_empty());
+
+        let lost = codes::StreamCounters {
+            reconnects: 1,
+            bytes_dropped: 4_000,
+            live_underruns: 2,
+            stalls: 1,
+            ..base
+        };
+        w.observe(lost, at(1));
+        let ev = cap.drain();
+        assert_eq!(values(&ev, codes::STREAM_RECONNECTS), [1], "{ev:?}");
+        assert_eq!(values(&ev, codes::STREAM_BYTES_DROPPED), [4_000]);
+        assert_eq!(values(&ev, codes::STREAM_LIVE_UNDERRUNS), [2]);
+        assert_eq!(values(&ev, codes::STREAM_STALLS), [1]);
+        assert_no_text(&ev);
+
+        let more = codes::StreamCounters {
+            bytes_dropped: 9_000,
+            ..lost
+        };
+        w.observe(more, at(2));
+        assert!(cap.drain().is_empty(), "gebremst");
+        w.observe(more, at(11));
+        let ev = cap.drain();
+        assert_eq!(values(&ev, codes::STREAM_BYTES_DROPPED), [9_000], "{ev:?}");
+        assert_eq!(ev.len(), 1, "{ev:?}");
+
+        // Neuer woa-streamd: seine Zähler beginnen bei 0.
+        let next = codes::StreamCounters {
+            pid: 2,
+            reconnects: 1,
+            ..Default::default()
+        };
+        w.observe(next, at(12));
+        assert_eq!(values(&cap.drain(), codes::STREAM_RECONNECTS), [1]);
+    });
+}

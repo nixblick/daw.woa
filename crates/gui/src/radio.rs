@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 use woa_io::controller::{Bus, DeckAction, Target};
-use woa_radio::codes::{self, Codes};
+use woa_radio::codes::{self, Codes, StreamCounters, StreamWatch};
 use woa_radio::control::PflSource;
 use woa_radio::mixer::LevelBus;
 use woa_radio::station::{Station, View, ViewEntry};
@@ -928,6 +928,8 @@ pub struct RadioDesk {
     air_toggled_at: Option<Instant>,
     stream_status: Option<StreamStatus>,
     stream_checked_at: Instant,
+    /// Meldet gewachsene Zähler von woa-streamd ins Log (#651).
+    stream_watch: StreamWatch,
     sent_title: String,
     /// Sendeprotokoll (#633): schreibt mit, was auf Sendung läuft.
     air_log: crate::sendeprotokoll::Recorder,
@@ -2015,6 +2017,7 @@ impl RadioDesk {
             air_toggled_at: None,
             stream_status: None,
             stream_checked_at: Instant::now(),
+            stream_watch: StreamWatch::default(),
             sent_title: String::new(),
             air_log,
             underruns,
@@ -2150,6 +2153,13 @@ impl RadioDesk {
             self.stream_checked_at = now;
             let path = woa_stream::status::status_path(&self.data_dir);
             self.stream_status = woa_stream::status::read(&path);
+            if let Some(c) = self
+                .stream_status
+                .as_ref()
+                .and_then(|s| stream_counters(s, woa_stream::unix_now()))
+            {
+                self.stream_watch.observe(c, now);
+            }
         }
         if let Some(f) = &self.feeder {
             let title = self
@@ -7592,6 +7602,18 @@ mod tests {
     }
 }
 
+/// Zähler für das Log (#651), nur solange woa-streamd läuft: Die Status-Datei der letzten
+/// Sendung bleibt liegen und zählt nicht.
+fn stream_counters(status: &StreamStatus, now_unix: u64) -> Option<StreamCounters> {
+    status.is_running(now_unix).then(|| StreamCounters {
+        pid: status.pid,
+        reconnects: status.reconnects.into(),
+        bytes_dropped: status.bytes_dropped,
+        live_underruns: status.live_underruns.into(),
+        stalls: status.stalls.into(),
+    })
+}
+
 /// Zeile unter „Auf Sendung“ zur lokalen Verbindung Oberfläche → woa-streamd und zu
 /// Lücken im Sendemix. `feeder`: (verbunden, Neuverbindungen), `None` = nicht auf Sendung.
 pub fn link_line(feeder: Option<(bool, u32)>, status: Option<&StreamStatus>) -> Option<String> {
@@ -7613,6 +7635,33 @@ pub fn link_line(feeder: Option<(bool, u32)>, status: Option<&StreamStatus>) -> 
 #[cfg(test)]
 mod link_line_tests {
     use super::*;
+
+    /// #651: die Zähler kommen aus dem Status eines laufenden woa-streamd, nie aus einem alten.
+    #[test]
+    fn stream_counters_only_from_a_running_daemon() {
+        let s = StreamStatus {
+            updated_unix: 100,
+            pid: 7,
+            connection: "verbunden".into(),
+            reconnects: 1,
+            bytes_dropped: 2,
+            live_underruns: 3,
+            stalls: 4,
+            ..StreamStatus::default()
+        };
+        let c = stream_counters(&s, 101).unwrap();
+        assert_eq!(
+            (
+                c.pid,
+                c.reconnects,
+                c.bytes_dropped,
+                c.live_underruns,
+                c.stalls
+            ),
+            (7, 1, 2, 3, 4)
+        );
+        assert_eq!(stream_counters(&s, 1_000), None);
+    }
 
     #[test]
     fn link_line_shows_drop_reconnects_and_gaps() {

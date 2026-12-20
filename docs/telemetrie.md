@@ -145,6 +145,18 @@ Zeilen der Meldungszeile, einmal je Erscheinen: `radio.notice.pult_lost`,
 `radio.notice.emergency_empty`, `radio.notice.stream`, `radio.notice.link`,
 `radio.notice.phone`, `radio.notice.output`, `radio.notice.save`, `radio.notice.other`.
 
+Sendung: Zähler aus dem Status von `woa-streamd` (#651). Der Stream-Prozess lädt selbst nichts
+hoch, die Oberfläche liest seine Status-Datei und meldet, wenn ein Zähler gewachsen ist, höchstens
+alle 10 s je Code. `wert` ist der Stand seit Start von `woa-streamd`, nicht die Zahl der Meldungen.
+Ohne laufende Oberfläche kommt nichts an.
+
+| `art` | `wert` | Spricht für |
+|---|---|---|
+| `radio.stream.reconnects` | Verbindung zum Sendeserver verloren oder Verbindungsversuch gescheitert (jeder Versuch zählt) | Leitung oder Server |
+| `radio.stream.bytes_dropped` | verworfene Bytes, weil sie nicht rausgingen | Leitung oder Server |
+| `radio.stream.live_underruns` | kein Sendemix im Puffer trotz verbundener Oberfläche | Oberfläche lieferte `woa-streamd` zu spät |
+| `radio.stream.stalls` | `woa-streamd` stand selbst und hat Rückstand übersprungen („stream stalled, skipping backlog“) | der Rechner, nicht die Leitung |
+
 Zustand mit der Zusammenfassung alle 120 s (Modul `woa_telemetry`):
 
 | `art` | `wert` |

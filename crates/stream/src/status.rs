@@ -48,6 +48,8 @@ pub struct StreamStatus {
     pub live_underruns: u32,
     /// So oft lief der Sendemix-Puffer über und wurde hart gekürzt (Ton fehlt).
     pub live_trims: u32,
+    /// So oft stand woa-streamd selbst und hat Rückstand übersprungen (#651).
+    pub stalls: u32,
     /// Warum die Notfall-Playlist sendet (leer, solange `emergency` falsch ist), #400.
     pub emergency_reason: String,
     /// Wie lange schon (Sekunden), #400.
