@@ -157,6 +157,20 @@ Ohne laufende Oberfläche kommt nichts an.
 | `radio.stream.live_underruns` | kein Sendemix im Puffer trotz verbundener Oberfläche | Oberfläche lieferte `woa-streamd` zu spät |
 | `radio.stream.stalls` | `woa-streamd` stand selbst und hat Rückstand übersprungen („stream stalled, skipping backlog“) | der Rechner, nicht die Leitung |
 
+Gesangseinsatz (Ramp) je gemessenem Playlist-Titel, `wert` = wie oft seit Programmstart:
+
+| `art` | Bedeutung |
+|---|---|
+| `radio.vocal.found` | Schätzung gefunden |
+| `radio.vocal.none.no_rise` | nirgends ein deutlicher Anstieg |
+| `radio.vocal.none.from_start` | Gesang ab der ersten Sekunde |
+| `radio.vocal.none.unclear` | schon vor dem Einsatz klingt es halb nach Gesang |
+| `radio.vocal.none.too_late` | Einsatz nach 45 s |
+| `radio.vocal.none.quiet`, `radio.vocal.none.low_rate` | stiller Titel, zu niedrige Dateirate |
+
+Cart-Wall: `radio.cart_set.switch_ms`, `wert` = Millisekunden, bis nach einem Satzwechsel alle
+Carts geladen sind.
+
 Zustand mit der Zusammenfassung alle 120 s (Modul `woa_telemetry`):
 
 | `art` | `wert` |

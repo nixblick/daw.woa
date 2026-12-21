@@ -119,7 +119,7 @@ type PeakResult = Result<(Vec<f32>, f64, Cues), String>;
 pub struct CueEditor {
     pub index: usize,
     pub path: PathBuf,
-    /// Cart-Wall statt Playlist: `index` ist das Cart, nur Cue-In und Cue-Out zählen.
+    /// Cart-Wall statt Playlist: `index` ist das Cart, es zählen Cue-In, Ramp und Cue-Out.
     pub cart: bool,
     /// Deck statt Cart: `index` ist das Deck (mit `cart` gesetzt).
     pub deck: bool,
@@ -180,10 +180,10 @@ impl CueEditor {
         }
     }
 
-    /// Die Marker, die dieser Editor anbietet: bei einem Cart nur Anfang und Ende.
+    /// Die Marker, die dieser Editor anbietet: bei Cart und Deck Anfang, Ramp und Ende.
     fn markers(&self) -> &'static [Marker] {
         if self.cart {
-            &[Marker::CueIn, Marker::CueOut]
+            &[Marker::CueIn, Marker::Ramp, Marker::CueOut]
         } else {
             &Marker::ALL
         }
@@ -396,22 +396,20 @@ impl CueEditor {
                 let s = (f64::from((pos.x - rect.left()) / rect.width()) * len).clamp(0.0, len);
                 self.menu_at = Some((s * 100.0).round() / 100.0);
             }
-            if !self.cart {
-                resp.context_menu(|ui| {
-                    if let Some(s) = self.menu_at
-                        && ui
-                            .button(format!(
-                                "{} Gesang beginnt hier ({})",
-                                theme::ic::MICROPHONE_STAGE,
-                                crate::radio::clock(s)
-                            ))
-                            .clicked()
-                    {
-                        self.set_vocal_here(s);
-                        ui.close();
-                    }
-                });
-            }
+            resp.context_menu(|ui| {
+                if let Some(s) = self.menu_at
+                    && ui
+                        .button(format!(
+                            "{} Gesang beginnt hier ({})",
+                            theme::ic::MICROPHONE_STAGE,
+                            crate::radio::clock(s)
+                        ))
+                        .clicked()
+                {
+                    self.set_vocal_here(s);
+                    ui.close();
+                }
+            });
         }
         ui.add_space(4.0);
         egui::Grid::new("woa-cue-values")

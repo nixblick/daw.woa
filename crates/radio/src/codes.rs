@@ -92,6 +92,32 @@ pub const DECK_END: &str = "radio.deck.end";
 pub const DECK_RETURN_FIRED: &str = "radio.deck_return.fired";
 pub const DECK_RETURN_SKIPPED: &str = "radio.deck_return.skipped";
 
+/// Gesangseinsatz je gemessenem Titel: gefunden oder Grund, warum nicht. Wert = wie oft seit
+/// Programmstart.
+pub const VOCAL_FOUND: &str = "radio.vocal.found";
+pub const VOCAL_NONE_LOW_RATE: &str = "radio.vocal.none.low_rate";
+pub const VOCAL_NONE_QUIET: &str = "radio.vocal.none.quiet";
+pub const VOCAL_NONE_NO_RISE: &str = "radio.vocal.none.no_rise";
+pub const VOCAL_NONE_FROM_START: &str = "radio.vocal.none.from_start";
+pub const VOCAL_NONE_UNCLEAR: &str = "radio.vocal.none.unclear";
+pub const VOCAL_NONE_TOO_LATE: &str = "radio.vocal.none.too_late";
+/// Cartwall-Satz gewechselt, Wert = Millisekunden bis alle Carts geladen sind.
+pub const CART_SET_SWITCH_MS: &str = "radio.cart_set.switch_ms";
+
+/// Code zum Ergebnis der Gesangsschätzung.
+pub fn vocal_code(skip: Option<woa_dsp::analysis::vocal::VocalSkip>) -> &'static str {
+    use woa_dsp::analysis::vocal::VocalSkip as S;
+    match skip {
+        None => VOCAL_FOUND,
+        Some(S::LowRate) => VOCAL_NONE_LOW_RATE,
+        Some(S::Quiet) => VOCAL_NONE_QUIET,
+        Some(S::NoRise) => VOCAL_NONE_NO_RISE,
+        Some(S::FromStart) => VOCAL_NONE_FROM_START,
+        Some(S::Unclear) => VOCAL_NONE_UNCLEAR,
+        Some(S::TooLate) => VOCAL_NONE_TOO_LATE,
+    }
+}
+
 /// Zähler von woa-streamd (#651), Wert = Stand seit dessen Start.
 pub const STREAM_RECONNECTS: &str = "radio.stream.reconnects";
 pub const STREAM_BYTES_DROPPED: &str = "radio.stream.bytes_dropped";
@@ -180,6 +206,14 @@ pub const ALL: &[&str] = &[
     STREAM_BYTES_DROPPED,
     STREAM_LIVE_UNDERRUNS,
     STREAM_STALLS,
+    VOCAL_FOUND,
+    VOCAL_NONE_LOW_RATE,
+    VOCAL_NONE_QUIET,
+    VOCAL_NONE_NO_RISE,
+    VOCAL_NONE_FROM_START,
+    VOCAL_NONE_UNCLEAR,
+    VOCAL_NONE_TOO_LATE,
+    CART_SET_SWITCH_MS,
 ];
 
 /// Bis hierher geht jedes Auftreten raus, danach nur noch bei Zweierpotenzen: eine Meldung,

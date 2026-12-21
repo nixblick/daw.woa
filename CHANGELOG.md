@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.42.67 — 2026-12-21
+
+- **Cartwall-Sätze wechseln schneller (Hinweis eines Moderators):** Beim Satzwechsel las WOA jedes Cart nacheinander neu von der Platte und schätzte dabei jedes Mal den Gesangseinsatz, bei voll belegten Sätzen mehrere Sekunden. Jetzt lädt WOA die Carts eines Satzes parallel und behält schon gelesene im Speicher (bis 768 MB). Ein Satz, der einmal offen war, ist danach sofort da.
+- **Ramp von Hand auch auf Cart und Deck:** Der Schnitt-Editor für Carts und Decks bietet jetzt neben Anfang und Ende auch die Ramp-Marke an, samt „Gesang beginnt hier“ per Rechtsklick. Bisher ging das nur in der Playlist.
+- **Protokoll sagt, warum keine Ramp geschätzt wurde:** Wer „Fehlercodes senden“ eingeschaltet hat, schickt je gemessenem Titel einen Code: Schätzung gefunden oder der Grund, warum nicht (kein deutlicher Einsatz, Gesang ab Sekunde 1, davor schon gesangsähnlich, nach 45 s). Dazu die Dauer jedes Cartwall-Wechsels. Weiter nur Codes und Zahlen.
+
 ## 0.42.66 — 2026-12-21
 
 - **Dauertest meldet keine fehlende Übernahme mehr, nur weil die Oberfläche noch misst (#653):** `woa-headless broadcast-test` rechnet die Fristen und die Sendezeit erst ab dem Moment, in dem die Oberfläche alle Titel gemessen hat. Kommt die Übernahme zu spät, steht die tatsächliche Dauer im Bericht. Die App selbst ist nicht betroffen.
