@@ -47,10 +47,45 @@ static MODEL: &[u8] = include_bytes!("vocal_model.bin");
 const MODEL_BYTES: usize = 8 * INPUTS + NETS * (4 + 2 * INPUTS * HIDDEN + 8 * HIDDEN + 4);
 const _: () = assert!(include_bytes!("vocal_model.bin").len() == MODEL_BYTES);
 
+/// Warum es keine Schätzung gibt (für Protokoll und Auswertung).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VocalSkip {
+    /// Dateirate unter [`MIN_RATE`].
+    LowRate,
+    /// Der Titel ist still.
+    Quiet,
+    /// Nirgends ein deutlicher, anhaltender Anstieg.
+    NoRise,
+    /// Gesang ab der ersten Sekunde.
+    FromStart,
+    /// Schon vor dem Einsatz klingt es halb nach Gesang.
+    Unclear,
+    /// Einsatz nach [`MAX_ONSET_S`].
+    TooLate,
+}
+
+impl VocalSkip {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::LowRate => "low_rate",
+            Self::Quiet => "quiet",
+            Self::NoRise => "no_rise",
+            Self::FromStart => "from_start",
+            Self::Unclear => "unclear",
+            Self::TooLate => "too_late",
+        }
+    }
+}
+
 /// Sekunde des ersten Gesangseinsatzes ab Dateianfang, `None`, wenn keiner sicher erkennbar ist.
 pub fn detect_vocal_start(left: &[f32], right: &[f32], rate: u32) -> Option<f64> {
+    estimate_vocal_start(left, right, rate).ok()
+}
+
+/// Wie [`detect_vocal_start`], mit dem Grund, wenn es keine Schätzung gibt.
+pub fn estimate_vocal_start(left: &[f32], right: &[f32], rate: u32) -> Result<f64, VocalSkip> {
     if rate < MIN_RATE {
-        return None;
+        return Err(VocalSkip::LowRate);
     }
     let n = left
         .len()
@@ -62,24 +97,33 @@ pub fn detect_vocal_start(left: &[f32], right: &[f32], rate: u32) -> Option<f64>
         .map(|(l, r)| 0.5 * (l + r))
         .collect();
     if mono.iter().all(|x| x.abs() < QUIET) {
-        return None;
+        return Err(VocalSkip::Quiet);
     }
-    onset(&vocal_probability(&mono, rate)).filter(|t| *t <= MAX_ONSET_S)
+    let t = onset(&vocal_probability(&mono, rate))?;
+    if t > MAX_ONSET_S {
+        return Err(VocalSkip::TooLate);
+    }
+    Ok(t)
 }
 
 /// Erster sicherer Einsatz in einer Folge von Wahrscheinlichkeiten (je 0,2 s).
-fn onset(p: &[f32]) -> Option<f64> {
+fn onset(p: &[f32]) -> Result<f64, VocalSkip> {
     let mean = |x: &[f32]| x.iter().sum::<f32>() / x.len().max(1) as f32;
-    let k =
-        (0..p.len().saturating_sub(HOLD)).find(|&k| p[k] > HIGH && mean(&p[k..k + HOLD]) > LOW)?;
+    let k = (0..p.len().saturating_sub(HOLD))
+        .find(|&k| p[k] > HIGH && mean(&p[k..k + HOLD]) > LOW)
+        .ok_or(VocalSkip::NoRise)?;
     let t = k as f64 * STEP_S;
     if t < MIN_ONSET_S {
-        return None;
+        return Err(VocalSkip::FromStart);
     }
     let mut before = p[k.saturating_sub(100)..k.saturating_sub(4)].to_vec();
     before.sort_by(|a, b| b.total_cmp(a));
     before.truncate((before.len() / 10).max(1));
-    (before.is_empty() || mean(&before) <= CLEAR).then_some(t)
+    if before.is_empty() || mean(&before) <= CLEAR {
+        Ok(t)
+    } else {
+        Err(VocalSkip::Unclear)
+    }
 }
 
 /// Pegel je Mel-Band (dB) alle 20 ms.
@@ -319,15 +363,18 @@ mod tests {
         let p = |parts: &[(usize, f32)]| -> Vec<f32> {
             parts.iter().flat_map(|&(n, v)| vec![v; n]).collect()
         };
-        assert_eq!(onset(&p(&[(60, 0.1), (40, 0.9)])), Some(12.0));
+        assert_eq!(onset(&p(&[(60, 0.1), (40, 0.9)])), Ok(12.0));
         // Kurzer Ausreißer zählt nicht.
-        assert_eq!(onset(&p(&[(60, 0.1), (2, 0.9), (60, 0.1)])), None);
+        assert_eq!(
+            onset(&p(&[(60, 0.1), (2, 0.9), (60, 0.1)])),
+            Err(VocalSkip::NoRise)
+        );
         // Davor schon halb Gesang: unsicher, also keine Angabe.
-        assert_eq!(onset(&p(&[(60, 0.6), (40, 0.9)])), None);
+        assert_eq!(onset(&p(&[(60, 0.6), (40, 0.9)])), Err(VocalSkip::Unclear));
         // Gesang von Anfang an ist keine Ramp.
-        assert_eq!(onset(&p(&[(2, 0.1), (60, 0.9)])), None);
-        assert_eq!(onset(&p(&[(100, 0.1)])), None);
-        assert_eq!(onset(&[]), None);
+        assert_eq!(onset(&p(&[(2, 0.1), (60, 0.9)])), Err(VocalSkip::FromStart));
+        assert_eq!(onset(&p(&[(100, 0.1)])), Err(VocalSkip::NoRise));
+        assert_eq!(onset(&[]), Err(VocalSkip::NoRise));
     }
 
     #[test]

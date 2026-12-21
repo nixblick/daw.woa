@@ -1378,6 +1378,22 @@
       "tun": "Eine Playlist mit bekannten Songs öffnen, kurz warten, bis alle gemessen sind, und bei einigen die Zeit neben dem Mikrofon-Symbol mit dem echten Gesangsbeginn vergleichen.",
       "erwartet": "Die angezeigten Zeiten passen meist auf etwa 2 Sekunden. Bei unsicheren Titeln steht keine Zeit; dort lässt sie sich im Cue-Editor mit „Gesang beginnt hier“ setzen.",
       "version": "0.42.64"
+    },
+    {
+      "id": "cart-ramp-von-hand",
+      "ansicht": "Radio",
+      "titel": "Ramp von Hand auch auf Cart und Deck",
+      "tun": "Einen Titel auf ein Cart und einen auf ein Deck legen, jeweils den Schnitt-Editor öffnen, in der Wellenform rechts klicken und „Gesang beginnt hier“ wählen, übernehmen. Cart bzw. Deck starten.",
+      "erwartet": "Der Editor bietet Cue-In, Ramp und Cue-Out an. Beim Abspielen zählt die Anzeige bis zur gesetzten Ramp herunter, ohne „geschätzt“. Nach Neustart von WOA ist die Marke noch da.",
+      "version": "0.42.67"
+    },
+    {
+      "id": "cart-satz-wechsel-schnell",
+      "ansicht": "Radio",
+      "titel": "Cartwall-Sätze schnell wechseln",
+      "tun": "Zwei oder mehr voll belegte Cartwall-Sätze anlegen. Einmal durch alle Sätze schalten, danach mehrmals schnell hin und her.",
+      "erwartet": "Der erste Besuch eines Satzes darf kurz dauern. Danach wechselt er ohne spürbare Wartezeit, und die Carts spielen sofort.",
+      "version": "0.42.67"
     }
   ]
 }

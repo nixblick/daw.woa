@@ -186,6 +186,9 @@ pub struct Controller {
     /// Geschätzter Gesangseinsatz je Cart (Sekunden ab Dateianfang, #299), beim Laden aus
     /// dem dekodierten Puffer gemessen (Control-Thread).
     cart_vocal: Vec<Option<f64>>,
+    /// Schon dekodierte Carts (auch aus anderen Sätzen), damit ein Satzwechsel nicht jedes Mal
+    /// alle Dateien neu liest (Rückmeldung 21.12.2026).
+    cart_cache: CartCache,
     /// Dekodierte Titel der Decks A bis C.
     decks: Vec<Option<Shared<Stereo>>>,
     recording: Option<Recording>,
@@ -328,6 +331,7 @@ impl Controller {
             running: false,
             carts: vec![None; CARTS],
             cart_vocal: vec![None; CARTS],
+            cart_cache: CartCache::default(),
             decks: vec![None; crate::DECKS],
             recording: None,
             record_dropped_seen: 0,
@@ -745,6 +749,7 @@ impl Controller {
 
     /// Übernimmt eine Messung (aus dem Hintergrund-Thread) für alle Einträge mit `path`.
     pub fn set_measured(&mut self, path: &Path, m: crate::audio::Measured) {
+        self.note(crate::codes::vocal_code(m.vocal_skip));
         for e in &mut self.show.playlist {
             if e.path == path {
                 e.set_measured(m);
@@ -1667,19 +1672,52 @@ impl Controller {
     // ---- Carts -----------------------------------------------------------------------
 
     fn load_cart(&mut self, slot: usize) {
-        self.unloaded.retain(|u| *u != Unloaded::Cart(slot));
-        let Some(Some(c)) = self.show.carts.get(slot) else {
-            return;
-        };
-        let path = c.path.clone();
-        match load_stereo(&path, self.rate) {
-            Ok(s) => {
-                self.cart_vocal[slot] = cart_vocal_start(&s, self.rate);
-                self.carts[slot] = Some(Shared::new(&self.collector.handle(), s));
+        self.load_carts(&[slot]);
+    }
+
+    /// Lädt die Carts `slots`: aus dem Zwischenspeicher, sonst parallel von der Platte.
+    fn load_carts(&mut self, slots: &[usize]) {
+        let mut todo: Vec<(usize, PathBuf)> = Vec::new();
+        for &slot in slots {
+            self.unloaded.retain(|u| *u != Unloaded::Cart(slot));
+            let Some(Some(c)) = self.show.carts.get(slot) else {
+                continue;
+            };
+            if let Some((buf, vocal)) = self.cart_cache.get(&c.path) {
+                self.carts[slot] = Some(buf);
+                self.cart_vocal[slot] = vocal;
+            } else {
+                todo.push((slot, c.path.clone()));
             }
-            Err(e) => {
-                tracing::warn!(art = "radio.cart_load_failed", error = %e, "cart load failed");
-                self.say(codes::MSG_CART_LOAD_FAILED, e);
+        }
+        let rate = self.rate;
+        let loaded: Vec<CartLoaded> = std::thread::scope(|sc| {
+            let jobs: Vec<_> = todo
+                .into_iter()
+                .map(|(slot, path)| {
+                    sc.spawn(move || {
+                        let r = load_stereo(&path, rate).map(|s| {
+                            let v = cart_vocal_start(&s, rate);
+                            (s, v)
+                        });
+                        (slot, path, r)
+                    })
+                })
+                .collect();
+            jobs.into_iter().filter_map(|j| j.join().ok()).collect()
+        });
+        for (slot, path, r) in loaded {
+            match r {
+                Ok((s, vocal)) => {
+                    let buf = Shared::new(&self.collector.handle(), s);
+                    self.cart_cache.put(&path, buf.clone(), vocal);
+                    self.cart_vocal[slot] = vocal;
+                    self.carts[slot] = Some(buf);
+                }
+                Err(e) => {
+                    tracing::warn!(art = "radio.cart_load_failed", error = %e, "cart load failed");
+                    self.say(codes::MSG_CART_LOAD_FAILED, e);
+                }
             }
         }
     }
@@ -1698,9 +1736,18 @@ impl Controller {
                 Ok(())
             }
             Some(p) => {
-                let s = load_stereo(&p, self.rate)?;
-                self.cart_vocal[slot] = cart_vocal_start(&s, self.rate);
-                self.carts[slot] = Some(Shared::new(&self.collector.handle(), s));
+                let (buf, vocal) = match self.cart_cache.get(&p) {
+                    Some(hit) => hit,
+                    None => {
+                        let s = load_stereo(&p, self.rate)?;
+                        let vocal = cart_vocal_start(&s, self.rate);
+                        let buf = Shared::new(&self.collector.handle(), s);
+                        self.cart_cache.put(&p, buf.clone(), vocal);
+                        (buf, vocal)
+                    }
+                };
+                self.cart_vocal[slot] = vocal;
+                self.carts[slot] = Some(buf);
                 self.show.carts[slot] = Some(CartEntry::new(p));
                 Ok(())
             }
@@ -1710,15 +1757,25 @@ impl Controller {
     /// Wechselt den Cart-Wall-Satz (#292). Ein laufender Cart spielt zu Ende; nur Plätze,
     /// deren Belegung sich ändert, werden neu geladen.
     pub fn select_cart_set(&mut self, i: usize) -> Result<(), String> {
+        let started = std::time::Instant::now();
         let old = self.show.carts.clone();
         self.show.switch_cart_set(i)?;
-        for slot in 0..CARTS {
-            if old.get(slot) != self.show.carts.get(slot) {
-                self.carts[slot] = None;
-                self.load_cart(slot);
-            }
+        let changed: Vec<usize> = (0..CARTS)
+            .filter(|slot| old.get(*slot) != self.show.carts.get(*slot))
+            .collect();
+        for &slot in &changed {
+            self.carts[slot] = None;
+            self.cart_vocal[slot] = None;
         }
-        tracing::info!(set = i + 1, "cart set selected");
+        self.load_carts(&changed);
+        let ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        tracing::info!(
+            set = i + 1,
+            changed = changed.len(),
+            art = codes::CART_SET_SWITCH_MS,
+            wert = ms,
+            "cart set selected"
+        );
         Ok(())
     }
 
@@ -2893,6 +2950,79 @@ impl Controller {
 
 /// Gesangseinsatz eines Carts aus dem dekodierten Puffer (#299); kurze Jingles ohne Intro
 /// liefern `None`. Läuft auf dem Control-Thread beim Laden, nie im Audio-Thread.
+/// Ein parallel geladenes Cart: Platz, Pfad, Audio und Gesangseinsatz oder Fehler.
+type CartLoaded = (usize, PathBuf, Result<(Stereo, Option<f64>), String>);
+
+/// So viel dekodiertes Audio hält der Cart-Zwischenspeicher höchstens (Bytes).
+const CART_CACHE_BYTES: usize = 768 << 20;
+
+/// Dekodierte Carts nach Pfad und Dateistand, begrenzt auf [`CART_CACHE_BYTES`]; was am
+/// längsten nicht gebraucht wurde, fällt zuerst heraus.
+#[derive(Default)]
+struct CartCache {
+    items: Vec<CartCached>,
+    tick: u64,
+}
+
+struct CartCached {
+    path: PathBuf,
+    stamp: Option<String>,
+    buf: Shared<Stereo>,
+    vocal: Option<f64>,
+    used: u64,
+}
+
+fn stereo_bytes(s: &Stereo) -> usize {
+    (s.left.len() + s.right.len()) * std::mem::size_of::<f32>()
+}
+
+impl CartCache {
+    fn get(&mut self, path: &Path) -> Option<(Shared<Stereo>, Option<f64>)> {
+        let stamp = crate::audio::file_stamp(path);
+        self.tick += 1;
+        let tick = self.tick;
+        let hit = self
+            .items
+            .iter_mut()
+            .find(|c| c.path == path && c.stamp == stamp)?;
+        hit.used = tick;
+        Some((hit.buf.clone(), hit.vocal))
+    }
+
+    fn put(&mut self, path: &Path, buf: Shared<Stereo>, vocal: Option<f64>) {
+        self.items.retain(|c| c.path != path);
+        if stereo_bytes(&buf) > CART_CACHE_BYTES {
+            return;
+        }
+        self.tick += 1;
+        self.items.push(CartCached {
+            path: path.to_path_buf(),
+            stamp: crate::audio::file_stamp(path),
+            buf,
+            vocal,
+            used: self.tick,
+        });
+        while self
+            .items
+            .iter()
+            .map(|c| stereo_bytes(&c.buf))
+            .sum::<usize>()
+            > CART_CACHE_BYTES
+        {
+            let Some(oldest) = self
+                .items
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, c)| c.used)
+                .map(|(i, _)| i)
+            else {
+                break;
+            };
+            self.items.swap_remove(oldest);
+        }
+    }
+}
+
 fn cart_vocal_start(s: &Stereo, rate: u32) -> Option<f64> {
     woa_dsp::analysis::vocal::detect_vocal_start(&s.left, &s.right, rate)
 }

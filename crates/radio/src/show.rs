@@ -162,7 +162,7 @@ pub struct CartEntry {
     pub path: PathBuf,
     #[serde(default)]
     pub label: String,
-    /// Start- und Endpunkt des Carts (nur Cue-In und Cue-Out zählen).
+    /// Start- und Endpunkt des Carts und die von Hand gesetzte Ramp (Cue-In, Cue-Out, Ramp).
     #[serde(default, skip_serializing_if = "Cues::is_empty")]
     pub cues: Cues,
     /// Geschätzter Gesangseinsatz (#299), nur auf Decks (vom Playlist-Titel übernommen).
@@ -533,6 +533,7 @@ impl RadioShow {
         let c = Cues {
             cue_in: cues.cue_in,
             cue_out: cues.cue_out,
+            ramp: cues.ramp,
             ..Cues::default()
         };
         c.validate(None)?;
@@ -550,6 +551,7 @@ impl RadioShow {
         let c = Cues {
             cue_in: cues.cue_in,
             cue_out: cues.cue_out,
+            ramp: cues.ramp,
             ..Cues::default()
         };
         c.validate(None)?;
@@ -812,6 +814,7 @@ mod tests {
             seconds: 10.0,
             auto_cues: Cues::default(),
             vocal: Some(3.0),
+            vocal_skip: None,
         });
         assert!(e.is_measured());
         assert_eq!(e.vocal, Some(3.0));
@@ -834,6 +837,7 @@ mod tests {
             seconds: 180.0,
             auto_cues: Cues::default(),
             vocal: None,
+            vocal_skip: None,
         };
         for (old, fade) in [(0.0, None), (0.3, None), (45.0, Some(41.0))] {
             let mut e = PlaylistEntry::new(&f);
@@ -870,6 +874,7 @@ mod tests {
             seconds: 12.0,
             auto_cues: auto,
             vocal: Some(4.5),
+            vocal_skip: None,
         };
         let mut fresh = PlaylistEntry::new("/musik/a.wav");
         fresh.set_measured(m);
@@ -985,5 +990,25 @@ mod tests {
         assert!(show.set_cart_cues(3, bad).is_err());
         let back: RadioShow = serde_json::from_str(&serde_json::to_string(&show).unwrap()).unwrap();
         assert_eq!(back.carts[3].as_ref().unwrap().cues.cue_out, Some(2.0));
+    }
+
+    /// Die Ramp von Hand gilt auch auf Cart und Deck (Rückmeldung 21.12.2026).
+    #[test]
+    fn carts_and_decks_keep_a_ramp_set_by_hand() {
+        let mut show = RadioShow::default();
+        let cues = Cues {
+            cue_in: Some(0.5),
+            ramp: Some(9.5),
+            ..Cues::default()
+        };
+        show.carts[2] = Some(CartEntry::new("/musik/Titel.mp3"));
+        show.set_cart_cues(2, cues).unwrap();
+        assert_eq!(show.carts[2].as_ref().unwrap().cues.ramp, Some(9.5));
+        show.decks[0] = Some(CartEntry::new("/musik/Titel.mp3"));
+        show.set_deck_cues(0, cues).unwrap();
+        let deck = show.decks[0].as_ref().unwrap();
+        assert_eq!(deck.cues.ramp, Some(9.5));
+        let mark = vocal_mark(&deck.cues, Some(20.0)).unwrap();
+        assert_eq!((mark.seconds, mark.estimated), (9.5, false));
     }
 }
