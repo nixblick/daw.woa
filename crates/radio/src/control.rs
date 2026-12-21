@@ -1767,7 +1767,18 @@ impl Controller {
             self.carts[slot] = None;
             self.cart_vocal[slot] = None;
         }
-        self.load_carts(&changed);
+        // Was im Zwischenspeicher liegt, ist sofort da; der Rest lädt der Control-Thread nach
+        // und nach (wie beim Öffnen) oder sofort, wenn der Cart vorher gedrückt wird (#655).
+        let (cached, later): (Vec<usize>, Vec<usize>) = changed.iter().partition(|&&slot| {
+            self.show.carts[slot]
+                .as_ref()
+                .is_none_or(|c| self.cart_cache.get(&c.path).is_some())
+        });
+        self.load_carts(&cached);
+        for slot in later {
+            self.unloaded.retain(|u| *u != Unloaded::Cart(slot));
+            self.unloaded.push(Unloaded::Cart(slot));
+        }
         let ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
         tracing::info!(
             set = i + 1,

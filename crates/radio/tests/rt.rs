@@ -895,3 +895,33 @@ fn mic_meter_shows_signal_while_closed() {
     );
     assert!(out < 1e-6, "geschlossenes Mikro hörbar: {out}");
 }
+
+/// #655: Ein Satzwechsel, dessen Carts nicht im Zwischenspeicher liegen, lädt sie nicht am
+/// Stück (Sekunden Stillstand des Control-Threads), sondern nach und nach wie beim Öffnen;
+/// ein früher gedrückter Cart lädt sofort.
+#[test]
+fn cart_set_switch_defers_uncached_carts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.wav");
+    let b = tmp.path().join("b.wav");
+    write_tone(&a, 1.0, 0.0, 0.1);
+    write_tone(&b, 2.0, 0.0, 0.1);
+    let (mut c, _m) = Controller::new(RadioShow::default(), SR);
+    c.assign_cart(0, Some(a)).unwrap();
+    c.select_cart_set(1).unwrap();
+    c.assign_cart(0, Some(b)).unwrap();
+    // Frischer Controller: leerer Zwischenspeicher.
+    let (mut c, _m) = Controller::new(c.show().clone(), SR);
+    c.select_cart_set(0).unwrap();
+    assert!(c.cart_seconds(0).is_none(), "noch nicht geladen");
+    c.trigger_cart(0);
+    assert!(
+        (c.cart_seconds(0).unwrap() - 1.0).abs() < 0.01,
+        "Druck lädt sofort"
+    );
+    c.select_cart_set(1).unwrap();
+    assert!(c.cart_seconds(0).is_some(), "Satz 2 war noch im Speicher");
+    c.select_cart_set(0).unwrap();
+    assert!(c.cart_seconds(0).is_some(), "Satz 1 war noch im Speicher");
+    while c.load_next_audio() {}
+}

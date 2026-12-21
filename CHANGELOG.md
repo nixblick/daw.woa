@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.68 — 2026-12-22
+
+- **Cartwall-Satzwechsel hält das Pult nicht mehr an (#655):** Die Protokolle von 0.42.67 zeigten bei einem Moderator weiter 1,6 bis 28 Sekunden je Wechsel, weil WOA alle noch nicht gemerkten Carts am Stück las. Jetzt ist ein gewechselter Satz sofort da, soweit seine Carts schon im Speicher liegen; die übrigen lädt WOA nach und nach im Hintergrund, ein vorher gedrückter Cart lädt sofort. Der Code `radio.cart_set.switch_ms` misst damit nur noch den Stillstand beim Wechsel, nicht mehr die ganze Ladezeit.
+
 ## 0.42.67 — 2026-12-21
 
 - **Cartwall-Sätze wechseln schneller (Hinweis eines Moderators):** Beim Satzwechsel las WOA jedes Cart nacheinander neu von der Platte und schätzte dabei jedes Mal den Gesangseinsatz, bei voll belegten Sätzen mehrere Sekunden. Jetzt lädt WOA die Carts eines Satzes parallel und behält schon gelesene im Speicher (bis 768 MB). Ein Satz, der einmal offen war, ist danach sofort da.
