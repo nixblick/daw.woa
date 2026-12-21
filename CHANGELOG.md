@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.66 — 2026-12-21
+
+- **Dauertest meldet keine fehlende Übernahme mehr, nur weil die Oberfläche noch misst (#653):** `woa-headless broadcast-test` rechnet die Fristen und die Sendezeit erst ab dem Moment, in dem die Oberfläche alle Titel gemessen hat. Kommt die Übernahme zu spät, steht die tatsächliche Dauer im Bericht. Die App selbst ist nicht betroffen.
+
 ## 0.42.65 — 2026-12-20
 
 - **Bei einem Stream-Abriss steht im Log, wo er lag (#651, Meldung eines Moderators):** Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt aus dem Stream-Prozess Neuverbindungen und verworfene Daten (Leitung oder Server), Lücken im Sendemix (Oberfläche) und Hänger des Stream-Prozesses selbst (Rechner), jeweils als festen Code mit dem Zählerstand. Die Ursache des gemeldeten Abrisses ist damit noch nicht geklärt.

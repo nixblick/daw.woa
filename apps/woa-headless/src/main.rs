@@ -250,6 +250,12 @@ enum Cmd {
         /// Bericht als JSON.
         #[arg(long)]
         report: Option<PathBuf>,
+        /// Frist in Sekunden für die erste Übernahme, ab „bereit“ (für Tests).
+        #[arg(long, hide = true, default_value_t = 10)]
+        connect_limit: u64,
+        /// Frist in Sekunden für die Übernahme nach dem Neustart, ab „bereit“ (für Tests).
+        #[arg(long, hide = true, default_value_t = 15)]
+        handback_limit: u64,
     },
     /// Kindprozess von broadcast-test: Sendemixer im Takt, Null-Ausgabe.
     #[command(hide = true)]
@@ -363,6 +369,8 @@ struct BroadcastArgs {
     emergency: Vec<PathBuf>,
     data: Option<PathBuf>,
     report: Option<PathBuf>,
+    connect_limit: u64,
+    handback_limit: u64,
 }
 
 fn run_broadcast_test(a: BroadcastArgs) -> ExitCode {
@@ -411,6 +419,8 @@ fn run_broadcast_test(a: BroadcastArgs) -> ExitCode {
         },
         data,
         report: a.report,
+        connect_limit: std::time::Duration::from_secs(a.connect_limit),
+        handback_limit: std::time::Duration::from_secs(a.handback_limit),
     };
     println!(
         "broadcast-test: {} s gegen {}, Oberfläche wird {} beendet, Daten in {}",
@@ -560,6 +570,8 @@ fn main() -> ExitCode {
             emergency,
             data,
             report,
+            connect_limit,
+            handback_limit,
         } => {
             return run_broadcast_test(BroadcastArgs {
                 radio,
@@ -574,6 +586,8 @@ fn main() -> ExitCode {
                 emergency,
                 data,
                 report,
+                connect_limit,
+                handback_limit,
             });
         }
         Cmd::LogTest { url, timeout } => cmd_log_test(&url, timeout),

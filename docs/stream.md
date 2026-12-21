@@ -63,7 +63,8 @@ Hörerzahl werden bei Icecast noch nicht übertragen. Für den Dauertest gibt es
 
 `woa-headless broadcast-test radio.json --hours 8 --pass-file … --emergency …` sendet ohne Audiogerät
 gegen einen Server, beendet die Oberfläche einmal hart und prüft die Übernahme durch die
-Notfall-Playlist. Zähler und Bericht: siehe CHANGELOG 0.5.0. `streamd-status.json` hat dafür
+Notfall-Playlist. Die Fristen für die Übernahme und die Sendezeit laufen erst, wenn die Oberfläche
+die Playlist gemessen hat; der Test dauert um die Messzeit länger. Zähler und Bericht: siehe CHANGELOG 0.5.0. `streamd-status.json` hat dafür
 `live_underruns`.
 
 ## Einrichten
