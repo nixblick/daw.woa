@@ -276,6 +276,9 @@ pub struct Controller {
     deck_armed: [bool; crate::DECKS],
     /// Playlist-Einträge, die Zeit-Events sind (nach uid).
     event_runs: HashMap<u32, EventRun>,
+    /// Schon gesendete Events (Playlist-Einträge): „Vorheriger“ und „Titel wiederholen“ gehen
+    /// daran vorbei.
+    events_done: Vec<u32>,
     /// Letztes gespieltes Event und seine Abweichung in Sekunden (positiv: zu spät).
     last_event: Option<(String, f64)>,
     /// Verpasste Events seit dem Start.
@@ -445,6 +448,7 @@ impl Controller {
             last_queued: None,
             deck_armed: [false; crate::DECKS],
             event_runs: HashMap::new(),
+            events_done: Vec::new(),
             last_event: None,
             events_missed: 0,
             preview: None,
@@ -1252,10 +1256,12 @@ impl Controller {
         }
     }
 
-    /// Musiktitel vor `i`, ohne eingeplante Events.
+    /// Musiktitel vor `i`, ohne Events: weder eingeplante noch schon gesendete.
     fn prev_title(&self, i: usize) -> Option<usize> {
         let mut k = self.show.prev_music(i)?;
-        while self.event_planned(self.show.playlist[k].uid) {
+        while self.event_planned(self.show.playlist[k].uid)
+            || self.events_done.contains(&self.show.playlist[k].uid)
+        {
             k = self.show.prev_music(k)?;
         }
         Some(k)
@@ -3563,6 +3569,7 @@ impl Controller {
         for u in started {
             if let Some(r) = self.event_runs.get_mut(&u) {
                 r.started = true;
+                self.events_done.push(u);
                 let dev = now - r.at as f64;
                 tracing::info!(event = %r.name, hard = r.hard, deviation_s = dev, "time event started");
                 self.last_event = Some((r.name.clone(), dev));
@@ -3789,18 +3796,26 @@ impl Controller {
             return;
         }
         // Ein hartes Event zur selben Zeit geht vor, das weiche kommt gleich danach.
-        let hard_first = !hard
-            && self
-                .event_runs
-                .values()
-                .any(|r| r.hard && r.fired && !r.started);
+        let hard_first = self
+            .event_runs
+            .iter()
+            .filter(|(_, r)| !hard && r.hard && r.fired && !r.started)
+            .filter_map(|(u, _)| self.index_of(*u))
+            .max();
         let frame =
-            self.status.clock.load(Ordering::Acquire) + (in_secs * f64::from(self.rate)) as u64;
+            // Etwas Vorlauf: Ein zu spät geladenes Event schneidet trotzdem ein.
+            self.status.clock.load(Ordering::Acquire)
+                + (in_secs.max(0.25) * f64::from(self.rate)) as u64;
         if let Some(r) = self.event_runs.get_mut(&uid) {
             r.fired = true;
             r.start = hard.then_some(frame);
         }
-        if hard_first {
+        if let Some(h) = hard_first {
+            // In der Playlist direkt dahinter, sonst käme das harte danach noch einmal.
+            if let Some(i) = self.index_of(uid).filter(|&i| i < h) {
+                let e = self.show.playlist.remove(i);
+                self.show.playlist.insert(h, e);
+            }
             return;
         }
         // Das Event muss das nächste sein: gleich hinter den laufenden Titel.

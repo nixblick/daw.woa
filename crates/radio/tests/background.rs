@@ -310,6 +310,13 @@ fn due_event_plays_once_its_file_is_ready() {
             c.show().playlist.iter().any(|e| e.path == ev)
         });
         assert_eq!(c.events_missed(), 0);
+        if matches!(timing, Timing::Hard) {
+            // Es schneidet in den laufenden Titel ein und wartet nicht auf dessen Ende.
+            until(&mut c, &mut m, Some(hour + 1.0), "Event läuft", |c| {
+                c.current_index()
+                    .is_some_and(|i| c.show().playlist[i].path == ev)
+            });
+        }
     }
 }
 
@@ -675,6 +682,8 @@ fn two_events_at_the_same_time_both_play_and_the_show_goes_on() {
         assert_eq!(c.events_missed(), 0, "{second:?}");
         if matches!(second, Timing::Soft) {
             assert_eq!(heard[1], news, "das harte zuerst");
+            let at = |p: &PathBuf| c.show().playlist.iter().position(|e| e.path == *p);
+            assert!(at(&news) < at(&jingle), "sonst käme das harte doppelt");
         }
     }
 }
