@@ -76,14 +76,20 @@ fn load_stereo_inner(path: &Path, rate: u32) -> Result<Stereo, String> {
         return Err(format!("{}: Abtastrate außerhalb", short_name(path)));
     }
     let d = decode_file(path).map_err(|e| format!("{}: {e}", short_name(path)))?;
-    let (left, right) = d.stereo();
-    if d.rate == rate || left.is_empty() {
+    let from = d.rate;
+    // Speicher sparen (Review 22.12.2026): Datei verbrauchen, je Kanal umrechnen und das
+    // Original gleich freigeben, statt drei Kopien gleichzeitig zu halten.
+    let (left, right) = d.into_stereo();
+    if from == rate || left.is_empty() {
         return Ok(Stereo { left, right });
     }
-    Ok(Stereo {
-        left: resample(&left, d.rate, rate),
-        right: resample(&right, d.rate, rate),
-    })
+    let left = {
+        let l = resample(&left, from, rate);
+        drop(left);
+        l
+    };
+    let right = resample(&right, from, rate);
+    Ok(Stereo { left, right })
 }
 
 /// Linear von `from` auf `to` Hz.

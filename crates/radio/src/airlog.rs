@@ -659,7 +659,7 @@ mod tests {
     #[test]
     fn audible_reads_playlist_decks_and_carts() {
         let mut v = View {
-            playlist: vec![entry("a"), entry("b")],
+            playlist: vec![entry("a"), entry("b")].into(),
             current: Some(1),
             running: true,
             remaining_title: 30.0,
@@ -695,12 +695,12 @@ mod tests {
             ]
         );
         // Ein Voice-Track ist Moderation, keine Musik.
-        v.playlist[1].voice = Some(crate::station::VoiceBrief {
+        std::sync::Arc::make_mut(&mut v.playlist)[1].voice = Some(crate::station::VoiceBrief {
             params: crate::voicetrack::VoiceParams::default(),
             check: false,
         });
         assert_eq!(audible(&v)[0].source, Source::Voice);
-        v.playlist[1].voice = None;
+        std::sync::Arc::make_mut(&mut v.playlist)[1].voice = None;
         // Pausiert oder gestoppt: die Playlist zählt nicht.
         v.paused = Some((10.0, 30.0));
         assert!(audible(&v).iter().all(|p| p.source != Source::Playlist));
@@ -714,7 +714,7 @@ mod tests {
         party.sides[1].index = Some(1);
         party.sides[1].playing = true;
         let mut v = View {
-            playlist: vec![entry("a"), entry("b")],
+            playlist: vec![entry("a"), entry("b")].into(),
             current: Some(0),
             running: true,
             party: Some(party),

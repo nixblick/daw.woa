@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::audio::{Measured, measure_file};
+use crate::audio::{Measured, Stereo, measure_file};
 use crate::control::Controller;
 use crate::show::RadioShow;
 use crate::{CARTS, mixer::NONE};
@@ -58,6 +58,8 @@ enum Msg {
     /// Befehl samt Zeitpunkt des Absendens (Wartezeit fürs Log, #595).
     Job(Job, Instant),
     Measured(PathBuf, Result<Measured, String>),
+    /// Ein Cart aus dem Hintergrund-Lader: Platz, Pfad, Audio und Gesangseinsatz.
+    CartDecoded(usize, PathBuf, Result<(Stereo, Option<f64>), String>),
     Quit,
 }
 
@@ -100,12 +102,16 @@ pub struct DeckView {
     pub back_to_playlist: bool,
     /// Erster Gesangseinsatz (#299): Ramp-Marke oder Schätzung.
     pub vocal: Option<crate::show::VocalMark>,
+    /// Belegt, die Datei lädt noch im Hintergrund (#655).
+    pub loading: bool,
 }
 
 /// Schnappschuss für die Oberfläche.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
-    pub playlist: Vec<ViewEntry>,
+    /// Geteilt: neu gebaut nur, wenn sich die Sendung ändert; ein Bild kopiert nur den Zeiger
+    /// (Review 22.12.2026).
+    pub playlist: Arc<Vec<ViewEntry>>,
     /// Namen aller Playlisten und Index der aktiven (crate::playlists).
     pub playlists: Vec<String>,
     pub active_playlist: usize,
@@ -166,6 +172,8 @@ pub struct View {
     pub cart_vocal_in: Vec<Option<f64>>,
     /// Gesamtdauer je Cart in Sekunden (#292), `None` = frei oder nicht geladen.
     pub cart_seconds: Vec<Option<f64>>,
+    /// Cart belegt, aber noch nicht geladen (lädt im Hintergrund).
+    pub cart_loading: Vec<bool>,
     /// Namen der Cart-Wall-Sätze und der aktive (#292).
     pub cart_sets: Vec<String>,
     pub cart_set: usize,
@@ -252,16 +260,18 @@ pub struct Station {
 
 impl Station {
     /// Startet den Thread mit `controller`.
-    pub fn spawn(controller: Controller) -> Result<Self, String> {
+    pub fn spawn(mut controller: Controller) -> Result<Self, String> {
+        controller.set_background_loading(true);
         let (tx, rx) = channel();
         let view = Arc::new(Mutex::new(View::default()));
         let show = Arc::new(Mutex::new(controller.show().clone()));
         let rate = controller.rate();
         let measuring = Arc::new(AtomicUsize::new(0));
         let (v, s, m) = (Arc::clone(&view), Arc::clone(&show), Arc::clone(&measuring));
+        let loader = cart_loader(tx.clone(), rate);
         let thread = std::thread::Builder::new()
             .name("woa-radio-control".into())
-            .spawn(move || run(controller, rx, v, s, m))
+            .spawn(move || run(controller, rx, v, s, m, loader))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             tx,
@@ -329,6 +339,9 @@ impl Station {
                 .name("woa-radio-measure".into())
                 .spawn(move || {
                     for p in qrx {
+                        // Kurz Luft lassen: Beim Start misst WOA viele Titel nacheinander, und
+                        // das Fenster soll dabei flüssig bleiben (Review 22.12.2026).
+                        std::thread::sleep(std::time::Duration::from_millis(100));
                         let r = measure_file(&p, rate);
                         if tx.send(Msg::Measured(p, r)).is_err() {
                             return;
@@ -382,6 +395,16 @@ fn deck_view(c: &Controller, k: usize) -> DeckView {
     let rate = f64::from(c.rate());
     let entry = c.show().decks.get(k).and_then(Option::as_ref);
     let state = st.deck_state[k].load(Ordering::Acquire);
+    if let Some(e) = entry.filter(|_| c.deck_loading(k)) {
+        return DeckView {
+            title: Some(e.label.clone()),
+            path: Some(e.path.clone()),
+            cues: e.cues,
+            back_to_playlist: c.deck_return(k),
+            loading: true,
+            ..DeckView::default()
+        };
+    }
     if entry.is_none() || state == crate::mixer::DECK_EMPTY {
         return DeckView {
             back_to_playlist: c.deck_return(k),
@@ -402,7 +425,60 @@ fn deck_view(c: &Controller, k: usize) -> DeckView {
         length: (end as f64 / rate - start).max(0.0),
         back_to_playlist: c.deck_return(k),
         vocal: entry.and_then(|e| crate::show::vocal_mark(&e.cues, e.vocal)),
+        loading: false,
     }
+}
+
+/// Startet den Thread, der Carts nacheinander dekodiert (#655): eine 30-Minuten-Datei hält so
+/// nur ihn an, nicht das Pult. `None`, wenn kein Thread startet; dann lädt der Control-Thread.
+fn cart_loader(tx: Sender<Msg>, rate: u32) -> Option<Sender<(usize, PathBuf)>> {
+    let (qtx, qrx) = channel::<(usize, PathBuf)>();
+    let spawned = std::thread::Builder::new()
+        .name("woa-radio-carts".into())
+        .spawn(move || {
+            for (slot, p) in qrx {
+                let r = crate::audio::load_stereo(&p, rate).map(|s| {
+                    let v = crate::control::cart_vocal_start(&s, rate);
+                    (s, v)
+                });
+                if tx.send(Msg::CartDecoded(slot, p, r)).is_err() {
+                    return;
+                }
+            }
+        });
+    match spawned {
+        Ok(_) => Some(qtx),
+        Err(e) => {
+            tracing::warn!(art = "radio.cart_thread_failed", error = %e, "cart loader thread failed");
+            None
+        }
+    }
+}
+
+/// Zeilen der Playlist für die Anzeige.
+fn playlist_view_of(c: &Controller) -> Vec<ViewEntry> {
+    let target = c.show().target_lufs;
+    c.show()
+        .playlist
+        .iter()
+        .map(|e| ViewEntry {
+            title: e.title(),
+            path: e.path.clone(),
+            seconds: e.seconds,
+            lufs: e.lufs,
+            gain_db: e.gain_db(target),
+            cues: e.cues,
+            voice: e.voice.as_ref().map(|v| VoiceBrief {
+                params: v.params,
+                check: v.check,
+            }),
+            vocal: e
+                .voice
+                .is_none()
+                .then(|| crate::show::vocal_mark(&e.cues, e.vocal))
+                .flatten(),
+        })
+        .collect()
 }
 
 fn run(
@@ -411,9 +487,11 @@ fn run(
     view: Arc<Mutex<View>>,
     show_out: Arc<Mutex<RadioShow>>,
     measuring: Arc<AtomicUsize>,
+    mut loader: Option<Sender<(usize, PathBuf)>>,
 ) {
     let mut revision = 0u64;
     let mut last_show = c.show().clone();
+    let mut playlist_view = Arc::new(playlist_view_of(&c));
     let mut messages = MessageLog::default();
     loop {
         loop {
@@ -432,6 +510,7 @@ fn run(
                         }
                     }
                 }
+                Ok(Msg::CartDecoded(slot, p, r)) => c.cart_decoded(slot, &p, r),
                 Ok(Msg::Quit) | Err(TryRecvError::Disconnected) => {
                     if c.is_recording() {
                         c.stop_recording();
@@ -443,13 +522,32 @@ fn run(
         }
         // Nach dem Öffnen offene Carts und Decks nachladen (#642), eines je Runde, damit
         // Befehle und Ansicht dazwischen drankommen.
-        c.load_next_audio();
+        match &loader {
+            Some(q) => {
+                c.load_next_deck();
+                c.pfl_poll();
+                while let Some((slot, p)) = c.take_cart_job() {
+                    if q.send((slot, p)).is_err() {
+                        // Lader-Thread beendet (z. B. Panik an einer kaputten Datei): ab jetzt
+                        // lädt der Control-Thread selbst, offene Aufträge werden frei.
+                        tracing::warn!(art = "radio.cart_thread_gone", "cart loader thread gone");
+                        c.cart_loader_gone();
+                        loader = None;
+                        break;
+                    }
+                }
+            }
+            None => {
+                c.load_next_audio();
+            }
+        }
         c.pump();
         if let Some(m) = c.take_message() {
             messages.push(m);
         }
         if *c.show() != last_show {
             last_show = c.show().clone();
+            playlist_view = Arc::new(playlist_view_of(&c));
             revision += 1;
             if let Ok(mut s) = show_out.lock() {
                 *s = last_show.clone();
@@ -458,30 +556,8 @@ fn run(
         let st = c.status();
         let party = c.party_view();
         let dj = c.dj_view();
-        let target = c.show().target_lufs;
         let v = View {
-            playlist: c
-                .show()
-                .playlist
-                .iter()
-                .map(|e| ViewEntry {
-                    title: e.title(),
-                    path: e.path.clone(),
-                    seconds: e.seconds,
-                    lufs: e.lufs,
-                    gain_db: e.gain_db(target),
-                    cues: e.cues,
-                    voice: e.voice.as_ref().map(|v| VoiceBrief {
-                        params: v.params,
-                        check: v.check,
-                    }),
-                    vocal: e
-                        .voice
-                        .is_none()
-                        .then(|| crate::show::vocal_mark(&e.cues, e.vocal))
-                        .flatten(),
-                })
-                .collect(),
+            playlist: Arc::clone(&playlist_view),
             playlists: c.show().playlist_names(),
             active_playlist: c.show().active,
             current: if party.is_some() {
@@ -566,6 +642,7 @@ fn run(
                 .map(|r| r.load(Ordering::Acquire) as f64 / f64::from(c.rate()))
                 .collect(),
             cart_seconds: (0..CARTS).map(|i| c.cart_seconds(i)).collect(),
+            cart_loading: (0..CARTS).map(|i| c.cart_loading(i)).collect(),
             cart_vocal_in: (0..CARTS).map(|i| c.cart_vocal_in(i)).collect(),
             cart_sets: c.show().cart_set_names(),
             cart_set: c.show().cart_set,

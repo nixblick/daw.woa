@@ -138,6 +138,7 @@ Meldungen auf dem Schirm, `wert` = Anzahl:
 | `radio.msg.reconnect_failed`, `radio.msg.output_lost` | Audio-Ausgang |
 | `radio.msg.mic_back`, `radio.msg.mic_lost`, `radio.msg.mic_silent`, `radio.msg.mic_rate`, `radio.msg.mic_failed` | Mikrofon |
 | `radio.msg.cart_keys`, `radio.msg.key_taken`, `radio.msg.drop_failed` | Tasten und Ablage |
+| `radio.msg.still_loading` | Deck oder Cart gedrückt, die lange Datei lädt noch im Hintergrund |
 | `radio.msg.show_changed_outside`, `radio.msg.show_load_failed`, `radio.msg.save_failed` | radio.json |
 
 Zeilen der Meldungszeile, einmal je Erscheinen: `radio.notice.pult_lost`,

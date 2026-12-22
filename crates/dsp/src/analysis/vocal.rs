@@ -82,8 +82,19 @@ pub fn detect_vocal_start(left: &[f32], right: &[f32], rate: u32) -> Option<f64>
     estimate_vocal_start(left, right, rate).ok()
 }
 
-/// Wie [`detect_vocal_start`], mit dem Grund, wenn es keine Schätzung gibt.
-pub fn estimate_vocal_start(left: &[f32], right: &[f32], rate: u32) -> Result<f64, VocalSkip> {
+/// Vorschlag zum Übernehmen im Editor: die sichere Schätzung oder, wo [`detect_vocal_start`]
+/// schweigt, die erste deutliche Stelle, die nach Gesang klingt (`sure = false`). Kann daneben
+/// liegen; der Mensch hört gegen und übernimmt oder setzt selbst.
+pub fn suggest_vocal_start(left: &[f32], right: &[f32], rate: u32) -> Option<(f64, bool)> {
+    let p = probabilities(left, right, rate).ok()?;
+    match onset(&p) {
+        Ok(t) if t <= MAX_ONSET_S => Some((t, true)),
+        Ok(t) | Err((VocalSkip::Unclear | VocalSkip::TooLate, Some(t))) => Some((t, false)),
+        Err(_) => None,
+    }
+}
+
+fn probabilities(left: &[f32], right: &[f32], rate: u32) -> Result<Vec<f32>, VocalSkip> {
     if rate < MIN_RATE {
         return Err(VocalSkip::LowRate);
     }
@@ -99,7 +110,12 @@ pub fn estimate_vocal_start(left: &[f32], right: &[f32], rate: u32) -> Result<f6
     if mono.iter().all(|x| x.abs() < QUIET) {
         return Err(VocalSkip::Quiet);
     }
-    let t = onset(&vocal_probability(&mono, rate))?;
+    Ok(vocal_probability(&mono, rate))
+}
+
+/// Wie [`detect_vocal_start`], mit dem Grund, wenn es keine Schätzung gibt.
+pub fn estimate_vocal_start(left: &[f32], right: &[f32], rate: u32) -> Result<f64, VocalSkip> {
+    let t = onset(&probabilities(left, right, rate)?).map_err(|(why, _)| why)?;
     if t > MAX_ONSET_S {
         return Err(VocalSkip::TooLate);
     }
@@ -107,14 +123,14 @@ pub fn estimate_vocal_start(left: &[f32], right: &[f32], rate: u32) -> Result<f6
 }
 
 /// Erster sicherer Einsatz in einer Folge von Wahrscheinlichkeiten (je 0,2 s).
-fn onset(p: &[f32]) -> Result<f64, VocalSkip> {
+fn onset(p: &[f32]) -> Result<f64, (VocalSkip, Option<f64>)> {
     let mean = |x: &[f32]| x.iter().sum::<f32>() / x.len().max(1) as f32;
     let k = (0..p.len().saturating_sub(HOLD))
         .find(|&k| p[k] > HIGH && mean(&p[k..k + HOLD]) > LOW)
-        .ok_or(VocalSkip::NoRise)?;
+        .ok_or((VocalSkip::NoRise, None))?;
     let t = k as f64 * STEP_S;
     if t < MIN_ONSET_S {
-        return Err(VocalSkip::FromStart);
+        return Err((VocalSkip::FromStart, None));
     }
     let mut before = p[k.saturating_sub(100)..k.saturating_sub(4)].to_vec();
     before.sort_by(|a, b| b.total_cmp(a));
@@ -122,7 +138,7 @@ fn onset(p: &[f32]) -> Result<f64, VocalSkip> {
     if before.is_empty() || mean(&before) <= CLEAR {
         Ok(t)
     } else {
-        Err(VocalSkip::Unclear)
+        Err((VocalSkip::Unclear, Some(t)))
     }
 }
 
@@ -367,14 +383,20 @@ mod tests {
         // Kurzer Ausreißer zählt nicht.
         assert_eq!(
             onset(&p(&[(60, 0.1), (2, 0.9), (60, 0.1)])),
-            Err(VocalSkip::NoRise)
+            Err((VocalSkip::NoRise, None))
         );
         // Davor schon halb Gesang: unsicher, also keine Angabe.
-        assert_eq!(onset(&p(&[(60, 0.6), (40, 0.9)])), Err(VocalSkip::Unclear));
+        assert_eq!(
+            onset(&p(&[(60, 0.6), (40, 0.9)])),
+            Err((VocalSkip::Unclear, Some(12.0)))
+        );
         // Gesang von Anfang an ist keine Ramp.
-        assert_eq!(onset(&p(&[(2, 0.1), (60, 0.9)])), Err(VocalSkip::FromStart));
-        assert_eq!(onset(&p(&[(100, 0.1)])), Err(VocalSkip::NoRise));
-        assert_eq!(onset(&[]), Err(VocalSkip::NoRise));
+        assert_eq!(
+            onset(&p(&[(2, 0.1), (60, 0.9)])),
+            Err((VocalSkip::FromStart, None))
+        );
+        assert_eq!(onset(&p(&[(100, 0.1)])), Err((VocalSkip::NoRise, None)));
+        assert_eq!(onset(&[]), Err((VocalSkip::NoRise, None)));
     }
 
     #[test]

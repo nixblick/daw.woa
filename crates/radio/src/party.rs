@@ -839,7 +839,8 @@ mod tests {
                 entry("Abba - Waterloo", 200.0),
                 entry("Queen - Radio Ga Ga", 180.0),
                 entry("Solo", 60.0),
-            ],
+            ]
+            .into(),
             current: Some(0),
             running: true,
             remaining_title: 50.0,

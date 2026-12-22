@@ -77,6 +77,28 @@ impl Decoded {
             .collect()
     }
 
+    /// Wie [`Self::stereo`], aber verbraucht die Datei: Der linke Kanal entsteht im Speicher
+    /// der interleavten Samples. Spitze etwa 1,5-mal die Datei statt doppelt (lange
+    /// Hintergrundmusik auf einem Notebook mit wenig RAM).
+    pub fn into_stereo(self) -> (Vec<f32>, Vec<f32>) {
+        let ch = self.channels.max(1);
+        let n = self.frames();
+        let mut s = self.samples;
+        let right: Vec<f32> = if ch > 1 {
+            s.chunks_exact(ch).map(|f| f[1]).collect()
+        } else {
+            s.clone()
+        };
+        if ch > 1 {
+            for i in 0..n {
+                s[i] = s[i * ch];
+            }
+        }
+        s.truncate(n);
+        s.shrink_to_fit();
+        (s, right)
+    }
+
     /// Links/rechts (mono wird verdoppelt, mehr als zwei Kanäle: die ersten beiden).
     pub fn stereo(&self) -> (Vec<f32>, Vec<f32>) {
         let ch = self.channels.max(1);
@@ -577,6 +599,18 @@ pub fn resample_linear(x: &[f32], from: u32, to: u32) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn into_stereo_matches_stereo() {
+        for ch in [1usize, 2, 3] {
+            let d = Decoded {
+                samples: (0..ch * 5).map(|i| i as f32).collect(),
+                channels: ch,
+                rate: 44_100,
+            };
+            assert_eq!(d.clone().into_stereo(), d.stereo(), "{ch} Kanäle");
+        }
+    }
+
     use super::*;
     use crate::export::export_stereo;
 

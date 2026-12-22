@@ -65,7 +65,8 @@ fn view_of(c: &Controller) -> View {
                 voice: None,
                 vocal: None,
             })
-            .collect(),
+            .collect::<Vec<_>>()
+            .into(),
         current: c.current_index(),
         cue: c.cue_index(),
         running: c.is_running(),
