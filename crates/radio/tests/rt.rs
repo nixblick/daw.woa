@@ -967,3 +967,42 @@ fn carts_are_decoded_off_the_control_thread() {
     c.select_cart_set(0).unwrap();
     assert!((c.cart_seconds(0).unwrap() - 1.0).abs() < 0.01);
 }
+
+/// Review 22.12.2026: Im Betrieb liest ein Hintergrund-Thread das Deck; der Control-Thread
+/// legt es erst ein, wenn es fertig ist. Eine kleine Datei spielt beim Drücken sofort.
+#[test]
+fn decks_load_in_the_background() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.wav");
+    write_tone(&a, 1.0, 0.0, 0.1);
+    let (mut c, _m) = Controller::new_deferred(RadioShow::default(), SR);
+    c.set_background_loading(true);
+    c.deck_load(0, a.clone(), woa_radio::Cues::default())
+        .unwrap();
+    assert!(c.deck_loading(0), "liegt erst beim Hintergrund-Lader");
+    let t0 = std::time::Instant::now();
+    while c.deck_loading(0) {
+        assert!(t0.elapsed().as_secs() < 20, "Deck nie geladen");
+        c.load_next_deck();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(c.show().decks[0].is_some());
+    // Kleine Datei, noch nicht im Hintergrund fertig: Druck lädt sofort.
+    let b = tmp.path().join("b.wav");
+    write_tone(&b, 0.5, 0.0, 0.1);
+    c.deck_load(1, b, woa_radio::Cues::default()).unwrap();
+    c.deck_play(1);
+    assert!(!c.deck_loading(1), "kleine Datei spielt beim Drücken");
+    // Unlesbare Datei: Meldung statt endlosem Warten.
+    let bad = tmp.path().join("kaputt.wav");
+    std::fs::write(&bad, b"kein wav").unwrap();
+    c.deck_load(2, bad, woa_radio::Cues::default()).unwrap();
+    let t0 = std::time::Instant::now();
+    while c.deck_loading(2) {
+        assert!(t0.elapsed().as_secs() < 20, "Fehler nie gemeldet");
+        c.load_next_deck();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(c.show().decks[2].is_none());
+    assert!(c.take_message().is_some());
+}

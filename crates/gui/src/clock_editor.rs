@@ -912,7 +912,7 @@ mod tests {
         e.set_autodj(true);
         // Von Hand gesetzt, nicht in der Bibliothek: bleibt, zählt als belegte Zeit.
         let mut v = View {
-            playlist: vec![entry("/fremd/hand.wav", 100.0)],
+            playlist: vec![entry("/fremd/hand.wav", 100.0)].into(),
             current: None,
             cue: 0,
             running: false,
@@ -930,7 +930,7 @@ mod tests {
         assert!(!add.contains(&PathBuf::from("/fremd/hand.wav")));
         // Playlist wächst um die Wahl, die Handtitel bleiben vorn.
         for p in &add {
-            v.playlist.push(entry(&p.to_string_lossy(), 180.0));
+            std::sync::Arc::make_mut(&mut v.playlist).push(entry(&p.to_string_lossy(), 180.0));
         }
         assert_eq!(v.playlist[0].path, PathBuf::from("/fremd/hand.wav"));
         // Bereit gefüllt: nichts mehr zu tun.

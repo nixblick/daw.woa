@@ -216,6 +216,18 @@ pub struct Controller {
     codes: Codes,
     /// Vorhören (PFL), falls ein Kopfhörer-Ausgang eingehängt ist.
     pfl: Option<PflHandle>,
+    /// Im Betrieb (Station): Decks, Carts und Vorhören dekodieren Hintergrund-Threads, der
+    /// Control-Thread wartet nie auf eine Datei. Offline (Tests, Render) lädt er selbst.
+    background: bool,
+    /// Lädt Decks vorab (im Betrieb).
+    deck_preload: Preloader,
+    /// Lädt fürs Vorhören (in der Rate des Kopfhörer-Ausgangs, ohne Messen).
+    pfl_loader: Option<Preloader>,
+    /// Vorhören, das startet, sobald die Datei gelesen ist: Pfad, ab Sekunde, Quelle.
+    pfl_wanted: Option<(PathBuf, f64, Option<PflSource>)>,
+    /// Zuletzt vorgehörte Datei (Pfad, Dateistand, Puffer): Springen im Schnitt-Editor
+    /// dekodiert nicht jedes Mal neu.
+    pfl_cache: Option<(PathBuf, Option<String>, Shared<Stereo>)>,
     /// Was gerade vorgehört wird (Titel, Cart, Deck), für den Umschalt-Knopf.
     pfl_source: Option<PflSource>,
     /// Feste Zeit-Events (Paket 29).
@@ -349,6 +361,11 @@ impl Controller {
             cue_history: CueHistory::default(),
             codes: Codes::default(),
             pfl: None,
+            background: false,
+            deck_preload: Preloader::new(rate.max(1)),
+            pfl_loader: None,
+            pfl_wanted: None,
+            pfl_cache: None,
             pfl_source: None,
             events: EventClock::default(),
             event_files: HashMap::new(),
@@ -380,25 +397,67 @@ impl Controller {
     /// Hintergrund-Thread ([`Self::take_cart_job`]), damit eine lange Datei den Control-Thread
     /// nicht anhält.
     pub fn load_next_deck(&mut self) -> bool {
-        let Some(&next) = self
+        let decks: Vec<usize> = self
             .unloaded
             .iter()
-            .find(|u| matches!(u, Unloaded::Deck(_)))
-        else {
-            return false;
-        };
-        self.load_slot(next);
-        true
+            .filter_map(|u| match u {
+                Unloaded::Deck(k) => Some(*k),
+                Unloaded::Cart(_) => None,
+            })
+            .collect();
+        for k in decks {
+            let Some(path) = self
+                .show
+                .decks
+                .get(k)
+                .and_then(Option::as_ref)
+                .map(|e| e.path.clone())
+            else {
+                self.load_deck(k);
+                return true;
+            };
+            if self.preload.is_ready(&path) || self.deck_preload.is_ready(&path) {
+                self.load_deck(k);
+                return true;
+            }
+            if let Some(err) = self.deck_preload.take_failed(&path) {
+                self.unloaded.retain(|u| *u != Unloaded::Deck(k));
+                tracing::warn!(art = "radio.deck_load_failed", error = %err, "deck load failed");
+                self.show.decks[k] = None;
+                self.decks[k] = None;
+                self.send(Cmd::DeckEject(k));
+                self.say(codes::MSG_DECK_LOAD_FAILED, err);
+                return true;
+            }
+            if !self.deck_preload.is_pending(&path) {
+                self.deck_preload.request(&path);
+            }
+        }
+        false
     }
 
     /// Nächstes Cart, das ein Hintergrund-Thread dekodieren soll (Platz, Pfad). Was im
     /// Zwischenspeicher liegt, wird gleich hier eingesetzt.
     pub fn take_cart_job(&mut self) -> Option<(usize, PathBuf)> {
         loop {
-            let slot = self.unloaded.iter().find_map(|u| match u {
-                Unloaded::Cart(i) if !self.cart_inflight.iter().any(|(s, _)| s == i) => Some(*i),
-                _ => None,
-            })?;
+            // Kleinste Datei zuerst: Jingles sind gleich da, lange Musik kommt danach.
+            let slot = self
+                .unloaded
+                .iter()
+                .filter_map(|u| match u {
+                    Unloaded::Cart(i) if !self.cart_inflight.iter().any(|(s, _)| s == i) => {
+                        Some(*i)
+                    }
+                    _ => None,
+                })
+                .min_by_key(|&i| {
+                    self.show
+                        .carts
+                        .get(i)
+                        .and_then(Option::as_ref)
+                        .and_then(|c| std::fs::metadata(&c.path).ok())
+                        .map_or(u64::MAX, |m| m.len())
+                })?;
             let Some(Some(c)) = self.show.carts.get(slot) else {
                 self.unloaded.retain(|u| *u != Unloaded::Cart(slot));
                 continue;
@@ -468,9 +527,50 @@ impl Controller {
 
     /// Lädt `slot` sofort, falls er noch auf seine Reihe wartet (Tastendruck kam früher).
     fn load_if_waiting(&mut self, slot: Unloaded) {
-        if self.unloaded.contains(&slot) {
-            self.load_slot(slot);
+        if !self.unloaded.contains(&slot) {
+            return;
         }
+        // Im Betrieb: eine kurze Datei sofort lesen (Jingle), eine lange nicht. Sie lädt im
+        // Hintergrund weiter; bis dahin sagt WOA, dass sie noch lädt (#655).
+        if self.background && !self.quick_to_load(slot) {
+            let what = match slot {
+                Unloaded::Deck(k) => format!("Deck {}", crate::show::deck_name(k)),
+                Unloaded::Cart(i) => format!("Cart {}", i + 1),
+            };
+            self.say(
+                codes::MSG_STILL_LOADING,
+                format!("{what} lädt noch (lange Datei), gleich bereit"),
+            );
+            return;
+        }
+        self.load_slot(slot);
+    }
+
+    /// Fertig im Hintergrund oder klein genug, um es sofort zu lesen?
+    fn quick_to_load(&self, slot: Unloaded) -> bool {
+        let path = match slot {
+            Unloaded::Deck(k) => self.show.decks.get(k),
+            Unloaded::Cart(i) => self.show.carts.get(i),
+        }
+        .and_then(Option::as_ref)
+        .map(|e| e.path.clone());
+        let Some(path) = path else {
+            return true;
+        };
+        if self.preload.is_ready(&path) || self.deck_preload.is_ready(&path) {
+            return true;
+        }
+        std::fs::metadata(&path).is_ok_and(|m| m.len() <= QUICK_LOAD_BYTES)
+    }
+
+    /// Schaltet das Laden im Hintergrund ein (die Station tut das beim Start).
+    pub fn set_background_loading(&mut self, on: bool) {
+        self.background = on;
+    }
+
+    /// Ist Deck `deck` belegt, aber noch nicht geladen?
+    pub fn deck_loading(&self, deck: usize) -> bool {
+        self.unloaded.contains(&Unloaded::Deck(deck))
     }
 
     fn send(&mut self, cmd: Cmd) {
@@ -491,6 +591,7 @@ impl Controller {
 
     /// `defer`: geänderte Decks und Carts nur vormerken statt gleich zu dekodieren.
     fn adopt_show(&mut self, mut show: RadioShow, defer: bool) {
+        let defer = defer || self.background;
         show.sanitize();
         let old: Vec<(PathBuf, u32)> = self
             .show
@@ -1454,7 +1555,11 @@ impl Controller {
             return;
         };
         let (path, mut cues) = (e.path.clone(), e.cues);
-        let loaded = match self.preload.take(&path) {
+        let loaded = match self
+            .preload
+            .take(&path)
+            .or_else(|| self.deck_preload.take(&path))
+        {
             Some(p) => Ok((p.stereo, p.measured)),
             None => load_stereo(&path, self.rate).map(|s| {
                 let m = measure(&s, self.rate);
@@ -1513,7 +1618,17 @@ impl Controller {
             ramp: cues.ramp,
             ..Cues::default()
         };
+        let path = entry.path.clone();
         self.show.decks[deck] = Some(entry);
+        if self.background {
+            // Im Hintergrund lesen (#655); das alte Deck verstummt sofort.
+            self.decks[deck] = None;
+            self.send(Cmd::DeckEject(deck));
+            self.unloaded.retain(|u| *u != Unloaded::Deck(deck));
+            self.unloaded.push(Unloaded::Deck(deck));
+            self.deck_preload.request(&path);
+            return Ok(());
+        }
         self.load_deck(deck);
         if self.show.decks[deck].is_none() {
             return Err(self
@@ -1609,7 +1724,7 @@ impl Controller {
             Some(Some(c)) => c.path.clone(),
             _ => return Err(format!("Deck {} ist leer", crate::show::deck_name(deck))),
         };
-        self.pfl_play(&path, from)
+        self.pfl_play(&path, from, Some(PflSource::Deck(deck)))
     }
 
     /// Hört Deck `deck` vor, ab seinem Cue-In.
@@ -1620,9 +1735,7 @@ impl Controller {
             .get(deck)
             .and_then(Option::as_ref)
             .map_or(0.0, |c| c.cues.start());
-        self.pfl_deck_at(deck, from)?;
-        self.pfl_source = Some(PflSource::Deck(deck));
-        Ok(())
+        self.pfl_deck_at(deck, from)
     }
 
     /// Eingestellte Überblendung in Frames.
@@ -1822,6 +1935,14 @@ impl Controller {
                 Ok(())
             }
             Some(p) => {
+                if self.background && self.cart_cache.get(&p).is_none() {
+                    // Im Hintergrund lesen (#655).
+                    self.carts[slot] = None;
+                    self.cart_vocal[slot] = None;
+                    self.show.carts[slot] = Some(CartEntry::new(p));
+                    self.unloaded.push(Unloaded::Cart(slot));
+                    return Ok(());
+                }
                 let (buf, vocal) = match self.cart_cache.get(&p) {
                     Some(hit) => hit,
                     None => {
@@ -2461,22 +2582,96 @@ impl Controller {
         self.pfl.as_ref().map_or(0.0, PflHandle::position_seconds)
     }
 
-    fn pfl_play(&mut self, path: &Path, from: f64) -> Result<(), String> {
+    /// Hört `path` ab `from` vor. Liegt die Datei nicht schon vor, liest sie im Betrieb ein
+    /// Hintergrund-Thread, und das Vorhören beginnt, sobald sie da ist ([`Self::pfl_poll`]).
+    fn pfl_play(&mut self, path: &Path, from: f64, src: Option<PflSource>) -> Result<(), String> {
         let Some(rate) = self.pfl.as_ref().map(|h| h.rate) else {
             return Err("Kein Kopfhörer-Ausgang für das Vorhören eingestellt".into());
         };
-        let s = load_stereo(path, rate)?;
-        let start = ((from.max(0.0) * f64::from(rate)) as usize).min(s.frames());
-        let buf = Shared::new(&self.collector.handle(), s);
+        let stamp = crate::audio::file_stamp(path);
+        let cached = self
+            .pfl_cache
+            .as_ref()
+            .filter(|(p, st, buf)| p == path && *st == stamp && buf.frames() > 0)
+            .map(|(_, _, buf)| buf.clone());
+        let buf = match cached {
+            Some(buf) => buf,
+            None if self.background => {
+                let loader = match self.pfl_loader.take() {
+                    Some(l) if l.rate() == rate => l,
+                    _ => Preloader::plain(rate),
+                };
+                self.pfl_loader = Some(loader);
+                if let Some(l) = self.pfl_loader.as_mut() {
+                    l.request(path);
+                }
+                self.pfl_wanted = Some((path.to_path_buf(), from, src));
+                return Ok(());
+            }
+            None => {
+                let s = load_stereo(path, rate)?;
+                let buf = Shared::new(&self.collector.handle(), s);
+                self.pfl_cache = Some((path.to_path_buf(), stamp, buf.clone()));
+                buf
+            }
+        };
+        self.pfl_wanted = None;
+        self.pfl_start(path, buf, from, src)
+    }
+
+    fn pfl_start(
+        &mut self,
+        path: &Path,
+        buf: Shared<Stereo>,
+        from: f64,
+        src: Option<PflSource>,
+    ) -> Result<(), String> {
+        let Some(rate) = self.pfl.as_ref().map(|h| h.rate) else {
+            return Err("Kein Kopfhörer-Ausgang für das Vorhören eingestellt".into());
+        };
+        let start = ((from.max(0.0) * f64::from(rate)) as usize).min(buf.frames());
         if let Some(h) = self.pfl.as_mut()
             && h.cmds.push(PflCmd::Play { buf, start }).is_err()
         {
             return Err("Vorhören: Warteschlange voll".into());
         }
-        self.pfl_source = None;
+        self.pfl_source = src;
         tracing::info!(from, "pfl start");
         tracing::info!(target: woa_telemetry::LOCAL_TARGET, datei = %path.display(), "pfl start");
         Ok(())
+    }
+
+    /// Startet ein angefordertes Vorhören, sobald der Hintergrund-Thread die Datei gelesen hat.
+    pub fn pfl_poll(&mut self) {
+        let Some((path, from, src)) = self.pfl_wanted.clone() else {
+            return;
+        };
+        let Some(loader) = self.pfl_loader.as_mut() else {
+            self.pfl_wanted = None;
+            return;
+        };
+        if let Some(err) = loader.take_failed(&path) {
+            self.pfl_wanted = None;
+            self.say(codes::MSG_PREVIEW_FAILED, err);
+            return;
+        }
+        let Some(p) = loader.take(&path) else {
+            if !loader.is_pending(&path) {
+                loader.request(&path);
+            }
+            return;
+        };
+        self.pfl_wanted = None;
+        let buf = Shared::new(&self.collector.handle(), p.stereo);
+        self.pfl_cache = Some((path.clone(), crate::audio::file_stamp(&path), buf.clone()));
+        if let Err(e) = self.pfl_start(&path, buf, from, src) {
+            self.say(codes::MSG_PREVIEW_FAILED, e);
+        }
+    }
+
+    /// Wartet ein Vorhören auf seine Datei?
+    pub fn pfl_loading(&self) -> bool {
+        self.pfl_wanted.is_some()
     }
 
     /// Hört Titel `index` vor, ab Hook (falls `hook`), sonst ab Cue-In.
@@ -2492,9 +2687,7 @@ impl Controller {
             e.cues.start()
         };
         let path = e.path.clone();
-        self.pfl_play(&path, from)?;
-        self.pfl_source = Some(PflSource::Title(index));
-        Ok(())
+        self.pfl_play(&path, from, Some(PflSource::Title(index)))
     }
 
     /// Hört Titel `index` ab Sekunde `from` vor (Cue-Editor).
@@ -2505,12 +2698,12 @@ impl Controller {
             .get(index)
             .map(|e| e.path.clone())
             .ok_or_else(|| format!("Titel {} gibt es nicht", index + 1))?;
-        self.pfl_play(&path, from)
+        self.pfl_play(&path, from, Some(PflSource::Title(index)))
     }
 
     /// Hört eine Datei (z. B. aus der Bibliothek) im Kopfhörer vor, von Anfang an.
     pub fn pfl_file(&mut self, path: &Path) -> Result<(), String> {
-        self.pfl_play(path, 0.0)
+        self.pfl_play(path, 0.0, None)
     }
 
     /// Hört Cart `slot` ab `from` Sekunden vor (Cart-Schnitt).
@@ -2519,7 +2712,7 @@ impl Controller {
             Some(Some(c)) => c.path.clone(),
             _ => return Err(format!("Cart {} ist frei", slot + 1)),
         };
-        self.pfl_play(&path, from)
+        self.pfl_play(&path, from, Some(PflSource::Cart(slot)))
     }
 
     /// Hört Cart `slot` vor, ab seinem Cue-In.
@@ -2531,9 +2724,7 @@ impl Controller {
         let from = self.show.carts[slot]
             .as_ref()
             .map_or(0.0, |c| c.cues.start());
-        self.pfl_play(&path, from)?;
-        self.pfl_source = Some(PflSource::Cart(slot));
-        Ok(())
+        self.pfl_play(&path, from, Some(PflSource::Cart(slot)))
     }
 
     /// Wird gerade `src` vorgehört? Dann zeigt ihr Knopf „Vorhören stoppen“.
@@ -2561,6 +2752,7 @@ impl Controller {
 
     /// Hält das Vorhören an.
     pub fn pfl_stop(&mut self) {
+        self.pfl_wanted = None;
         if self.pfl_playing() {
             tracing::info!("pfl stop");
         }
@@ -3049,6 +3241,10 @@ impl Controller {
 /// liefern `None`. Läuft auf dem Control-Thread beim Laden, nie im Audio-Thread.
 /// Ein parallel geladenes Cart: Platz, Pfad, Audio und Gesangseinsatz oder Fehler.
 type CartLoaded = (usize, PathBuf, Result<(Stereo, Option<f64>), String>);
+
+/// Bis zu dieser Dateigröße liest ein Druck auf ein noch nicht geladenes Deck oder Cart die
+/// Datei sofort (ein Jingle, etwa 5 Minuten MP3); größere laden im Hintergrund weiter.
+const QUICK_LOAD_BYTES: u64 = 8 << 20;
 
 /// So viel dekodiertes Audio hält der Cart-Zwischenspeicher höchstens (Bytes).
 const CART_CACHE_BYTES: usize = 768 << 20;

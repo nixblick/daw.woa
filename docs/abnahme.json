@@ -1418,6 +1418,22 @@
       "tun": "Einen Cartwall-Satz mit langen Hintergrundmusiken wählen, sofort danach Playlist starten und Decks bedienen.",
       "erwartet": "Pult reagiert sofort; noch nicht geladene Carts zeigen kurz „lädt …“, dann ihre Dauer.",
       "version": "0.42.68"
+    },
+    {
+      "id": "deck-laedt-hintergrund",
+      "ansicht": "Radio",
+      "titel": "Lange Datei aufs Deck: Pult bleibt bedienbar",
+      "tun": "Playlist läuft. Eine lange Datei (z. B. 30 Minuten Hintergrundmusik) auf Deck A ziehen und sofort Carts drücken und die Playlist weiterschalten.",
+      "erwartet": "Deck A zeigt kurz „lädt“, dann die Restzeit. Carts, Playlist und Anzeige reagieren währenddessen ohne Hänger. Drückt man Deck A, solange es lädt, kommt „Deck A lädt noch …“.",
+      "version": "0.42.68"
+    },
+    {
+      "id": "vorhoeren-springen",
+      "ansicht": "Radio",
+      "titel": "Vorhören im Schnitt-Editor springt sofort",
+      "tun": "Schnitt-Editor einer langen Datei öffnen, Vorhören ab verschiedenen Stellen mehrmals hintereinander starten.",
+      "erwartet": "Das erste Vorhören darf kurz dauern, jedes weitere startet sofort an der gewählten Stelle.",
+      "version": "0.42.68"
     }
   ]
 }

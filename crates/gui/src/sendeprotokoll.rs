@@ -811,7 +811,8 @@ mod tests {
                 cues: woa_radio::Cues::default(),
                 voice: None,
                 vocal: None,
-            }],
+            }]
+            .into(),
             current: Some(0),
             running: true,
             remaining_title: 200.0,

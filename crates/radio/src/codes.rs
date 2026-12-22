@@ -63,6 +63,8 @@ pub const MSG_MIC_RATE: &str = "radio.msg.mic_rate";
 pub const MSG_MIC_FAILED: &str = "radio.msg.mic_failed";
 pub const MSG_KEY_TAKEN: &str = "radio.msg.key_taken";
 pub const MSG_DROP_FAILED: &str = "radio.msg.drop_failed";
+/// Deck oder Cart gedrückt, die lange Datei lädt noch im Hintergrund.
+pub const MSG_STILL_LOADING: &str = "radio.msg.still_loading";
 
 /// Zeilen der Meldungszeile (Oberfläche), gemeldet beim Erscheinen.
 pub const NOTICE_PULT_LOST: &str = "radio.notice.pult_lost";
@@ -181,6 +183,7 @@ pub const ALL: &[&str] = &[
     MSG_MIC_FAILED,
     MSG_KEY_TAKEN,
     MSG_DROP_FAILED,
+    MSG_STILL_LOADING,
     NOTICE_PULT_LOST,
     NOTICE_TRIGGER_LOST,
     NOTICE_SILENT,

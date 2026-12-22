@@ -29,6 +29,8 @@ pub struct Preloaded {
 
 enum Slot {
     Pending(Instant),
+    /// Nicht lesbar, mit Grund ([`Preloader::take_failed`]).
+    Failed(String),
     Ready {
         stamp: Option<String>,
         item: Box<Preloaded>,
@@ -45,14 +47,31 @@ struct Cache {
 /// der Controller verschwindet.
 pub struct Preloader {
     rate: u32,
+    /// Lautheit, Cues und Gesang messen (Sendeablauf); aus fürs Vorhören.
+    measure: bool,
     cache: Arc<Mutex<Cache>>,
     tx: Option<Sender<PathBuf>>,
 }
 
 impl Preloader {
     pub fn new(rate: u32) -> Self {
+        Self::with_measure(rate, true)
+    }
+
+    /// Nur dekodieren, nicht messen (Vorhören).
+    pub fn plain(rate: u32) -> Self {
+        Self::with_measure(rate, false)
+    }
+
+    /// Abtastrate, in der dieser Lader dekodiert.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    fn with_measure(rate: u32, measure: bool) -> Self {
         Self {
             rate,
+            measure,
             cache: Arc::new(Mutex::new(Cache {
                 slots: HashMap::new(),
                 order: Vec::new(),
@@ -67,9 +86,15 @@ impl Preloader {
             let Ok(mut c) = self.cache.lock() else {
                 return;
             };
-            if c.slots.contains_key(path) {
+            // Fertig oder in Arbeit: nichts tun. Ein alter Fehler wird neu versucht.
+            if matches!(
+                c.slots.get(path),
+                Some(Slot::Pending(_) | Slot::Ready { .. })
+            ) {
                 return;
             }
+            c.slots.remove(path);
+            c.order.retain(|p| p != path);
             // Platz schaffen: älteste angeforderte Einträge raus (laufende Aufträge
             // landen dann nirgends, siehe Thread).
             while c.order.len() >= MAX_READY {
@@ -97,7 +122,7 @@ impl Preloader {
 
     fn spawn(&self) -> Option<Sender<PathBuf>> {
         let (tx, rx) = channel::<PathBuf>();
-        let (cache, rate) = (Arc::clone(&self.cache), self.rate);
+        let (cache, rate, with_measure) = (Arc::clone(&self.cache), self.rate, self.measure);
         let spawned = std::thread::Builder::new()
             .name("woa-radio-preload".into())
             .spawn(move || {
@@ -118,7 +143,18 @@ impl Preloader {
                         Ok(stereo) => {
                             drop(c);
                             let t1 = Instant::now();
-                            let measured = measure(&stereo, rate);
+                            let measured = if with_measure {
+                                measure(&stereo, rate)
+                            } else {
+                                Measured {
+                                    lufs: None,
+                                    peak_db: None,
+                                    seconds: stereo.frames() as f64 / f64::from(rate.max(1)),
+                                    auto_cues: crate::cues::Cues::default(),
+                                    vocal: None,
+                                    vocal_skip: None,
+                                }
+                            };
                             let measure_ms = t1.elapsed().as_millis() as u64;
                             let Ok(mut c) = cache.lock() else {
                                 return;
@@ -136,10 +172,12 @@ impl Preloader {
                             }
                         }
                         Err(e) => {
-                            // Der Fehler wird beim echten Laden gemeldet.
+                            // Der Fehler wird beim echten Laden gemeldet; Decks und Vorhören
+                            // holen ihn mit `take_failed`, statt endlos neu anzufordern.
                             tracing::debug!(error = %e, "preload failed");
-                            c.slots.remove(&p);
-                            c.order.retain(|q| q != &p);
+                            if let Some(slot) = c.slots.get_mut(&p) {
+                                *slot = Slot::Failed(e);
+                            }
                         }
                     }
                 }
@@ -173,6 +211,19 @@ impl Preloader {
         self.cache.lock().is_ok_and(
             |c| matches!(c.slots.get(path), Some(Slot::Pending(t)) if t.elapsed() < PENDING_MAX),
         )
+    }
+
+    /// Grund, falls `path` nicht lesbar war (nimmt den Eintrag heraus).
+    pub fn take_failed(&mut self, path: &Path) -> Option<String> {
+        let mut c = self.cache.lock().ok()?;
+        if !matches!(c.slots.get(path), Some(Slot::Failed(_))) {
+            return None;
+        }
+        c.order.retain(|p| p != path);
+        match c.slots.remove(path) {
+            Some(Slot::Failed(e)) => Some(e),
+            _ => None,
+        }
     }
 
     /// Ist `path` fertig (ohne ihn herauszunehmen)?

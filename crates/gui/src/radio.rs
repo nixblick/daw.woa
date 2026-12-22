@@ -916,6 +916,11 @@ pub struct RadioDesk {
     saved_at: Instant,
     known_mtime: Option<SystemTime>,
     checked_at: Instant,
+    /// Schreibt radio.json im Hintergrund (Review 22.12.2026: Speichern mit fsync und
+    /// Zurücklesen ließ das Fenster auf langsamen Laufwerken stocken).
+    writer: Option<ShowWriter>,
+    /// Seit wann radio.json fremd geändert, aber nicht lesbar ist (halb geschrieben?).
+    foreign_broken: Option<Instant>,
     mic_dropped: Arc<AtomicU64>,
     /// Fehler des Mikro-Stroms (vom Audio-Thread nur gezählt) und ihre gedrosselte Meldung.
     mic_faults: Arc<AtomicU64>,
@@ -2008,6 +2013,8 @@ impl RadioDesk {
             saved_at: Instant::now(),
             known_mtime,
             checked_at: Instant::now(),
+            writer: None,
+            foreign_broken: None,
             mic_dropped: Arc::new(AtomicU64::new(0)),
             mic_faults: Arc::new(AtomicU64::new(0)),
             mic_fault_log: FaultLog::default(),
@@ -2389,31 +2396,39 @@ impl RadioDesk {
         }
         let now = Instant::now();
         let mut check_now = false;
-        if self.view.revision != self.saved_revision
+        self.poll_writer();
+        let busy = self.writer.as_ref().is_some_and(|w| w.busy);
+        if !busy
+            && self.view.revision != self.saved_revision
             && now.duration_since(self.saved_at).as_millis() >= 700
         {
             if self.foreign_change() {
-                // Erst die fremde Änderung (build_playlist) übernehmen, nicht überschreiben.
-                self.saved_revision = self.view.revision;
-                self.fail(
-                    codes::MSG_SHOW_CHANGED_OUTSIDE,
-                    "radio.json wurde außerhalb geändert: neuer Stand übernommen, \
-                     die letzte Änderung hier nicht gespeichert"
-                        .into(),
-                );
-                check_now = true;
-            } else {
-                let show = self
-                    .station
-                    .as_ref()
-                    .map(|st| st.show())
-                    .unwrap_or_default();
-                self.write_show(&show);
-                if self.save_error.is_none() {
+                if RadioShow::load(&self.radio_path).is_ok() {
+                    // Erst die fremde Änderung (build_playlist) übernehmen, nicht überschreiben.
+                    self.foreign_broken = None;
                     self.saved_revision = self.view.revision;
+                    self.fail(
+                        codes::MSG_SHOW_CHANGED_OUTSIDE,
+                        "radio.json wurde außerhalb geändert: neuer Stand übernommen, \
+                         die letzte Änderung hier nicht gespeichert"
+                            .into(),
+                    );
+                    check_now = true;
+                } else if now.duration_since(*self.foreign_broken.get_or_insert(now))
+                    >= Duration::from_secs(5)
+                {
+                    // Fremd geändert und dauerhaft unlesbar: unser Stand repariert die Datei,
+                    // statt die eigene Änderung zu verwerfen.
+                    self.foreign_broken = None;
+                    self.save_in_background();
                 }
+            } else {
+                self.save_in_background();
             }
             self.saved_at = now;
+        }
+        if busy {
+            return;
         }
         if check_now || now.duration_since(self.checked_at).as_secs() >= 2 {
             self.checked_at = now;
@@ -2451,6 +2466,56 @@ impl RadioDesk {
         }
     }
 
+    /// Gibt den aktuellen Stand dem Hintergrund-Schreiber; ohne Thread schreibt es selbst.
+    fn save_in_background(&mut self) {
+        let Some(show) = self.station.as_ref().map(|st| st.show()) else {
+            return;
+        };
+        let revision = self.view.revision;
+        if self.writer.is_none() {
+            self.writer = ShowWriter::spawn();
+        }
+        let sent = self
+            .writer
+            .as_mut()
+            .is_some_and(|w| w.send(self.radio_path.clone(), show.clone(), revision));
+        if !sent {
+            self.writer = None;
+            self.write_show(&show);
+            if self.save_error.is_none() {
+                self.saved_revision = revision;
+            }
+        }
+    }
+
+    /// Ergebnis des Hintergrund-Schreibers übernehmen. `wait`: so lange darauf warten.
+    fn poll_writer_for(&mut self, wait: Duration) {
+        let Some(done) = self.writer.as_mut().and_then(|w| w.take(wait)) else {
+            return;
+        };
+        match done.result {
+            Ok((m, written)) => {
+                self.known_mtime = m;
+                self.last_written = written;
+                self.save_error = None;
+                self.saved_revision = done.revision;
+            }
+            Err(e) => {
+                if done.revision == 0 {
+                    self.writer = None;
+                }
+                tracing::warn!(art = "radio.save_failed", error = %e, "radio.json not saved");
+                let msg = format!("radio.json nicht gespeichert: {e}");
+                self.fail(codes::MSG_SAVE_FAILED, msg.clone());
+                self.save_error = Some(msg);
+            }
+        }
+    }
+
+    fn poll_writer(&mut self) {
+        self.poll_writer_for(Duration::ZERO);
+    }
+
     /// Schreibt `show` nach radio.json und merkt sich Stand und Uhrzeit.
     fn write_show(&mut self, show: &RadioShow) {
         match show.save(&self.radio_path) {
@@ -2472,6 +2537,11 @@ impl RadioDesk {
     /// bevor das Pult neu geöffnet wird (Vorhören, Ausgänge). Vorher ging eine Änderung der
     /// letzten 0,7 s verloren, und ein neu geöffnetes Pult las den alten Stand.
     pub fn flush(&mut self) {
+        // Ein Schreiben im Hintergrund erst abschließen, sonst hielte es gleich die eigene
+        // Datei für fremd.
+        if self.writer.as_ref().is_some_and(|w| w.busy) {
+            self.poll_writer_for(Duration::from_secs(3));
+        }
         let Some(st) = &self.station else { return };
         let show = st.show_synced(Duration::from_secs(1));
         let on_disk = self.last_written.as_ref() == Some(&show)
@@ -6602,7 +6672,9 @@ impl RadioDesk {
                     } else {
                         theme::led_off()
                     };
-                    let text = if loaded {
+                    let text = if d.loading {
+                        "lädt".to_string()
+                    } else if loaded {
                         clock(d.remaining)
                     } else {
                         "--:--".to_string()
@@ -8566,6 +8638,84 @@ mod design3_tests {
             p.height() >= PLAYLIST_MIN_H - 1.0 && p.bottom() <= size.y + 1.0,
             "Playlist mit vier Gästen {p:?} im Fenster {size:?}"
         );
+    }
+}
+
+/// Fertig geschriebener Stand: Revision und Uhrzeit plus gelesener Inhalt, oder Fehler.
+struct WriteDone {
+    revision: u64,
+    result: Result<(Option<SystemTime>, Option<RadioShow>), String>,
+}
+
+/// Ein Thread, der radio.json schreibt (sicher: Zwischendatei, fsync, umbenennen) und den
+/// geschriebenen Stand zurückliest, ohne das Fenster aufzuhalten. Höchstens ein Auftrag läuft.
+struct ShowWriter {
+    tx: std::sync::mpsc::Sender<(PathBuf, RadioShow, u64)>,
+    rx: std::sync::mpsc::Receiver<WriteDone>,
+    busy: bool,
+}
+
+impl ShowWriter {
+    fn spawn() -> Option<Self> {
+        let (tx, jobs) = std::sync::mpsc::channel::<(PathBuf, RadioShow, u64)>();
+        let (done, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("woa-radio-save".into())
+            .spawn(move || {
+                for (path, show, revision) in jobs {
+                    let result = show
+                        .save(&path)
+                        .map(|()| (mtime(&path), RadioShow::load(&path).ok()));
+                    if done.send(WriteDone { revision, result }).is_err() {
+                        return;
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => Some(Self {
+                tx,
+                rx,
+                busy: false,
+            }),
+            Err(e) => {
+                tracing::warn!(art = "radio.save_thread_failed", error = %e, "save thread failed");
+                None
+            }
+        }
+    }
+
+    fn send(&mut self, path: PathBuf, show: RadioShow, revision: u64) -> bool {
+        let ok = self.tx.send((path, show, revision)).is_ok();
+        self.busy = ok;
+        ok
+    }
+
+    fn take(&mut self, wait: Duration) -> Option<WriteDone> {
+        if !self.busy {
+            return None;
+        }
+        use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+        let gone = || WriteDone {
+            revision: 0,
+            result: Err("Speicher-Thread beendet".into()),
+        };
+        let r = if wait.is_zero() {
+            match self.rx.try_recv() {
+                Ok(d) => Some(d),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(gone()),
+            }
+        } else {
+            match self.rx.recv_timeout(wait) {
+                Ok(d) => Some(d),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => Some(gone()),
+            }
+        };
+        if r.is_some() {
+            self.busy = false;
+        }
+        r
     }
 }
 
