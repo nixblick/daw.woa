@@ -12,6 +12,7 @@ use basedrop::{Owned, Shared};
 use woa_guests::GuestBank;
 
 use crate::audio::Stereo;
+use crate::cart_sets::{CART_SETS, CART_VOICES};
 use crate::cues::CueFrames;
 use crate::dynamics::{BusProcessor, MicChain};
 use crate::level::{Fader, Smoother, crossfade, fader_gains};
@@ -171,7 +172,8 @@ pub enum Cmd {
     TriggerInput(Option<Owned<woa_engine::pairs::LinkRx>>),
     /// Ducking-Auslöser im Pult-Modus (#596): aus, eigener Eingang oder automatisch.
     Trigger(crate::duckdetect::TriggerCfg),
-    /// Cart abspielen (von vorn, wenn er schon läuft).
+    /// Cart abspielen (von vorn, wenn er schon läuft). `slot` ist bei allen Cart-Befehlen die
+    /// Stimme aus [`crate::cart_sets::cart_voice`] (Satz und Platz).
     Cart {
         slot: usize,
         buf: Shared<Stereo>,
@@ -271,10 +273,10 @@ pub struct Status {
     /// Zählt jeden Titelwechsel (auch wenn derselbe Titel noch einmal beginnt).
     pub plays: AtomicU32,
     pub playing: AtomicBool,
-    /// Bit je laufendem Cart.
-    pub carts: AtomicU32,
-    /// Restliche Frames je Cart (0 = steht).
-    pub cart_rest: [AtomicU64; CARTS],
+    /// Bit je laufendem Cart, ein Wort je Cart-Wall-Satz.
+    pub carts: [AtomicU32; CART_SETS],
+    /// Restliche Frames je Cart-Stimme (0 = steht).
+    pub cart_rest: [AtomicU64; CART_VOICES],
     /// Zustand je Deck: [`DECK_EMPTY`], [`DECK_READY`] oder [`DECK_PLAYING`].
     pub deck_state: [AtomicU32; DECKS],
     /// Stelle im Deck (Frames).
@@ -355,7 +357,7 @@ impl Default for Status {
             end: AtomicU64::new(0),
             plays: AtomicU32::new(0),
             playing: AtomicBool::new(false),
-            carts: AtomicU32::new(0),
+            carts: std::array::from_fn(|_| AtomicU32::new(0)),
             cart_rest: std::array::from_fn(|_| AtomicU64::new(0)),
             deck_state: std::array::from_fn(|_| AtomicU32::new(DECK_EMPTY)),
             deck_pos: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -774,7 +776,10 @@ pub struct Mixer {
     pausing: bool,
     /// Pausiert: der Titel steht und wird nicht weitergespielt.
     held: bool,
-    carts: [Option<Voice>; CARTS],
+    /// Eine Stimme je Satz und Platz.
+    carts: [Option<Voice>; CART_VOICES],
+    /// Bis hier (ausschließlich) sind Cart-Stimmen belegt, je Block bestimmt.
+    carts_used: usize,
     decks: [Option<DeckPlay>; DECKS],
     /// Party: zwei eigene Seiten über den Crossfader, im Musikzweig.
     party: [Option<DeckPlay>; PARTY_SIDES],
@@ -900,6 +905,7 @@ impl Mixer {
             pausing: false,
             held: false,
             carts: std::array::from_fn(|_| None),
+            carts_used: 0,
             decks: std::array::from_fn(|_| None),
             party: std::array::from_fn(|_| None),
             party_fader: Fader::new(0.0, r),
@@ -1445,6 +1451,11 @@ impl Mixer {
         self.trim_mic_backlog();
         // Carts ducken die Musik (#149); geprüft je Block, das reicht bei 80 ms Glättung.
         // Nur solange er hörbar ist: Stille am Ende hält die Musik nicht unten (#324).
+        self.carts_used = self
+            .carts
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |i| i + 1);
         let carts_on = self.carts.iter().flatten().any(|c| c.pos < c.duck_end);
         if carts_on != self.carts_on {
             self.carts_on = carts_on;
@@ -1586,7 +1597,7 @@ impl Mixer {
 
             // Carts.
             let (mut cl, mut cr) = (0.0f32, 0.0f32);
-            for slot in self.carts.iter_mut() {
+            for slot in self.carts.iter_mut().take(self.carts_used) {
                 if let Some(v) = slot {
                     let mut g = v.gain;
                     let mut gone = v.pos >= v.end;
@@ -1913,15 +1924,17 @@ impl Mixer {
             Ordering::Release,
         );
         s.playing.store(self.playing, Ordering::Release);
-        let mut mask = 0u32;
+        let mut masks = [0u32; CART_SETS];
         for (i, v) in self.carts.iter().enumerate() {
             if v.is_some() {
-                mask |= 1 << i;
+                masks[i / CARTS] |= 1 << (i % CARTS);
             }
             let rest = v.as_ref().map_or(0, |v| v.end.saturating_sub(v.pos) as u64);
             s.cart_rest[i].store(rest, Ordering::Release);
         }
-        s.carts.store(mask, Ordering::Release);
+        for (c, mask) in s.carts.iter().zip(masks) {
+            c.store(mask, Ordering::Release);
+        }
         for (k, d) in self.decks.iter().enumerate() {
             let (state, pos, end) = DeckPlay::state(d.as_ref());
             s.deck_state[k].store(state, Ordering::Release);

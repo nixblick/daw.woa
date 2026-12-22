@@ -2,6 +2,10 @@
 
 ## 0.42.69 — 2026-12-22
 
+- **Ein laufender Cart gehört zu seinem Satz (Meldung eines Moderators):** Lief ein Cart und man wechselte den Cartwall-Satz, leuchtete dort derselbe Platz als aktiv, und ein Druck darauf hielt den Cart aus dem anderen Satz an. Jetzt hat jeder Satz eigene Stimmen: Der alte Cart spielt zu Ende, der gleiche Platz im neuen Satz startet ganz normal. Ein Punkt am Satz-Knopf zeigt, wo noch ein Cart läuft.
+- **Sendeprotokoll nennt den richtigen Cart:** Nach einem Satzwechsel trug es für einen noch laufenden Cart die Datei vom gleichen Platz des neuen Satzes ein. Jetzt zählt die Datei, mit der er gestartet ist.
+- **Vorhören, Schnitt-Editor und Umbenennen achten auf den Satz:** Nach einem Satzwechsel zeigen und ändern sie nicht mehr den Cart auf demselben Platz des neuen Satzes; der Schnitt-Editor schließt sich.
+- **Protokoll:** Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt auch Start und Stopp eines Carts als Zahl aus Satz und Platz (206 = Satz 2, Cart 6), ohne Namen.
 - **Playlist, Zeit-Events und Voice-Tracks laden im Hintergrund:** Der Control-Thread wartet auch auf diese Dateien nicht mehr. Lädt der nächste Titel beim Ende des laufenden noch, bleibt die Sendung an und er startet, sobald er bereit ist. „Start“ oder ein Sprung auf eine lange Datei merkt sich den Druck und führt ihn dann aus; die Start-Taste zeigt so lange „Lädt …“, ein zweiter Druck darauf oder „Stopp“ nimmt ihn zurück. Ein Zeit-Event, dessen Datei zu seiner Zeit noch lädt, kommt gleich danach; ein festes höchstens 20 s später, sonst meldet WOA es als verpasst. Kurze Dateien (bis 8 MB) liest ein Druck weiter sofort. Noch nicht umgestellt: die beiden Decks der Party- und DJ-Ansicht.
 - **Deck gedrückt, solange es lädt:** Das Deck zeigt „gleich“ und startet, sobald die Datei gelesen ist. Ein zweiter Druck nimmt es zurück, ebenso Leeren. Decks und Playlist bleiben dabei unabhängig voneinander. Carts starten bewusst nicht von selbst.
 - **Derselbe Titel wird nicht zweimal gelesen:** Neu bereitlegen (Cue-Punkte geändert, Titel wiederholen) nimmt den Puffer, der schon da ist.

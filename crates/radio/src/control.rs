@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::cart_sets::{CART_SETS, CART_VOICES, cart_voice};
 use crate::codes::{self, Codes};
 
 use basedrop::{Collector, Owned, Shared};
@@ -155,6 +156,20 @@ pub enum PflSource {
     Deck(usize),
 }
 
+/// Quelle des Vorhörens und der Cart-Wall-Satz, der dabei gezeigt war.
+type PflFrom = Option<(PflSource, usize)>;
+
+/// Ein laufender Cart, mit der Datei, mit der er gestartet ist.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CartOnAir {
+    pub set: usize,
+    pub slot: usize,
+    pub path: PathBuf,
+    pub title: String,
+    /// Sekunden bis zum Ende.
+    pub remaining: f64,
+}
+
 /// Steuert einen [`Mixer`].
 pub struct Controller {
     collector: Collector,
@@ -186,6 +201,8 @@ pub struct Controller {
     /// Geschätzter Gesangseinsatz je Cart (Sekunden ab Dateianfang, #299), beim Laden aus
     /// dem dekodierten Puffer gemessen (Control-Thread).
     cart_vocal: Vec<Option<f64>>,
+    /// Datei und Name je Cart-Stimme beim letzten Start.
+    carts_on_air: Vec<Option<(PathBuf, String)>>,
     /// Schon dekodierte Carts (auch aus anderen Sätzen), damit ein Satzwechsel nicht jedes Mal
     /// alle Dateien neu liest (Rückmeldung 21.12.2026).
     cart_cache: CartCache,
@@ -224,12 +241,12 @@ pub struct Controller {
     /// Lädt fürs Vorhören (in der Rate des Kopfhörer-Ausgangs, ohne Messen).
     pfl_loader: Option<Preloader>,
     /// Vorhören, das startet, sobald die Datei gelesen ist: Pfad, ab Sekunde, Quelle.
-    pfl_wanted: Option<(PathBuf, f64, Option<PflSource>)>,
+    pfl_wanted: Option<(PathBuf, f64, PflFrom)>,
     /// Zuletzt vorgehörte Datei (Pfad, Dateistand, Puffer): Springen im Schnitt-Editor
     /// dekodiert nicht jedes Mal neu.
     pfl_cache: Option<(PathBuf, Option<String>, Shared<Stereo>)>,
     /// Was gerade vorgehört wird (Titel, Cart, Deck), für den Umschalt-Knopf.
-    pfl_source: Option<PflSource>,
+    pfl_source: PflFrom,
     /// Feste Zeit-Events (Paket 29).
     events: EventClock,
     /// Vorab geladene Event-Dateien (nach Event-Kennung).
@@ -385,6 +402,7 @@ impl Controller {
             running: false,
             carts: vec![None; CARTS],
             cart_vocal: vec![None; CARTS],
+            carts_on_air: vec![None; CART_VOICES],
             cart_cache: CartCache::default(),
             cart_inflight: Vec::new(),
             decks: vec![None; crate::DECKS],
@@ -1438,9 +1456,12 @@ impl Controller {
 
     /// Fade-Taste eines Carts (#274): eingestellte Dauer, zweiter Druck stoppt sofort.
     pub fn fade_cart(&mut self, slot: usize) {
+        if slot >= CARTS {
+            return;
+        }
         tracing::info!(slot = slot + 1, "cart fade");
         let f = self.fade_frames();
-        self.send(Cmd::CartFade(slot, f));
+        self.send(Cmd::CartFade(cart_voice(self.show.cart_set, slot), f));
     }
 
     /// Fade alles: blendet alles Laufende (Playlist, Decks, Carts) in der eingestellten Dauer
@@ -1464,7 +1485,7 @@ impl Controller {
     /// Läuft irgendetwas (Playlist, ein Deck oder ein Cart)? Sperrt die Fade-Taste, wenn nicht.
     pub fn anything_running(&self) -> bool {
         self.status.playing.load(Ordering::Acquire)
-            || self.status.carts.load(Ordering::Acquire) != 0
+            || (0..CART_SETS).any(|set| self.carts_playing(set) != 0)
             || self
                 .status
                 .deck_state
@@ -2332,7 +2353,8 @@ impl Controller {
         }
     }
 
-    /// Wechselt den Cart-Wall-Satz (#292). Ein laufender Cart spielt zu Ende; nur Plätze,
+    /// Wechselt den Cart-Wall-Satz (#292). Ein laufender Cart spielt zu Ende und bleibt bei
+    /// seinem Satz; nur Plätze,
     /// deren Belegung sich ändert, werden neu geladen.
     pub fn select_cart_set(&mut self, i: usize) -> Result<(), String> {
         let started = std::time::Instant::now();
@@ -2394,30 +2416,91 @@ impl Controller {
     /// Sekunden bis zum Gesangseinsatz des laufenden Carts `slot` (#299): Ramp-Marke oder
     /// Schätzung; `None`, wenn er steht, keinen erkannten Einsatz hat oder der Gesang schon läuft.
     pub fn cart_vocal_in(&self, slot: usize) -> Option<f64> {
-        if self.status.carts.load(Ordering::Acquire) & (1 << slot) == 0 {
+        let voice = cart_voice(self.show.cart_set, slot);
+        if !self.cart_playing(slot) {
+            return None;
+        }
+        // Neu belegt, während der alte Cart noch läuft: Marken und Länge gehören dem neuen.
+        let path = &self.show.carts.get(slot)?.as_ref()?.path;
+        if self.carts_on_air.get(voice)?.as_ref().map(|(p, _)| p) != Some(path) {
             return None;
         }
         let buf = self.carts.get(slot)?.as_ref()?;
         let cues = self.show.carts.get(slot)?.as_ref()?.cues;
         let mark = crate::show::vocal_mark(&cues, *self.cart_vocal.get(slot)?)?;
         let f = cues.frames(self.rate, buf.frames());
-        let rest = self.status.cart_rest.get(slot)?.load(Ordering::Acquire) as usize;
+        let rest = self.status.cart_rest.get(voice)?.load(Ordering::Acquire) as usize;
         let pos = f.end.saturating_sub(rest) as f64 / f64::from(self.rate);
         let left = mark.seconds - pos;
         (left > 0.0).then_some(left)
     }
 
-    /// Spielt Cart `slot` (überlagert die Musik); läuft er schon, hält er an.
+    /// Laufende Carts in Satz `set`, ein Bit je Platz.
+    pub fn carts_playing(&self, set: usize) -> u32 {
+        self.status
+            .carts
+            .get(set)
+            .map_or(0, |c| c.load(Ordering::Acquire))
+    }
+
+    /// Läuft Cart `slot` des gezeigten Satzes? Ein Cart aus einem anderen Satz zählt nicht.
+    pub fn cart_playing(&self, slot: usize) -> bool {
+        slot < CARTS && self.carts_playing(self.show.cart_set) & (1 << slot) != 0
+    }
+
+    /// Restzeit von Cart `slot` des gezeigten Satzes in Sekunden (0 = steht).
+    pub fn cart_remaining(&self, slot: usize) -> f64 {
+        self.cart_rest_seconds(cart_voice(self.show.cart_set, slot))
+    }
+
+    fn cart_rest_seconds(&self, voice: usize) -> f64 {
+        self.status
+            .cart_rest
+            .get(voice)
+            .map_or(0.0, |r| r.load(Ordering::Acquire) as f64)
+            / f64::from(self.rate)
+    }
+
+    /// Alle laufenden Carts mit der Datei, mit der sie gestartet sind, aus jedem Satz (fürs
+    /// Sendeprotokoll).
+    pub fn carts_on_air(&self) -> Vec<CartOnAir> {
+        self.carts_on_air
+            .iter()
+            .enumerate()
+            .filter_map(|(voice, c)| {
+                let (path, title) = c.as_ref()?;
+                let remaining = self.cart_rest_seconds(voice);
+                (remaining > 0.0).then(|| CartOnAir {
+                    set: voice / CARTS,
+                    slot: voice % CARTS,
+                    path: path.clone(),
+                    title: title.clone(),
+                    remaining,
+                })
+            })
+            .collect()
+    }
+
+    /// Spielt Cart `slot` des gezeigten Satzes (überlagert die Musik); läuft er schon, hält er
+    /// an. Carts anderer Sätze laufen unberührt weiter.
     pub fn trigger_cart(&mut self, slot: usize) {
-        if self.status.carts.load(Ordering::Acquire) & (1 << slot) != 0 {
-            tracing::info!(slot = slot + 1, "cart stop");
-            self.send(Cmd::CartStop(slot));
+        if slot >= CARTS {
+            return;
+        }
+        let set = self.show.cart_set;
+        let voice = cart_voice(set, slot);
+        // Satz und Platz in einer Zahl: 206 = Satz 2, Cart 6.
+        let wert = codes::cart_number(set, slot);
+        if self.cart_playing(slot) {
+            tracing::info!(art = codes::CART_STOP, wert, "cart stop");
+            self.send(Cmd::CartStop(voice));
             return;
         }
         self.load_if_waiting(Unloaded::Cart(slot));
         if let Some(Some(buf)) = self.carts.get(slot) {
             tracing::info!(
-                slot = slot + 1,
+                art = codes::CART_START,
+                wert,
                 queue_wait_ms = self.queue_wait.as_millis() as u64,
                 callback_frames =
                     woa_engine::latency::OUTPUT_CALLBACK_FRAMES.load(Ordering::Relaxed),
@@ -2425,17 +2508,13 @@ impl Controller {
                 "cart start"
             );
             let buf = buf.clone();
-            let cues = self
-                .show
-                .carts
-                .get(slot)
-                .and_then(Option::as_ref)
-                .map(|c| c.cues)
-                .unwrap_or_default();
+            let entry = self.show.carts.get(slot).and_then(Option::as_ref);
+            let cues = entry.map(|c| c.cues).unwrap_or_default();
+            self.carts_on_air[voice] = entry.map(|c| (c.path.clone(), c.label.clone()));
             let f = cues.frames(self.rate, buf.frames());
             let duck_end = buf.audible_end(f.start, f.end);
             self.send(Cmd::Cart {
-                slot,
+                slot: voice,
                 buf,
                 gain: 1.0,
                 start: f.start,
@@ -2985,6 +3064,7 @@ impl Controller {
     /// Hört `path` ab `from` vor. Liegt die Datei nicht schon vor, liest sie im Betrieb ein
     /// Hintergrund-Thread, und das Vorhören beginnt, sobald sie da ist ([`Self::pfl_poll`]).
     fn pfl_play(&mut self, path: &Path, from: f64, src: Option<PflSource>) -> Result<(), String> {
+        let src = src.map(|s| (s, self.show.cart_set));
         let Some(rate) = self.pfl.as_ref().map(|h| h.rate) else {
             return Err("Kein Kopfhörer-Ausgang für das Vorhören eingestellt".into());
         };
@@ -3024,7 +3104,7 @@ impl Controller {
         path: &Path,
         buf: Shared<Stereo>,
         from: f64,
-        src: Option<PflSource>,
+        src: PflFrom,
     ) -> Result<(), String> {
         let Some(rate) = self.pfl.as_ref().map(|h| h.rate) else {
             return Err("Kein Kopfhörer-Ausgang für das Vorhören eingestellt".into());
@@ -3133,12 +3213,15 @@ impl Controller {
 
     /// Wird gerade `src` vorgehört? Dann zeigt ihr Knopf „Vorhören stoppen“.
     pub fn pfl_previewing(&self, src: PflSource) -> bool {
-        self.pfl_playing() && self.pfl_source == Some(src)
+        self.pfl_current() == Some(src)
     }
 
     /// Die gerade vorgehörte Quelle, falls das Vorhören läuft.
     pub fn pfl_current(&self) -> Option<PflSource> {
-        self.pfl_source.filter(|_| self.pfl_playing())
+        let (src, set) = self.pfl_source.filter(|_| self.pfl_playing())?;
+        // Ein Cart aus einem anderen Satz ist nicht der auf demselben Platz.
+        let other = matches!(src, PflSource::Cart(_)) && set != self.show.cart_set;
+        (!other).then_some(src)
     }
 
     /// Knopf „Vorhören“: Läuft dieselbe Quelle, stoppt er; sonst hört er `src` vor (#205).

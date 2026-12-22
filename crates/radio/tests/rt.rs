@@ -128,7 +128,7 @@ fn ducking_cart_mic_stop_and_recording() {
     block(&mut c, &mut m, &mut l, &mut r);
     let with_cart = l[BLOCK - 1];
     assert!(with_cart > music * 1.1, "{with_cart} vs {music}");
-    assert_ne!(c.status().carts.load(Ordering::Acquire) & (1 << 4), 0);
+    assert_ne!(c.status().carts[0].load(Ordering::Acquire) & (1 << 4), 0);
 
     // Mic open and spoken into (a quiet ±0.01 voice, above the gate): music glides down by
     // 12 dB, no step larger than a small fraction. Averaging two samples cancels the voice.
@@ -150,7 +150,7 @@ fn ducking_cart_mic_stop_and_recording() {
         last = (l[BLOCK - 1] + l[BLOCK - 2]) / 2.0;
     }
     // The cart (0.1 s) is over by now; only ducked music remains.
-    assert_eq!(c.status().carts.load(Ordering::Acquire) & (1 << 4), 0);
+    assert_eq!(c.status().carts[0].load(Ordering::Acquire) & (1 << 4), 0);
     let ratio = 20.0 * (last / music).log10();
     assert!((ratio + 12.0).abs() < 0.2, "ducked by {ratio} dB");
     assert!(max_step < 0.12, "smooth: {max_step}");
@@ -360,7 +360,7 @@ fn level_faders_scale_music_and_carts_smoothly() {
         block(&mut c, &mut m, &mut l, &mut r);
     }
     assert_ne!(
-        c.status().carts.load(Ordering::Acquire) & 1,
+        c.status().carts[0].load(Ordering::Acquire) & 1,
         0,
         "Cart läuft"
     );
@@ -538,7 +538,7 @@ fn cart_plays_only_between_its_cue_points() {
     .unwrap();
     let cut = cart_frames(&mut c, &mut m, 2, 2.5);
     assert!((cut as f64 / f64::from(SR) - 0.75).abs() < 0.02, "{cut}");
-    assert_eq!(c.status().carts.load(Ordering::Acquire) & (1 << 2), 0);
+    assert_eq!(c.status().carts[0].load(Ordering::Acquire) & (1 << 2), 0);
     // Ein Ende hinter der Datei oder vor dem Anfang wird abgelehnt.
     let past = Cues {
         cue_out: Some(5.0),
@@ -627,7 +627,7 @@ fn cart_ducks_music_and_releases_in_the_set_time() {
         for _ in 0..210 {
             block(&mut c, &mut m, &mut l, &mut r);
         }
-        assert_eq!(c.status().carts.load(Ordering::Acquire), 0);
+        assert_eq!(c.status().carts[0].load(Ordering::Acquire), 0);
         let after = l[BLOCK - 1] / music;
         assert!((after - 1.0).abs() < 0.02, "back to {after}");
     }
@@ -761,7 +761,7 @@ fn running_cart_survives_cart_set_switch() {
     let mut r = vec![0.0f32; BLOCK];
     c.trigger_cart(0);
     block(&mut c, &mut m, &mut l, &mut r);
-    assert_ne!(c.status().carts.load(Ordering::Acquire) & 1, 0);
+    assert_ne!(c.status().carts[0].load(Ordering::Acquire) & 1, 0);
 
     c.select_cart_set(1).unwrap();
     assert!(c.show().carts[0].is_none());
@@ -770,7 +770,7 @@ fn running_cart_survives_cart_set_switch() {
         block(&mut c, &mut m, &mut l, &mut r);
     }
     assert_ne!(
-        c.status().carts.load(Ordering::Acquire) & 1,
+        c.status().carts[0].load(Ordering::Acquire) & 1,
         0,
         "läuft weiter"
     );
@@ -780,6 +780,86 @@ fn running_cart_survives_cart_set_switch() {
     assert!(c.show().carts[0].is_some());
     assert!(c.cart_seconds(0).is_some());
     assert!(c.select_cart_set(9).is_err());
+}
+
+/// Moderator 22.12.2026: Ein Cart aus Satz 2 lief, und nach dem Satzwechsel leuchtete derselbe
+/// Platz im neuen Satz; ein Druck darauf hielt den Cart aus Satz 2 an. Jetzt gehört jeder Cart
+/// zu seinem Satz, und das Protokoll nennt die Datei, die wirklich läuft.
+#[test]
+fn a_running_cart_belongs_to_its_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (one, two) = (tmp.path().join("eins.wav"), tmp.path().join("zwei.wav"));
+    write_tone(&one, 2.0, 0.0, 0.1);
+    write_tone(&two, 2.0, 0.0, 0.1);
+    let (mut c, mut m) = Controller::new(RadioShow::default(), SR);
+    let mut l = vec![0.0f32; BLOCK];
+    let mut r = vec![0.0f32; BLOCK];
+    c.assign_cart(5, Some(one)).unwrap();
+    c.select_cart_set(1).unwrap();
+    c.assign_cart(5, Some(two)).unwrap();
+    c.trigger_cart(5);
+    block(&mut c, &mut m, &mut l, &mut r);
+    assert!(c.cart_playing(5));
+
+    // Satz 1: Platz 6 steht, obwohl der aus Satz 2 läuft.
+    c.select_cart_set(0).unwrap();
+    assert!(!c.cart_playing(5));
+    assert_eq!(c.cart_remaining(5), 0.0);
+    assert_eq!(c.carts_playing(1), 1 << 5);
+    let names = |c: &Controller| -> Vec<(usize, String)> {
+        c.carts_on_air()
+            .into_iter()
+            .map(|a| (a.set, a.title))
+            .collect()
+    };
+    assert_eq!(names(&c), [(1, "zwei".to_string())]);
+
+    // Der Druck startet den Cart aus Satz 1, der andere läuft weiter.
+    c.trigger_cart(5);
+    block(&mut c, &mut m, &mut l, &mut r);
+    assert!(c.cart_playing(5));
+    assert_eq!(
+        names(&c),
+        [(0, "eins".to_string()), (1, "zwei".to_string())]
+    );
+
+    // Ausblenden und Stopp treffen nur den gezeigten Satz.
+    c.fade_cart(5);
+    c.fade_cart(5);
+    block(&mut c, &mut m, &mut l, &mut r);
+    assert!(!c.cart_playing(5));
+    c.select_cart_set(1).unwrap();
+    assert!(c.cart_playing(5));
+    c.trigger_cart(5);
+    block(&mut c, &mut m, &mut l, &mut r);
+    assert!(c.carts_on_air().is_empty());
+    assert!(!c.anything_running());
+}
+
+/// Fade alles nimmt auch Carts aus nicht gezeigten Sätzen mit.
+#[test]
+fn fade_all_reaches_carts_of_other_sets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.wav");
+    write_tone(&a, 5.0, 0.0, 0.1);
+    let show = RadioShow {
+        fade_seconds: 0.1,
+        ..RadioShow::default()
+    };
+    let (mut c, mut m) = Controller::new(show, SR);
+    let mut l = vec![0.0f32; BLOCK];
+    let mut r = vec![0.0f32; BLOCK];
+    c.select_cart_set(4).unwrap();
+    c.assign_cart(15, Some(a)).unwrap();
+    c.trigger_cart(15);
+    block(&mut c, &mut m, &mut l, &mut r);
+    c.select_cart_set(0).unwrap();
+    assert!(c.anything_running(), "Cart aus Satz 5 läuft");
+    c.fade_all();
+    for _ in 0..(SR as usize * 2 / BLOCK) {
+        block(&mut c, &mut m, &mut l, &mut r);
+    }
+    assert!(!c.anything_running());
 }
 
 /// Moderator 05.11.2026: offenes, aber stilles Mikro hält die Musik nur 0,5 s unten; danach

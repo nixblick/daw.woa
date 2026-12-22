@@ -129,6 +129,8 @@ pub struct CueEditor {
     pub path: PathBuf,
     /// Cart-Wall statt Playlist: `index` ist das Cart, es zählen Cue-In, Ramp und Cue-Out.
     pub cart: bool,
+    /// Cart-Wall-Satz, zu dem das Cart gehört.
+    pub cart_set: usize,
     /// Deck statt Cart: `index` ist das Deck (mit `cart` gesetzt).
     pub deck: bool,
     title: String,
@@ -186,6 +188,7 @@ impl CueEditor {
             index,
             path,
             cart: false,
+            cart_set: 0,
             deck: false,
             title,
             seconds,

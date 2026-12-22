@@ -115,6 +115,8 @@ die Zweierpotenzen raus. Warnungen und Fehler sind zusätzlich auf 20 je Art und
 | `radio.voice.confirmed` | Anzahl | Voice-Track bestätigt |
 | `radio.deck.start` | Deck (0 bis 2) | Deck gestartet |
 | `radio.deck.end` | Deck (0 bis 2) | Deck zu Ende |
+| `radio.cart.start` | Satz mal 100 plus Platz (206 = Satz 2, Cart 6) | Cart gestartet |
+| `radio.cart.stop` | wie oben | Cart von Hand gestoppt |
 
 Meldungen auf dem Schirm, `wert` = Anzahl:
 

@@ -1442,6 +1442,14 @@
       "tun": "Eine sehr lange Datei (z. B. eine Stunde) neu in die leere Playlist ziehen und sofort Start drücken.",
       "erwartet": "WOA meldet „Titel lädt noch …“ und startet von selbst, sobald er bereit ist. Das Pult bleibt bedienbar, ein zweiter Druck auf Start bricht ab.",
       "version": "0.42.69"
+    },
+    {
+      "id": "cart-gehoert-zum-satz",
+      "ansicht": "Radio",
+      "titel": "Laufendes Cart bleibt bei seinem Satz",
+      "tun": "In Satz 2 Cart 6 mit einer langen Musik starten, auf Satz 1 wechseln und dort Cart 6 drücken.",
+      "erwartet": "In Satz 1 leuchtet Cart 6 erst nach dem Druck und startet; die Musik aus Satz 2 läuft weiter. Am Knopf von Satz 2 zeigt ein Punkt, dass dort noch etwas läuft.",
+      "version": "0.42.69"
     }
   ]
 }

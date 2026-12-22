@@ -57,7 +57,7 @@ impl Source {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Playing {
     pub source: Source,
-    /// Platz in der Quelle (Playlist-Index, sonst 0): Derselbe Pfad an anderer Stelle ist ein
+    /// Platz in der Quelle (Playlist-Index, bei Carts der Satz, sonst 0): Derselbe Pfad an anderer Stelle ist ein
     /// neues Spiel.
     pub slot: usize,
     pub path: PathBuf,
@@ -123,17 +123,15 @@ pub fn audible(v: &View) -> Vec<Playing> {
             });
         }
     }
-    for (k, path) in v.cart_paths.iter().enumerate() {
-        let remaining = v.cart_remaining.get(k).copied().unwrap_or(0.0);
-        if let (true, Some(path)) = (remaining > 0.0, path) {
-            out.push(Playing {
-                source: Source::Cart(k as u8),
-                slot: 0,
-                path: path.clone(),
-                title: v.carts.get(k).cloned().flatten().unwrap_or_default(),
-                remaining: Some(remaining),
-            });
-        }
+    // Aus jedem Satz, mit der Datei vom Start: Die Wand kann längst einen anderen Satz zeigen.
+    for c in &v.carts_on_air {
+        out.push(Playing {
+            source: Source::Cart(c.slot as u8),
+            slot: c.set,
+            path: c.path.clone(),
+            title: c.title.clone(),
+            remaining: Some(c.remaining),
+        });
     }
     out
 }
@@ -675,12 +673,15 @@ mod tests {
                 ..DeckView::default()
             },
         ];
-        v.carts = vec![Some("Jingle".into()), Some("Ruhe".into())];
-        v.cart_paths = vec![
-            Some(PathBuf::from("/j/1.wav")),
-            Some(PathBuf::from("/j/2.wav")),
-        ];
-        v.cart_remaining = vec![1.5, 0.0];
+        // Die Wand zeigt schon einen anderen Satz: Es zählt, womit der Cart gestartet ist.
+        v.carts = vec![Some("Anderer".into()), None];
+        v.carts_on_air = vec![crate::control::CartOnAir {
+            set: 1,
+            slot: 0,
+            path: PathBuf::from("/j/1.wav"),
+            title: "Jingle".into(),
+            remaining: 1.5,
+        }];
         let got = audible(&v);
         let names: Vec<_> = got
             .iter()

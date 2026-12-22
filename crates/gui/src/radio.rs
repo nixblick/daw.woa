@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 use woa_io::controller::{Bus, DeckAction, Target};
+use woa_radio::cart_sets::cart_voice;
 use woa_radio::codes::{self, Codes, StreamCounters, StreamWatch};
 use woa_radio::control::PflSource;
 use woa_radio::mixer::LevelBus;
@@ -414,7 +415,8 @@ fn small_key(ui: &mut egui::Ui, icon: &str, word: &str) -> egui::Response {
 
 /// Segmentschalter `woa-segs`: Mulde mit Knöpfen, gewählt = erhabene `surface`-Fläche.
 /// Liefert je Knopf die Antwort.
-fn segments(ui: &mut egui::Ui, items: &[String], sel: usize) -> Vec<egui::Response> {
+/// `live`: Punkt oben rechts an den Reitern, in denen gerade etwas läuft.
+fn segments(ui: &mut egui::Ui, items: &[String], sel: usize, live: &[bool]) -> Vec<egui::Response> {
     let mut out = Vec::with_capacity(items.len());
     egui::Frame::new()
         .fill(theme::well())
@@ -443,6 +445,13 @@ fn segments(ui: &mut egui::Ui, items: &[String], sel: usize) -> Vec<egui::Respon
                         .corner_radius(theme::RADIUS_SM)
                         .min_size(egui::vec2(30.0, 22.0)),
                     );
+                    if live.get(i).copied().unwrap_or(false) {
+                        ui.painter().circle_filled(
+                            r.rect.right_top() + egui::vec2(-5.0, 5.0),
+                            3.0,
+                            theme::on_air(),
+                        );
+                    }
                     out.push(r);
                 }
             });
@@ -1512,7 +1521,8 @@ pub fn time_parts(unix: i64, zone: Zone) -> (u32, u32, u32) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rename {
     CartSet(usize),
-    Cart(usize),
+    /// Satz und Platz.
+    Cart(usize, usize),
     Title(usize),
 }
 
@@ -1521,7 +1531,7 @@ impl Rename {
     pub fn heading(self) -> String {
         match self {
             Self::CartSet(i) => format!("Cart-Wall-Satz {} umbenennen", i + 1),
-            Self::Cart(s) => format!("Cart {} umbenennen", s + 1),
+            Self::Cart(_, s) => format!("Cart {} umbenennen", s + 1),
             Self::Title(i) => format!("Titel {} umbenennen", i + 1),
         }
     }
@@ -1530,7 +1540,11 @@ impl Rename {
     pub fn apply(self, c: &mut Controller, name: &str) -> Result<(), String> {
         match self {
             Self::CartSet(i) => c.rename_cart_set(i, name),
-            Self::Cart(s) => c.rename_cart(s, name),
+            // Satz inzwischen gewechselt: nicht den Cart auf demselben Platz umbenennen.
+            Self::Cart(set, _) if set != c.show().cart_set => {
+                Err("Der Cart-Wall-Satz wurde gewechselt".into())
+            }
+            Self::Cart(_, s) => c.rename_cart(s, name),
             Self::Title(i) => c.rename_title(i, name),
         }
     }
@@ -5706,16 +5720,23 @@ impl RadioDesk {
             // Sätze 1–5 als Segmentschalter (Design-Runde 3, #292): Klick wechselt, Rechtsklick
             // benennt um; der Name des gewählten Satzes steht daneben.
             let nums: Vec<String> = (1..=v.cart_sets.len()).map(|i| i.to_string()).collect();
-            let rs = segments(ui, &nums, v.cart_set);
+            let rs = segments(ui, &nums, v.cart_set, &v.cart_sets_playing);
             for (i, (r, name)) in rs.into_iter().zip(v.cart_sets.iter()).enumerate() {
-                let label = format!("{} {name}", i + 1);
+                let live = v.cart_sets_playing.get(i).copied().unwrap_or(false);
+                let label = if live {
+                    format!("{} {name}, läuft", i + 1)
+                } else {
+                    format!("{} {name}", i + 1)
+                };
                 let sel = i == v.cart_set;
                 r.widget_info(|| {
                     egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, sel, &label)
                 });
-                let r = r.on_hover_text(format!(
-                    "{name}: Cart-Wall-Satz wechseln · Rechtsklick: Umbenennen"
-                ));
+                let r = r.on_hover_text(if live {
+                    format!("{name}: Hier läuft ein Cart · Klick zeigt den Satz")
+                } else {
+                    format!("{name}: Cart-Wall-Satz wechseln · Rechtsklick: Umbenennen")
+                });
                 if r.clicked() && i != v.cart_set {
                     self.with(move |c| {
                         if let Err(e) = c.select_cart_set(i) {
@@ -5795,7 +5816,7 @@ impl RadioDesk {
                     let now = ui.input(|i| i.time);
                     let pr = self
                         .fades
-                        .progress(FadeKey::Cart(slot), now)
+                        .progress(FadeKey::Cart(cart_voice(v.cart_set, slot)), now)
                         .filter(|_| playing);
                     if playing {
                         let at = egui::Rect::from_min_size(
@@ -5813,7 +5834,8 @@ impl RadioDesk {
                             self.fades.seconds(),
                         );
                         if fr.clicked() {
-                            self.fades.press(FadeKey::Cart(slot), now);
+                            self.fades
+                                .press(FadeKey::Cart(cart_voice(v.cart_set, slot)), now);
                             self.with(move |c| c.fade_cart(slot));
                         }
                     }
@@ -5873,7 +5895,8 @@ impl RadioDesk {
                         if let Some(name) = &label
                             && ui.button("Umbenennen …").clicked()
                         {
-                            self.rename = Some((Rename::Cart(slot), name.clone(), false));
+                            self.rename =
+                                Some((Rename::Cart(v.cart_set, slot), name.clone(), false));
                             ui.close();
                         }
                         if let Some(t) = crate::controls::learn_menu(ui, Target::Cart(slot), None) {
@@ -5885,7 +5908,8 @@ impl RadioDesk {
                         );
                         if playing && ui.button(fade_word).clicked() {
                             let now = ui.input(|i| i.time);
-                            self.fades.press(FadeKey::Cart(slot), now);
+                            self.fades
+                                .press(FadeKey::Cart(cart_voice(v.cart_set, slot)), now);
                             self.with(move |c| c.fade_cart(slot));
                             ui.close();
                         }
@@ -6271,6 +6295,7 @@ impl RadioDesk {
             let cues = self.view.cart_cues.get(slot).copied().unwrap_or_default();
             let mut ed = CueEditor::open(slot, path, title.clone(), None, cues);
             ed.cart = true;
+            ed.cart_set = self.view.cart_set;
             self.cue_editor = Some(ed);
         }
     }
@@ -6341,7 +6366,9 @@ impl RadioDesk {
         let gone = if ed.deck {
             v.decks.get(ed.index).is_none_or(|d| d.title.is_none())
         } else if ed.cart {
-            v.carts.get(ed.index).is_none_or(Option::is_none)
+            // Anderer Satz oder neu belegt: Die Marken gehören nicht zum Cart auf diesem Platz.
+            v.cart_set != ed.cart_set
+                || v.cart_paths.get(ed.index).and_then(Option::as_ref) != Some(&ed.path)
         } else {
             v.playlist.get(ed.index).map(|e| &e.path) != Some(&ed.path)
         };

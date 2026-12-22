@@ -118,7 +118,7 @@ mod port {
         }
         fn lit(&self, t: &Target) -> bool {
             match t {
-                Target::Cart(s) => self.c.status().carts.load(Ordering::Acquire) & (1 << s) != 0,
+                Target::Cart(s) => self.c.status().carts[0].load(Ordering::Acquire) & (1 << s) != 0,
                 _ => false,
             }
         }
@@ -251,7 +251,7 @@ mod port {
             block(&mut d, &mut m, &mut l, &mut r);
         }
         assert_ne!(
-            d.c.status().carts.load(Ordering::Acquire) & 0b10,
+            d.c.status().carts[0].load(Ordering::Acquire) & 0b10,
             0,
             "Cart 2 läuft"
         );
@@ -273,7 +273,7 @@ mod port {
             block(&mut d, &mut m, &mut l, &mut r);
         }
         assert_eq!(
-            d.c.status().carts.load(Ordering::Acquire) & 0b10,
+            d.c.status().carts[0].load(Ordering::Acquire) & 0b10,
             0,
             "Cart 2 steht"
         );
