@@ -189,6 +189,8 @@ pub struct Controller {
     /// Schon dekodierte Carts (auch aus anderen Sätzen), damit ein Satzwechsel nicht jedes Mal
     /// alle Dateien neu liest (Rückmeldung 21.12.2026).
     cart_cache: CartCache,
+    /// Carts, die gerade ein Hintergrund-Thread dekodiert (Platz, Pfad).
+    cart_inflight: Vec<(usize, PathBuf)>,
     /// Dekodierte Titel der Decks A bis C.
     decks: Vec<Option<Shared<Stereo>>>,
     recording: Option<Recording>,
@@ -332,6 +334,7 @@ impl Controller {
             carts: vec![None; CARTS],
             cart_vocal: vec![None; CARTS],
             cart_cache: CartCache::default(),
+            cart_inflight: Vec::new(),
             decks: vec![None; crate::DECKS],
             recording: None,
             record_dropped_seen: 0,
@@ -371,6 +374,89 @@ impl Controller {
         };
         self.load_slot(next);
         true
+    }
+
+    /// Wie [`Self::load_next_audio`], aber nur Decks: Carts dekodiert im Betrieb ein
+    /// Hintergrund-Thread ([`Self::take_cart_job`]), damit eine lange Datei den Control-Thread
+    /// nicht anhält.
+    pub fn load_next_deck(&mut self) -> bool {
+        let Some(&next) = self
+            .unloaded
+            .iter()
+            .find(|u| matches!(u, Unloaded::Deck(_)))
+        else {
+            return false;
+        };
+        self.load_slot(next);
+        true
+    }
+
+    /// Nächstes Cart, das ein Hintergrund-Thread dekodieren soll (Platz, Pfad). Was im
+    /// Zwischenspeicher liegt, wird gleich hier eingesetzt.
+    pub fn take_cart_job(&mut self) -> Option<(usize, PathBuf)> {
+        loop {
+            let slot = self.unloaded.iter().find_map(|u| match u {
+                Unloaded::Cart(i) if !self.cart_inflight.iter().any(|(s, _)| s == i) => Some(*i),
+                _ => None,
+            })?;
+            let Some(Some(c)) = self.show.carts.get(slot) else {
+                self.unloaded.retain(|u| *u != Unloaded::Cart(slot));
+                continue;
+            };
+            let path = c.path.clone();
+            if self.cart_cache.get(&path).is_some() {
+                self.load_carts(&[slot]);
+                continue;
+            }
+            self.cart_inflight.push((slot, path.clone()));
+            return Some((slot, path));
+        }
+    }
+
+    /// Ergebnis eines Hintergrund-Ladens: einsetzen, wenn der Platz noch darauf wartet.
+    pub fn cart_decoded(
+        &mut self,
+        slot: usize,
+        path: &Path,
+        r: Result<(Stereo, Option<f64>), String>,
+    ) {
+        self.cart_inflight
+            .retain(|(s, p)| !(*s == slot && p == path));
+        let wanted = self.unloaded.contains(&Unloaded::Cart(slot))
+            && self
+                .show
+                .carts
+                .get(slot)
+                .and_then(Option::as_ref)
+                .is_some_and(|c| c.path == path);
+        match r {
+            Ok((s, vocal)) => {
+                let buf = Shared::new(&self.collector.handle(), s);
+                self.cart_cache.put(path, buf.clone(), vocal);
+                if wanted {
+                    self.unloaded.retain(|u| *u != Unloaded::Cart(slot));
+                    self.cart_vocal[slot] = vocal;
+                    self.carts[slot] = Some(buf);
+                }
+            }
+            Err(e) if wanted => {
+                self.unloaded.retain(|u| *u != Unloaded::Cart(slot));
+                tracing::warn!(art = "radio.cart_load_failed", error = %e, "cart load failed");
+                self.say(codes::MSG_CART_LOAD_FAILED, e);
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Der Hintergrund-Lader ist weg (Thread beendet): offene Aufträge freigeben, damit der
+    /// Control-Thread sie selbst lädt und kein Cart für immer auf „lädt …“ steht.
+    pub fn cart_loader_gone(&mut self) {
+        self.cart_inflight.clear();
+    }
+
+    /// Ist Cart `slot` belegt, aber noch nicht geladen?
+    pub fn cart_loading(&self, slot: usize) -> bool {
+        self.unloaded.contains(&Unloaded::Cart(slot))
     }
 
     fn load_slot(&mut self, slot: Unloaded) {
@@ -3034,6 +3120,6 @@ impl CartCache {
     }
 }
 
-fn cart_vocal_start(s: &Stereo, rate: u32) -> Option<f64> {
+pub(crate) fn cart_vocal_start(s: &Stereo, rate: u32) -> Option<f64> {
     woa_dsp::analysis::vocal::detect_vocal_start(&s.left, &s.right, rate)
 }

@@ -1394,6 +1394,30 @@
       "tun": "Zwei oder mehr voll belegte Cartwall-Sätze anlegen. Einmal durch alle Sätze schalten, danach mehrmals schnell hin und her.",
       "erwartet": "Der erste Besuch eines Satzes darf kurz dauern. Danach wechselt er ohne spürbare Wartezeit, und die Carts spielen sofort.",
       "version": "0.42.67"
+    },
+    {
+      "id": "vorhoeren-zeit",
+      "ansicht": "Radio",
+      "titel": "Laufende Zeit beim Vorhören im Schnitt-Editor",
+      "tun": "Schnitt-Editor eines Playlist-Titels, eines Carts und eines Decks öffnen, Vorhören starten. Marker „Ramp“ wählen und bei Gesangsbeginn auf „Ramp hier setzen“ klicken.",
+      "erwartet": "Über der Wellenform läuft die Zeit (z. B. „1:05.3“) mit, eine Linie wandert durch die Wellenform. Die Ramp steht danach genau an der gehörten Stelle. Ohne Vorhören zeigt die Zeile die Zeit unter der Maus.",
+      "version": "0.42.68"
+    },
+    {
+      "id": "ramp-vorschlag-unsicher",
+      "ansicht": "Radio",
+      "titel": "Ramp-Vorschlag zum Übernehmen",
+      "tun": "Schnitt-Editor eines Titels ohne Ramp öffnen, auf die Wellenform warten.",
+      "erwartet": "Wo WOA eine Stelle findet, steht „Ramp-Vorschlag übernehmen: m:ss.s (geschätzt)“ oder „(unsicher, bitte gegenhören)“. Klick setzt die Ramp dort; „ab 3 s davor hören“ spielt die Stelle an.",
+      "version": "0.42.68"
+    },
+    {
+      "id": "cart-laedt-hintergrund",
+      "ansicht": "Radio",
+      "titel": "Carts mit langer Musik laden im Hintergrund",
+      "tun": "Einen Cartwall-Satz mit langen Hintergrundmusiken wählen, sofort danach Playlist starten und Decks bedienen.",
+      "erwartet": "Pult reagiert sofort; noch nicht geladene Carts zeigen kurz „lädt …“, dann ihre Dauer.",
+      "version": "0.42.68"
     }
   ]
 }

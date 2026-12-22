@@ -2,6 +2,9 @@
 
 ## 0.42.68 — 2026-12-22
 
+- **Carts laden ganz im Hintergrund:** Ein eigener Thread dekodiert die Carts, nicht mehr der Control-Thread des Pults. Eine lange Hintergrundmusik hält Playlist, Decks und Anzeige nicht mehr an. Ein Cart, das noch lädt, zeigt „lädt …“ statt der Dauer.
+- **Laufende Zeit beim Vorhören (Wunsch eines Moderators):** Im Schnitt-Editor von Playlist, Cart und Deck steht beim Vorhören die laufende Zeit auf die Zehntelsekunde, eine Linie läuft durch die Wellenform, und „… hier setzen“ setzt den gewählten Marker (Cue-In, Ramp, Cue-Out …) genau an diese Stelle. Ohne Vorhören zeigt der Editor die Zeit unter der Maus.
+- **Ramp-Vorschlag auch, wenn WOA unsicher ist:** Der Schnitt-Editor bietet die erste Stelle, die nach Gesang klingt, als Vorschlag zum Übernehmen an, gekennzeichnet als „unsicher, bitte gegenhören“, samt Knopf „ab 3 s davor hören“. Die Playlist zeigt weiter nur sichere Werte; von Hand gesetzte Marken haben immer Vorrang.
 - **Cartwall-Satzwechsel hält das Pult nicht mehr an (#655):** Die Protokolle von 0.42.67 zeigten bei einem Moderator weiter 1,6 bis 28 Sekunden je Wechsel, weil WOA alle noch nicht gemerkten Carts am Stück las. Jetzt ist ein gewechselter Satz sofort da, soweit seine Carts schon im Speicher liegen; die übrigen lädt WOA nach und nach im Hintergrund, ein vorher gedrückter Cart lädt sofort. Der Code `radio.cart_set.switch_ms` misst damit nur noch den Stillstand beim Wechsel, nicht mehr die ganze Ladezeit.
 
 ## 0.42.67 — 2026-12-21

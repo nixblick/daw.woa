@@ -81,6 +81,8 @@ pub struct CartPad<'a> {
     pub seconds: Option<f64>,
     /// Sekunden bis zum Gesang, solange das Pad läuft und der Gesang noch kommt (#299).
     pub vocal_in: Option<f64>,
+    /// Belegt, aber noch nicht geladen: statt der Dauer steht „lädt …“ (#655).
+    pub loading: bool,
     /// Zahl der Symbole (je 24 px), die der Aufrufer oben rechts über das Pad legt
     /// (Fade, Vorhören). Die Ecke bleibt dann frei: keine Taste, keine LED, Titel kürzer (#388).
     pub actions: usize,
@@ -159,10 +161,13 @@ impl CartPad<'_> {
             .remaining
             .filter(|_| state == PadState::Playing)
             .map(countdown);
-        let total = self
-            .seconds
-            .filter(|_| state == PadState::Ready)
-            .map(duration);
+        let total = if self.loading && state == PadState::Ready {
+            Some("lädt …".to_string())
+        } else {
+            self.seconds
+                .filter(|_| state == PadState::Ready)
+                .map(duration)
+        };
         if let Some((t, size, c)) = count
             .as_ref()
             .map(|t| (t, 15.0, accent))
@@ -296,6 +301,7 @@ mod tests {
                         remaining: Some(10.0),
                         seconds: Some(15.0),
                         vocal_in: None,
+                        loading: false,
                         actions,
                     }
                     .ui(ui, size);

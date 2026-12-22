@@ -5674,6 +5674,7 @@ impl RadioDesk {
                         remaining: v.cart_remaining.get(slot).copied().filter(|r| *r > 0.0),
                         seconds: v.cart_seconds.get(slot).copied().flatten(),
                         vocal_in: v.cart_vocal_in.get(slot).copied().flatten(),
+                        loading: v.cart_loading.get(slot).copied().unwrap_or(false),
                         actions: usize::from(playing) + usize::from(show_pfl),
                     }
                     .ui(ui, egui::vec2(w, CART_PAD_HEIGHT));
@@ -6241,6 +6242,14 @@ impl RadioDesk {
             self.cue_editor = None;
             return;
         }
+        let mine = if ed.deck {
+            PflSource::Deck(ed.index)
+        } else if ed.cart {
+            PflSource::Cart(ed.index)
+        } else {
+            PflSource::Title(ed.index)
+        };
+        ed.pfl_at = (v.pfl_playing && v.pfl_source == Some(mine)).then_some(v.pfl_position);
         let mut open = true;
         let actions = ed.ui(
             ctx,
@@ -7560,6 +7569,7 @@ mod tests {
                 remaining: Some(12.0),
                 seconds: Some(15.0),
                 vocal_in: None,
+                loading: false,
                 actions: 0,
             }
             .ui(ui, eframe::egui::vec2(200.0, 68.0));
@@ -7584,6 +7594,7 @@ mod tests {
                 remaining: None,
                 seconds: Some(90.0),
                 vocal_in: None,
+                loading: false,
                 actions: 0,
             }
             .ui(ui, eframe::egui::vec2(200.0, 68.0));

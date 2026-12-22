@@ -925,3 +925,45 @@ fn cart_set_switch_defers_uncached_carts() {
     assert!(c.cart_seconds(0).is_some(), "Satz 1 war noch im Speicher");
     while c.load_next_audio() {}
 }
+
+/// #655: Im Betrieb dekodiert ein Hintergrund-Thread die Carts. Der Control-Thread gibt nur
+/// den Auftrag heraus, lädt Decks weiter selbst und setzt das Ergebnis ein, wenn der Platz noch
+/// darauf wartet. Ein veraltetes Ergebnis (Satz inzwischen gewechselt) landet nur im Speicher.
+#[test]
+fn carts_are_decoded_off_the_control_thread() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.wav");
+    let b = tmp.path().join("b.wav");
+    write_tone(&a, 1.0, 0.0, 0.1);
+    write_tone(&b, 2.0, 0.0, 0.1);
+    let (mut c, _m) = Controller::new(RadioShow::default(), SR);
+    c.assign_cart(0, Some(a.clone())).unwrap();
+    c.select_cart_set(1).unwrap();
+    c.assign_cart(0, Some(b.clone())).unwrap();
+    let (mut c, _m) = Controller::new_deferred(c.show().clone(), SR);
+    c.select_cart_set(0).unwrap();
+    assert!(c.cart_loading(0));
+    assert!(!c.load_next_deck(), "Carts lädt nicht der Control-Thread");
+    let (slot, path) = c.take_cart_job().unwrap();
+    assert_eq!((slot, &path), (0, &a));
+    assert!(
+        c.take_cart_job().is_none(),
+        "derselbe Auftrag nicht doppelt"
+    );
+    // Satz gewechselt, bevor das Ergebnis kommt: Platz 0 wartet jetzt auf b.
+    c.select_cart_set(1).unwrap();
+    let load = |p: &std::path::Path| woa_radio::audio::load_stereo(p, SR).map(|s| (s, None));
+    c.cart_decoded(slot, &path, load(&path));
+    assert!(
+        c.cart_seconds(0).is_none(),
+        "a gehört nicht mehr auf Platz 0"
+    );
+    let (slot, path) = c.take_cart_job().unwrap();
+    assert_eq!(path, b);
+    c.cart_decoded(slot, &path, load(&path));
+    assert!((c.cart_seconds(0).unwrap() - 2.0).abs() < 0.01);
+    assert!(!c.cart_loading(0));
+    // a liegt schon im Speicher: zurück zu Satz 1 ist sofort da.
+    c.select_cart_set(0).unwrap();
+    assert!((c.cart_seconds(0).unwrap() - 1.0).abs() < 0.01);
+}
