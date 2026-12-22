@@ -14,14 +14,16 @@ use crate::audio::{Measured, Stereo, file_stamp, load_stereo, measure};
 /// Höchstens so viele fertige Titel liegen im Speicher (Cue-Titel, nächster, ein Reserve).
 const MAX_READY: usize = 3;
 
-/// So lange wartet der Sendeablauf auf einen laufenden Vorab-Auftrag, danach lädt er selbst
-/// (Thread hängt oder ist tot).
-const PENDING_MAX: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Liegt ein Auftrag so lange ohne Ergebnis, gilt der Thread als hängend oder tot: Ein neuer
-/// Auftrag ersetzt ihn (startet den Thread neu); beim zweiten Mal gilt die Datei als nicht
-/// lesbar, damit kein Deck für immer „lädt“ (Review 22.12.2026).
-const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(120);
+/// Stand eines Auftrags ([`Preloader::poll`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Poll {
+    /// Fertig: [`Preloader::take`] liefert den Titel.
+    Ready,
+    /// In Arbeit (falls nötig eben erst angefordert).
+    Pending,
+    /// Nicht lesbar: [`Preloader::take_failed`] liefert den Grund.
+    Failed,
+}
 
 /// Ein fertig dekodierter und gemessener Titel.
 pub struct Preloaded {
@@ -33,8 +35,8 @@ pub struct Preloaded {
 }
 
 enum Slot {
-    /// Seit wann, und wie oft schon angefordert.
-    Pending(Instant, u8),
+    /// Bei welchem Thread (Zählung seit Programmstart) und zum wievielten Mal angefordert.
+    Pending(u32, u8),
     /// Nicht lesbar, mit Grund ([`Preloader::take_failed`]).
     Failed(String),
     Ready {
@@ -57,11 +59,24 @@ pub struct Preloader {
     measure: bool,
     cache: Arc<Mutex<Cache>>,
     tx: Option<Sender<PathBuf>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// Zählt die gestarteten Threads: Aufträge eines beendeten Threads sind verloren.
+    generation: u32,
+    /// Höchstens so viele Einträge (fertig oder in Arbeit).
+    capacity: usize,
 }
 
 impl Preloader {
     pub fn new(rate: u32) -> Self {
         Self::with_measure(rate, true)
+    }
+
+    /// Wie [`Self::new`], mit Platz für `capacity` Dateien (Zeit-Events).
+    pub fn with_capacity(rate: u32, capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            ..Self::with_measure(rate, true)
+        }
     }
 
     /// Nur dekodieren, nicht messen (Vorhören).
@@ -83,63 +98,110 @@ impl Preloader {
                 order: Vec::new(),
             })),
             tx: None,
+            thread: None,
+            generation: 0,
+            capacity: MAX_READY,
         }
     }
 
-    /// Fordert `path` an, falls er nicht schon angefordert oder fertig ist.
-    pub fn request(&mut self, path: &Path) {
+    /// Arbeitet der Thread, bei dem ein Auftrag mit dieser Zählung liegt, noch?
+    fn alive(&self, generation: u32) -> bool {
+        generation == self.generation && self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    /// Stand von `path`; fordert ihn an, wenn er fehlt. Jeden Takt aufrufbar. Eine Datei darf
+    /// beliebig lange brauchen: Es zählt, ob der Thread lebt, nicht die Zeit, sonst läse ein
+    /// zweiter Auftrag dieselbe langsame Datei noch einmal.
+    pub fn poll(&mut self, path: &Path) -> Poll {
+        let stale = {
+            let Ok(c) = self.cache.lock() else {
+                return Poll::Failed;
+            };
+            match c.slots.get(path) {
+                Some(Slot::Failed(_)) => return Poll::Failed,
+                Some(Slot::Ready { stamp, .. }) if *stamp == file_stamp(path) => {
+                    return Poll::Ready;
+                }
+                // Datei seitdem geändert: neu lesen.
+                Some(Slot::Ready { .. }) => true,
+                _ => false,
+            }
+        };
+        if stale {
+            self.forget(path);
+        }
+        self.request(path);
+        if self
+            .cache
+            .lock()
+            .is_ok_and(|c| matches!(c.slots.get(path), Some(Slot::Failed(_))))
         {
-            let Ok(mut c) = self.cache.lock() else {
+            return Poll::Failed;
+        }
+        Poll::Pending
+    }
+
+    fn forget(&self, path: &Path) {
+        if let Ok(mut c) = self.cache.lock() {
+            c.slots.remove(path);
+            c.order.retain(|p| p != path);
+        }
+    }
+
+    /// Fordert `path` an, falls er nicht schon angefordert oder fertig ist. Ein alter Fehler
+    /// wird neu versucht.
+    pub fn request(&mut self, path: &Path) {
+        let (state, tries) = {
+            let Ok(c) = self.cache.lock() else {
                 return;
             };
-            // Fertig oder in Arbeit: nichts tun. Ein alter Fehler wird neu versucht, ein
-            // hängender Auftrag einmal neu gestellt.
-            let mut tries = 1u8;
             match c.slots.get(path) {
                 Some(Slot::Ready { .. }) => return,
-                Some(Slot::Pending(t, _)) if t.elapsed() < STALE_AFTER => return,
-                Some(Slot::Pending(_, n)) if *n >= 2 => {
+                Some(Slot::Pending(g, n)) => (Some(*g), *n),
+                _ => (None, 0),
+            }
+        };
+        if let Some(g) = state {
+            if self.alive(g) {
+                return;
+            }
+            if tries >= 2 {
+                // Zweimal ging der Thread über dieser Datei verloren.
+                if let Ok(mut c) = self.cache.lock() {
                     c.slots.insert(
                         path.to_path_buf(),
-                        Slot::Failed("Lesen abgebrochen (Datei zu groß oder beschädigt?)".into()),
+                        Slot::Failed("Lesen abgebrochen (Datei beschädigt?)".into()),
                     );
-                    return;
                 }
-                Some(Slot::Pending(_, n)) => {
-                    tries = n + 1;
-                    // Thread hängt oder ist tot: einen neuen starten.
-                    self.tx = None;
-                }
-                _ => {}
+                return;
             }
+        }
+        if !self.alive(self.generation) {
+            self.spawn();
+        }
+        let Some(tx) = &self.tx else {
+            return;
+        };
+        if let Ok(mut c) = self.cache.lock() {
             c.slots.remove(path);
             c.order.retain(|p| p != path);
             // Platz schaffen: älteste angeforderte Einträge raus (laufende Aufträge
             // landen dann nirgends, siehe Thread).
-            while c.order.len() >= MAX_READY {
+            while c.order.len() >= self.capacity {
                 let old = c.order.remove(0);
                 c.slots.remove(&old);
             }
-            c.slots
-                .insert(path.to_path_buf(), Slot::Pending(Instant::now(), tries));
+            c.slots.insert(
+                path.to_path_buf(),
+                Slot::Pending(self.generation, tries + 1),
+            );
             c.order.push(path.to_path_buf());
         }
-        if self.tx.is_none() {
-            self.tx = self.spawn();
-        }
-        if let Some(tx) = &self.tx
-            && tx.send(path.to_path_buf()).is_err()
-        {
-            // Thread beendet: beim nächsten Mal neu starten.
-            self.tx = None;
-            if let Ok(mut c) = self.cache.lock() {
-                c.slots.remove(path);
-                c.order.retain(|p| p != path);
-            }
-        }
+        // Scheitert das Senden, ist der Thread beendet: der nächste Aufruf startet ihn neu.
+        let _ = tx.send(path.to_path_buf());
     }
 
-    fn spawn(&self) -> Option<Sender<PathBuf>> {
+    fn spawn(&mut self) {
         let (tx, rx) = channel::<PathBuf>();
         let (cache, rate, with_measure) = (Arc::clone(&self.cache), self.rate, self.measure);
         let spawned = std::thread::Builder::new()
@@ -153,7 +215,7 @@ impl Preloader {
                     }
                     let stamp = file_stamp(&p);
                     let t0 = Instant::now();
-                    let loaded = load_stereo(&p, rate);
+                    let loaded = guarded(|| load_stereo(&p, rate));
                     let decode_ms = t0.elapsed().as_millis() as u64;
                     let Ok(mut c) = cache.lock() else {
                         return;
@@ -162,17 +224,18 @@ impl Preloader {
                         Ok(stereo) => {
                             drop(c);
                             let t1 = Instant::now();
+                            let plain = Measured {
+                                lufs: None,
+                                peak_db: None,
+                                seconds: stereo.frames() as f64 / f64::from(rate.max(1)),
+                                auto_cues: crate::cues::Cues::default(),
+                                vocal: None,
+                                vocal_skip: None,
+                            };
                             let measured = if with_measure {
-                                measure(&stereo, rate)
+                                guarded(|| Ok(measure(&stereo, rate))).unwrap_or(plain)
                             } else {
-                                Measured {
-                                    lufs: None,
-                                    peak_db: None,
-                                    seconds: stereo.frames() as f64 / f64::from(rate.max(1)),
-                                    auto_cues: crate::cues::Cues::default(),
-                                    vocal: None,
-                                    vocal_skip: None,
-                                }
+                                plain
                             };
                             let measure_ms = t1.elapsed().as_millis() as u64;
                             let Ok(mut c) = cache.lock() else {
@@ -202,10 +265,15 @@ impl Preloader {
                 }
             });
         match spawned {
-            Ok(_) => Some(tx),
+            Ok(t) => {
+                self.generation = self.generation.wrapping_add(1);
+                self.thread = Some(t);
+                self.tx = Some(tx);
+            }
             Err(e) => {
                 tracing::warn!(art = "radio.preload_failed", error = %e, "preload thread failed");
-                None
+                self.thread = None;
+                self.tx = None;
             }
         }
     }
@@ -224,12 +292,12 @@ impl Preloader {
         }
     }
 
-    /// Wird `path` gerade vorab geladen (höchstens [`PENDING_MAX`] lang gilt das)? Dann wartet
-    /// der Aufrufer, statt selbst zu dekodieren und den Control-Thread zu blockieren.
+    /// Wird `path` gerade vorab geladen? Dann wartet der Aufrufer, statt selbst zu dekodieren
+    /// und den Control-Thread zu blockieren.
     pub fn is_pending(&self, path: &Path) -> bool {
-        self.cache.lock().is_ok_and(
-            |c| matches!(c.slots.get(path), Some(Slot::Pending(t, _)) if t.elapsed() < PENDING_MAX),
-        )
+        self.cache
+            .lock()
+            .is_ok_and(|c| matches!(c.slots.get(path), Some(Slot::Pending(g, _)) if self.alive(*g)))
     }
 
     /// Grund, falls `path` nicht lesbar war (nimmt den Eintrag heraus).
@@ -250,5 +318,74 @@ impl Preloader {
         self.cache
             .lock()
             .is_ok_and(|c| matches!(c.slots.get(path), Some(Slot::Ready { .. })))
+    }
+}
+
+/// Führt `f` aus und macht aus einem Absturz des Dekoders (kaputte Datei) einen Fehler, damit
+/// der Hintergrund-Thread die übrigen Dateien weiter liest.
+pub(crate) fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        tracing::warn!(art = "radio.decode_panicked", "decoder panicked");
+        Err("Datei beschädigt (Lesen abgebrochen)".into())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wait(p: &mut Preloader, path: &Path) -> Poll {
+        let t0 = Instant::now();
+        loop {
+            match p.poll(path) {
+                Poll::Pending => {
+                    assert!(t0.elapsed().as_secs() < 60, "nie fertig");
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                done => return done,
+            }
+        }
+    }
+
+    #[test]
+    fn unreadable_file_ends_as_failed_with_a_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("kaputt.wav");
+        std::fs::write(&bad, b"kein wav").unwrap();
+        let mut p = Preloader::new(48_000);
+        assert_eq!(wait(&mut p, &bad), Poll::Failed);
+        assert_eq!(
+            p.poll(&bad),
+            Poll::Failed,
+            "bleibt, bis jemand den Grund holt"
+        );
+        assert!(p.take_failed(&bad).is_some());
+        assert!(p.take_failed(&bad).is_none());
+    }
+
+    /// Stirbt der Thread, startet er einmal neu; danach gilt die Datei als nicht lesbar.
+    #[test]
+    fn dead_thread_does_not_leave_a_job_pending_forever() {
+        let path = Path::new("/gibt/es/nicht.wav");
+        let mut p = Preloader::new(48_000);
+        for (tries, want) in [(1u8, true), (2, false)] {
+            // Auftrag bei einem Thread, den es nicht mehr gibt.
+            let gone = p.generation.wrapping_add(7);
+            p.cache
+                .lock()
+                .unwrap()
+                .slots
+                .insert(path.into(), Slot::Pending(gone, tries));
+            let before = p.generation;
+            p.request(path);
+            assert_eq!(p.generation != before, want, "Versuch {tries}");
+        }
+        assert_eq!(p.poll(path), Poll::Failed);
+    }
+
+    #[test]
+    fn a_panicking_decoder_is_an_error() {
+        assert!(guarded::<()>(|| panic!("kaputt")).is_err());
+        assert_eq!(guarded(|| Ok(3)), Ok(3));
     }
 }

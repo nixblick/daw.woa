@@ -13,12 +13,12 @@ use crate::codes::{self, Codes};
 
 use basedrop::{Collector, Owned, Shared};
 
-use crate::audio::{Stereo, load_stereo, measure};
+use crate::audio::{Measured, Stereo, load_stereo, measure};
 use crate::cues::{CueEdit, CueHistory, Cues};
 use crate::events::{Action, EventClock, EventTable, MissedWhy};
 use crate::level::{auto_gain_db, db_to_gain};
 use crate::mixer::{Cmd, Mixer, NONE, Status};
-use crate::preload::Preloader;
+use crate::preload::{Poll, Preloader};
 
 pub mod dj;
 mod duo;
@@ -233,7 +233,28 @@ pub struct Controller {
     /// Feste Zeit-Events (Paket 29).
     events: EventClock,
     /// Vorab geladene Event-Dateien (nach Event-Kennung).
-    event_files: HashMap<u32, Shared<Stereo>>,
+    event_files: HashMap<u32, (Shared<Stereo>, Measured)>,
+    /// Liest die Dateien der Zeit-Events (im Betrieb).
+    event_loader: Preloader,
+    /// Events, deren Datei noch lädt.
+    event_waiting: Vec<EventWait>,
+    /// Liest Voice-Tracks vorab (im Betrieb).
+    voice_loader: Preloader,
+    /// Start oder Sprung, der auf eine lange Datei wartet.
+    wanted: Option<Wanted>,
+    /// Nächster Titel, auf dessen Datei die laufende Sendung wartet (Kennung) und ob das
+    /// schon gemeldet ist. Läuft der Titel davor aus, endet die Sendung deshalb nicht.
+    awaiting: Option<(u32, bool)>,
+    /// Bei Zufall: der gewählte nächste Titel, solange er lädt (sonst würfelte jeder Takt neu).
+    next_pick: Option<u32>,
+    /// Seit wann die Sendung still auf den nächsten Titel wartet, und wie oft das vorkam.
+    hold_since: Option<std::time::Instant>,
+    holds: u32,
+    /// Zuletzt bereitgelegter Titel (Pfad, Dateistand, Puffer): neu bereitlegen (Cues geändert,
+    /// Titel wiederholen) liest nicht noch einmal.
+    last_queued: Option<(PathBuf, Option<String>, Shared<Stereo>)>,
+    /// Decks, die starten, sobald ihre Datei gelesen ist.
+    deck_armed: [bool; crate::DECKS],
     /// Playlist-Einträge, die Zeit-Events sind (nach uid).
     event_runs: HashMap<u32, EventRun>,
     /// Letztes gespieltes Event und seine Abweichung in Sekunden (positiv: zu spät).
@@ -265,6 +286,25 @@ enum Unloaded {
 
 /// Ab so vielen Sekunden Restzeit wartet der Ablauf auf einen laufenden Vorab-Auftrag.
 const PRELOAD_WAIT_SECONDS: u64 = 10;
+
+/// Ein Druck auf Start oder ein Sprung, der auf die Datei des Titels wartet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Wanted {
+    /// Sendung ab diesem Cue-Titel starten; `resume`: an der Stelle der Pause weiter.
+    Start { uid: u32, resume: bool },
+    /// Zu diesem Titel überblenden, solange `from` läuft.
+    Jump { to: u32, from: u32 },
+}
+
+/// Ein Zeit-Event, dessen Datei noch lädt.
+#[derive(Debug, Clone, PartialEq)]
+struct EventWait {
+    id: u32,
+    at: i64,
+    hard: bool,
+    /// Seine Zeit ist schon da: gleich nach dem Laden auslösen.
+    due: bool,
+}
 
 /// Phasen von „Start“ bis zum Beginn des Titels im Mixer (#595), für die Logzeile.
 struct LoadTrace {
@@ -369,6 +409,16 @@ impl Controller {
             pfl_source: None,
             events: EventClock::default(),
             event_files: HashMap::new(),
+            event_loader: Preloader::with_capacity(rate.max(1), 16),
+            event_waiting: Vec::new(),
+            voice_loader: Preloader::new(rate.max(1)),
+            wanted: None,
+            awaiting: None,
+            next_pick: None,
+            hold_since: None,
+            holds: 0,
+            last_queued: None,
+            deck_armed: [false; crate::DECKS],
             event_runs: HashMap::new(),
             last_event: None,
             events_missed: 0,
@@ -416,21 +466,35 @@ impl Controller {
                 self.load_deck(k);
                 return true;
             };
-            if self.preload.is_ready(&path) || self.deck_preload.is_ready(&path) {
-                self.load_deck(k);
-                return true;
-            }
-            if let Some(err) = self.deck_preload.take_failed(&path) {
-                self.unloaded.retain(|u| *u != Unloaded::Deck(k));
-                tracing::warn!(art = "radio.deck_load_failed", error = %err, "deck load failed");
-                self.show.decks[k] = None;
-                self.decks[k] = None;
-                self.send(Cmd::DeckEject(k));
-                self.say(codes::MSG_DECK_LOAD_FAILED, err);
-                return true;
-            }
-            if !self.deck_preload.is_pending(&path) {
-                self.deck_preload.request(&path);
+            let state = if self.preload.is_ready(&path) {
+                Poll::Ready
+            } else {
+                self.deck_preload.poll(&path)
+            };
+            match state {
+                Poll::Pending => {}
+                Poll::Ready => {
+                    let armed = std::mem::take(&mut self.deck_armed[k]);
+                    self.load_deck(k);
+                    if armed {
+                        self.deck_play(k);
+                    }
+                    return true;
+                }
+                Poll::Failed => {
+                    let err = self
+                        .deck_preload
+                        .take_failed(&path)
+                        .unwrap_or_else(|| "Datei nicht lesbar".into());
+                    self.unloaded.retain(|u| *u != Unloaded::Deck(k));
+                    self.deck_armed[k] = false;
+                    tracing::warn!(art = "radio.deck_load_failed", error = %err, "deck load failed");
+                    self.show.decks[k] = None;
+                    self.decks[k] = None;
+                    self.send(Cmd::DeckEject(k));
+                    self.say(codes::MSG_DECK_LOAD_FAILED, err);
+                    return true;
+                }
             }
         }
         false
@@ -536,16 +600,15 @@ impl Controller {
             return;
         }
         // Im Betrieb: eine kurze Datei sofort lesen (Jingle), eine lange nicht. Sie lädt im
-        // Hintergrund weiter; bis dahin sagt WOA, dass sie noch lädt (#655).
+        // Hintergrund weiter; bis dahin sagt WOA, dass sie noch lädt (#655). Ein Cart startet
+        // danach nicht von selbst: Ein Jingle, der viel später losgeht, stört mehr als er hilft.
         if self.background && !self.quick_to_load(slot) {
-            let what = match slot {
-                Unloaded::Deck(k) => format!("Deck {}", crate::show::deck_name(k)),
-                Unloaded::Cart(i) => format!("Cart {}", i + 1),
-            };
-            self.say(
-                codes::MSG_STILL_LOADING,
-                format!("{what} lädt noch (lange Datei), gleich bereit"),
-            );
+            if let Unloaded::Cart(i) = slot {
+                self.say(
+                    codes::MSG_STILL_LOADING,
+                    format!("Cart {} lädt noch (lange Datei), gleich bereit", i + 1),
+                );
+            }
             return;
         }
         self.load_slot(slot);
@@ -565,7 +628,17 @@ impl Controller {
         if self.preload.is_ready(&path) || self.deck_preload.is_ready(&path) {
             return true;
         }
-        std::fs::metadata(&path).is_ok_and(|m| m.len() <= QUICK_LOAD_BYTES)
+        is_quick(&path)
+    }
+
+    /// Wartet Deck `deck` auf seine Datei und startet dann von selbst?
+    pub fn deck_armed(&self, deck: usize) -> bool {
+        self.deck_armed.get(deck).copied().unwrap_or(false)
+    }
+
+    /// Wartet ein Start oder Sprung der Playlist auf die Datei?
+    pub fn start_waiting(&self) -> bool {
+        matches!(self.wanted, Some(Wanted::Start { .. }))
     }
 
     /// Schaltet das Laden im Hintergrund ein (die Station tut das beim Start).
@@ -630,6 +703,7 @@ impl Controller {
                     if self.background {
                         // Das alte Deck nicht unter neuem Namen weiterspielen lassen.
                         self.decks[deck] = None;
+                        self.deck_armed[deck] = false;
                         self.send(Cmd::DeckEject(deck));
                     }
                     self.unloaded.retain(|u| *u != Unloaded::Deck(deck));
@@ -1164,7 +1238,20 @@ impl Controller {
 
     /// Spielt Titel `index` jetzt: Überblendung dorthin (oder Start, wenn nichts läuft).
     fn jump_to(&mut self, index: usize) {
-        if self.running && self.status.current.load(Ordering::Acquire) != NONE {
+        let cur = self.status.current.load(Ordering::Acquire);
+        if self.running && cur != NONE {
+            self.wanted = None;
+            if !self.ready_or_quick(index) {
+                // Der laufende Titel läuft weiter, bis die Datei da ist.
+                if let Some(to) = self.show.playlist.get(index).map(|e| e.uid) {
+                    self.wanted = Some(Wanted::Jump { to, from: cur });
+                    self.say(
+                        codes::MSG_STILL_LOADING,
+                        "Titel lädt noch (lange Datei), Wechsel folgt, sobald er bereit ist".into(),
+                    );
+                }
+                return;
+            }
             self.send(Cmd::ClearNext);
             self.pending = None;
             if self.queue_index(index) {
@@ -1207,8 +1294,22 @@ impl Controller {
     /// Start (wenn nichts läuft) oder Weiter (Überblenden zum nächsten Titel). Bei „Titel
     /// wiederholen“ springt Weiter trotzdem zum nächsten Titel.
     pub fn start_or_next(&mut self) {
+        if self.start_waiting() {
+            return;
+        }
         if self.paused.is_some() {
             self.play();
+            return;
+        }
+        if self.running
+            && self.status.current.load(Ordering::Acquire) == NONE
+            && self.awaiting.is_some()
+        {
+            // Die Sendung hält schon für den nächsten Titel, er startet von selbst.
+            self.say(
+                codes::MSG_STILL_LOADING,
+                "Nächster Titel lädt noch (lange Datei) und startet, sobald er bereit ist".into(),
+            );
             return;
         }
         if self.running && self.status.current.load(Ordering::Acquire) != NONE {
@@ -1229,6 +1330,13 @@ impl Controller {
                 }
                 return;
             }
+            if self.pending.is_none()
+                && let Some(i) = self.awaiting.and_then(|(u, _)| self.index_of(u))
+            {
+                // Der nächste Titel lädt noch: nicht ins Leere blenden.
+                self.jump_to(i);
+                return;
+            }
             self.send(Cmd::Next);
         } else {
             self.start();
@@ -1244,6 +1352,20 @@ impl Controller {
             .unwrap_or(usize::MAX);
         if from >= self.show.playlist.len() {
             self.say(codes::MSG_PLAYLIST_EMPTY, "Playlist ist leer".into());
+            return;
+        }
+        self.cancel_waits();
+        if !self.ready_or_quick(from) {
+            self.wanted = Some(Wanted::Start {
+                uid: self.show.playlist[from].uid,
+                resume: false,
+            });
+            self.say(
+                codes::MSG_STILL_LOADING,
+                "Titel lädt noch (lange Datei) und startet, sobald er bereit ist \
+                 (noch einmal drücken: abbrechen)"
+                    .into(),
+            );
             return;
         }
         if self.paused.take().is_some() {
@@ -1270,6 +1392,7 @@ impl Controller {
 
     /// Blendet die Musik aus und hält an. „Start“ beginnt danach mit dem Titel, der lief.
     pub fn stop(&mut self) {
+        self.cancel_waits();
         self.paused = None;
         self.resume_at = None;
         if let Some(i) = self.current_index() {
@@ -1291,6 +1414,7 @@ impl Controller {
     /// Dauer aus und stoppt wie [`Self::stop`]; ein zweiter Druck während der Blende stoppt
     /// sofort.
     pub fn fade_music(&mut self) {
+        self.cancel_waits();
         self.paused = None;
         self.resume_at = None;
         if let Some(i) = self.current_index() {
@@ -1306,6 +1430,7 @@ impl Controller {
 
     /// Fade-Taste eines Decks A–C (#321): eingestellte Dauer, zweiter Druck stoppt sofort.
     pub fn fade_deck(&mut self, deck: usize) {
+        self.disarm(deck);
         tracing::info!(deck = %crate::show::deck_name(deck), "deck fade");
         let f = self.fade_frames();
         self.send(Cmd::DeckFade(deck, f));
@@ -1321,6 +1446,8 @@ impl Controller {
     /// Fade alles: blendet alles Laufende (Playlist, Decks, Carts) in der eingestellten Dauer
     /// aus (Agent; die Taste im Sende-Deck nimmt [`Self::fade_music`]).
     pub fn fade_all(&mut self) {
+        self.deck_armed = [false; crate::DECKS];
+        self.cancel_waits();
         self.paused = None;
         self.resume_at = None;
         if let Some(i) = self.current_index() {
@@ -1361,6 +1488,8 @@ impl Controller {
         let pos = self.status.position.load(Ordering::Acquire);
         let end = self.status.end.load(Ordering::Acquire);
         self.resume_at = None;
+        self.wanted = None;
+        self.awaiting = None;
         if let Some(i) = self.current_index() {
             self.set_cue(i);
         }
@@ -1405,6 +1534,9 @@ impl Controller {
     /// Play: nach einer Pause an der gemerkten Stelle weiter, sonst starten (wie
     /// [`Self::start_or_next`]).
     pub fn play(&mut self) {
+        if self.start_waiting() {
+            return;
+        }
         let Some((uid, pos, _)) = self.paused else {
             self.start_or_next();
             return;
@@ -1427,6 +1559,8 @@ impl Controller {
         self.start();
         if self.running {
             self.resume_at = Some((uid, pos, plays));
+        } else if let Some(Wanted::Start { resume, .. }) = self.wanted.as_mut() {
+            *resume = true;
         }
     }
 
@@ -1455,10 +1589,18 @@ impl Controller {
         let event = self.event_runs.get(&uid).cloned();
         let t0 = std::time::Instant::now();
         let (mut decode_ms, mut measure_ms, mut preloaded) = (0u64, 0u64, false);
+        let again = self
+            .last_queued
+            .as_ref()
+            .filter(|(p, st, _)| *p == path && *st == crate::audio::file_stamp(&path))
+            .filter(|_| self.show.playlist[index].is_measured())
+            .map(|(_, _, buf)| buf.clone());
+        let failed = self.preload.take_failed(&path);
         let loaded: Result<Shared<Stereo>, String> =
             match event.as_ref().and_then(|r| self.event_files.get(&r.id)) {
                 // Zeit-Event: schon geladen und gemessen.
-                Some(buf) => Ok(buf.clone()),
+                Some((buf, _)) => Ok(buf.clone()),
+                None if again.is_some() => again.ok_or_else(String::new),
                 None => match self.preload.take(&path) {
                     // Vorab dekodiert und gemessen (#595): nur noch übernehmen.
                     Some(p) => {
@@ -1471,6 +1613,8 @@ impl Controller {
                         }
                         Ok(Shared::new(&self.collector.handle(), p.stereo))
                     }
+                    // Der Hintergrund-Lader kam mit der Datei schon nicht zurecht.
+                    None if self.background && failed.is_some() => Err(failed.unwrap_or_default()),
                     None => {
                         let t = std::time::Instant::now();
                         load_stereo(&path, self.rate).map(|s| {
@@ -1503,6 +1647,10 @@ impl Controller {
         });
         match loaded {
             Ok(buf) => {
+                if self.background && !self.event_runs.contains_key(&uid) {
+                    let stamp = crate::audio::file_stamp(&path);
+                    self.last_queued = Some((path.clone(), stamp, buf.clone()));
+                }
                 let gain = self
                     .show
                     .playlist
@@ -1547,8 +1695,179 @@ impl Controller {
         }
     }
 
+    // ---- Warten auf Dateien (im Betrieb) ----------------------------------------------
+
+    /// Ist alles für Titel `index` gelesen (samt Voice-Track davor)? Fordert an, was fehlt.
+    /// Offline immer `true`: dort liest [`Self::queue_index`] selbst. Auch eine unlesbare
+    /// Datei gilt als fertig, das Bereitlegen meldet sie dann.
+    fn title_ready(&mut self, index: usize) -> bool {
+        if !self.background {
+            return true;
+        }
+        let Some(e) = self.show.playlist.get(index) else {
+            return true;
+        };
+        let (path, measured) = (e.path.clone(), e.is_measured());
+        let held = self
+            .event_runs
+            .get(&e.uid)
+            .is_some_and(|r| self.event_files.contains_key(&r.id))
+            || (measured
+                && self.last_queued.as_ref().is_some_and(|(p, st, _)| {
+                    *p == path && *st == crate::audio::file_stamp(&path)
+                }));
+        let title = held || self.preload.poll(&path) != Poll::Pending;
+        let voice = index
+            .checked_sub(1)
+            .and_then(|v| self.show.playlist.get(v))
+            .filter(|v| v.voice.as_ref().is_some_and(|x| !x.check))
+            .map(|v| v.path.clone());
+        let voice = voice.is_none_or(|p| self.voice_loader.poll(&p) != Poll::Pending);
+        title && voice
+    }
+
+    /// Wie [`Self::title_ready`], oder so klein, dass sofort lesen niemanden aufhält (Druck
+    /// auf Start oder Sprung).
+    fn ready_or_quick(&mut self, index: usize) -> bool {
+        self.title_ready(index)
+            || self
+                .show
+                .playlist
+                .get(index)
+                .is_none_or(|e| self.preload.is_ready(&e.path) || is_quick(&e.path))
+    }
+
+    /// Vergisst, worauf die Playlist wartet. Vorgemerkte Decks bleiben: Sie gehören zu ihrer
+    /// eigenen Taste.
+    fn cancel_waits(&mut self) {
+        self.wanted = None;
+        self.awaiting = None;
+        self.next_pick = None;
+        self.hold_over();
+    }
+
+    /// Wartet die laufende Sendung still auf den nächsten Titel?
+    pub fn holding(&self) -> bool {
+        self.hold_since.is_some()
+    }
+
+    /// So oft hielt die Sendung still, weil der nächste Titel noch lud (Dauertest).
+    pub fn holds(&self) -> u32 {
+        self.holds
+    }
+
+    /// Stille zu Ende (Titel da oder abgebrochen): Dauer ins Log.
+    fn hold_over(&mut self) {
+        if let Some(t) = self.hold_since.take() {
+            tracing::warn!(
+                art = codes::PLAYLIST_HOLD,
+                wert = t.elapsed().as_millis() as i64,
+                "show was silent while the next title was loading"
+            );
+        }
+    }
+
+    /// Start-Taste am Pult: ein zweiter Druck, während der Titel noch lädt, bricht ab. Alle
+    /// anderen Aufrufer (Rückkehr vom Deck, Agent, Fernbedienung) nehmen [`Self::play`].
+    pub fn press_start_or_next(&mut self) {
+        if !self.cancel_start() {
+            self.start_or_next();
+        }
+    }
+
+    /// Bricht einen Start ab, der noch auf seine Datei wartet.
+    pub fn cancel_start(&mut self) -> bool {
+        if !self.start_waiting() {
+            return false;
+        }
+        self.wanted = None;
+        self.say(codes::MSG_STILL_LOADING, "Start abgebrochen".into());
+        true
+    }
+
+    /// Führt einen wartenden Start oder Sprung aus, sobald die Datei da ist.
+    fn wanted_tick(&mut self) {
+        match self.wanted {
+            None => {}
+            Some(Wanted::Start { uid, resume }) => {
+                let from = self.show.first_music_from(self.cue_index());
+                let Some(i) = from.filter(|&i| self.show.playlist[i].uid == uid) else {
+                    // Inzwischen anderer Cue oder Titel entfernt: der Druck galt dem alten.
+                    self.wanted = None;
+                    return;
+                };
+                if self.title_ready(i) {
+                    self.wanted = None;
+                    if resume {
+                        self.play();
+                    } else {
+                        self.start();
+                    }
+                }
+            }
+            Some(Wanted::Jump { to, from }) => {
+                let cur = self.status.current.load(Ordering::Acquire);
+                let Some(i) = self.index_of(to).filter(|_| self.running && cur == from) else {
+                    self.wanted = None;
+                    return;
+                };
+                if self.title_ready(i) {
+                    self.wanted = None;
+                    self.jump_to(i);
+                }
+            }
+        }
+    }
+
+    /// Der letzte Titel ist aus, der nächste lädt noch: Sendung halten und ihn bringen, sobald
+    /// er da ist. `false`, wenn es nichts zu erwarten gibt (dann endet die Sendung).
+    fn hold_for_awaited(&mut self) -> bool {
+        let Some((uid, said)) = self.awaiting else {
+            return false;
+        };
+        let Some(i) = self.index_of(uid).filter(|_| self.show.auto_next) else {
+            self.awaiting = None;
+            self.hold_over();
+            return false;
+        };
+        if self.title_ready(i) {
+            self.awaiting = None;
+            self.next_pick = None;
+            self.hold_over();
+            if self.queue_index(i) {
+                if self.shuffle {
+                    self.played.push(uid);
+                }
+                return true;
+            }
+            self.failed.push(uid);
+            // Kaputt: mit dem Titel danach weiter.
+            let failed = self.failed.clone();
+            let next = self
+                .candidates(Some(i), i + 1, false)
+                .into_iter()
+                .map(|k| self.show.playlist[k].uid)
+                .find(|u| !failed.contains(u));
+            self.awaiting = next.map(|u| (u, false));
+            return next.is_some();
+        }
+        if !said {
+            self.awaiting = Some((uid, true));
+            if self.hold_since.is_none() {
+                self.hold_since = Some(std::time::Instant::now());
+                self.holds += 1;
+            }
+            self.say(
+                codes::MSG_STILL_LOADING,
+                "Nächster Titel lädt noch (lange Datei) und startet, sobald er bereit ist".into(),
+            );
+        }
+        true
+    }
+
     /// Nach einer Änderung der Playlist: den bereitgelegten Titel neu bestimmen.
     fn requeue(&mut self) {
+        self.next_pick = None;
         if self.pending.is_some() && self.running {
             self.send(Cmd::ClearNext);
             self.pending = None;
@@ -1634,6 +1953,7 @@ impl Controller {
         if self.background {
             // Im Hintergrund lesen (#655); das alte Deck verstummt sofort.
             self.decks[deck] = None;
+            self.deck_armed[deck] = false;
             self.send(Cmd::DeckEject(deck));
             self.unloaded.retain(|u| *u != Unloaded::Deck(deck));
             self.unloaded.push(Unloaded::Deck(deck));
@@ -1665,10 +1985,30 @@ impl Controller {
         Ok(())
     }
 
-    /// Deck starten.
+    /// Deck starten. Lädt eine lange Datei noch, startet es, sobald sie da ist; ein zweiter
+    /// Druck nimmt das zurück.
     pub fn deck_play(&mut self, deck: usize) {
-        self.load_if_waiting(Unloaded::Deck(deck));
+        if deck >= crate::DECKS {
+            return;
+        }
+        let slot = Unloaded::Deck(deck);
+        if self.background && self.unloaded.contains(&slot) && !self.quick_to_load(slot) {
+            let on = !self.deck_armed[deck];
+            self.deck_armed[deck] = on;
+            let name = crate::show::deck_name(deck);
+            self.say(
+                codes::MSG_STILL_LOADING,
+                if on {
+                    format!("Deck {name} lädt noch und startet, sobald es bereit ist (noch einmal drücken: abbrechen)")
+                } else {
+                    format!("Deck {name}: Start abgebrochen, lädt weiter")
+                },
+            );
+            return;
+        }
+        self.load_if_waiting(slot);
         if self.decks.get(deck).is_some_and(Option::is_some) {
+            self.deck_armed[deck] = false;
             self.deck_return_fired[deck] = false;
             tracing::info!(
                 deck = %crate::show::deck_name(deck),
@@ -1682,18 +2022,28 @@ impl Controller {
 
     /// Deck anhalten (die Stelle bleibt).
     pub fn deck_stop(&mut self, deck: usize) {
+        self.disarm(deck);
         tracing::info!(deck = %crate::show::deck_name(deck), "deck pause");
         self.send(Cmd::DeckStop(deck));
     }
 
     /// Deck anhalten und an den Anfang stellen.
     pub fn deck_cue(&mut self, deck: usize) {
+        self.disarm(deck);
         tracing::info!(deck = %crate::show::deck_name(deck), "deck stop");
         self.send(Cmd::DeckCue(deck));
     }
 
+    fn disarm(&mut self, deck: usize) {
+        if let Some(a) = self.deck_armed.get_mut(deck) {
+            *a = false;
+        }
+    }
+
     /// Deck leeren.
     pub fn deck_eject(&mut self, deck: usize) {
+        self.disarm(deck);
+        self.unloaded.retain(|u| *u != Unloaded::Deck(deck));
         if let Some(e) = self.show.decks.get_mut(deck) {
             *e = None;
         }
@@ -1772,13 +2122,22 @@ impl Controller {
     /// startet. `fade`: beide blenden über die eingestellte Überblendung, sonst harter
     /// Schnitt. Läuft das Deck schon, pausiert nur die Playlist.
     pub fn deck_take_over(&mut self, deck: usize, fade: bool) -> Result<(), String> {
-        self.load_if_waiting(Unloaded::Deck(deck));
+        let slot = Unloaded::Deck(deck);
+        if self.background && self.unloaded.contains(&slot) && !self.quick_to_load(slot) {
+            return Err(format!(
+                "Deck {} lädt noch (lange Datei), gleich bereit",
+                crate::show::deck_name(deck.min(crate::DECKS - 1))
+            ));
+        }
+        self.load_if_waiting(slot);
         if !self.decks.get(deck).is_some_and(Option::is_some) {
             return Err(format!(
                 "Deck {} ist leer",
                 crate::show::deck_name(deck.min(crate::DECKS - 1))
             ));
         }
+        self.deck_armed[deck] = false;
+        self.wanted = None;
         let xf = if fade { self.crossfade_frames() } else { 0 };
         if self.running {
             self.pause_with(if xf > 0 {
@@ -1860,7 +2219,8 @@ impl Controller {
             }
             self.send(Cmd::FadeIn(fade));
             self.play();
-            if self.running {
+            // Lädt der Titel noch, läuft die Playlist gleich danach weiter.
+            if self.running || self.wanted.is_some() {
                 tracing::info!(
                     deck = k,
                     fade,
@@ -2288,6 +2648,7 @@ impl Controller {
         self.sync_voices();
         self.preload_tick();
         self.pump_queue();
+        self.wanted_tick();
         self.resume_tick();
         self.event_tick(now);
         self.deck_return_tick();
@@ -2401,10 +2762,14 @@ impl Controller {
             Some(i) => i + 1,
             None if cur == NONE => {
                 if self.status.playing.load(Ordering::Acquire) {
+                    if self.hold_for_awaited() {
+                        return;
+                    }
                     // Musik zu Ende, nichts mehr bereit: Sendung endet. Ohne Auto-Weiter
                     // bleibt der nächste Titel als Cue stehen.
                     self.running = false;
-                    if self.show.auto_next {
+                    // Wartet ein Druck auf seinen Titel, bleibt der als Cue stehen.
+                    if self.show.auto_next && self.wanted.is_none() {
                         self.cue = None;
                     }
                     self.send(Cmd::Stop);
@@ -2418,12 +2783,23 @@ impl Controller {
         let cur_idx = self.index_of(cur);
         if !self.show.auto_next {
             // Ohne Auto-Weiter nichts bereitlegen: der nächste Titel wird Cue für „Play“.
+            self.awaiting = None;
             if let Some(i) = cur_idx {
                 self.cue = self.show.next_music(i).map(|k| self.show.playlist[k].uid);
             }
             return;
         }
-        for i in self.candidates(cur_idx, after, true) {
+        // Eine gültige Zufallswahl bleibt stehen, bis ihre Datei gelesen ist.
+        let picked = self
+            .next_pick
+            .filter(|u| self.shuffle && !self.failed.contains(u))
+            .and_then(|u| self.index_of(u));
+        let list = match picked {
+            Some(i) => vec![i],
+            None => self.candidates(cur_idx, after, true),
+        };
+        self.awaiting = None;
+        for i in list {
             let uid = self.show.playlist[i].uid;
             if self.failed.contains(&uid) {
                 continue;
@@ -2436,11 +2812,24 @@ impl Controller {
                 .end
                 .load(Ordering::Acquire)
                 .saturating_sub(self.status.position.load(Ordering::Acquire));
-            if left > u64::from(self.rate) * PRELOAD_WAIT_SECONDS
-                && self.preload.is_pending(&self.show.playlist[i].path)
-            {
+            let time = left > u64::from(self.rate) * PRELOAD_WAIT_SECONDS;
+            if self.background {
+                // Im Betrieb nie auf eine lange Datei warten; eine kurze kurz vor dem Ende
+                // selbst lesen, falls der Lader gerade an einer langen sitzt.
+                let ready = if time {
+                    self.title_ready(i)
+                } else {
+                    self.ready_or_quick(i)
+                };
+                if !ready {
+                    self.next_pick = Some(uid);
+                    self.awaiting = Some((uid, false));
+                    break;
+                }
+            } else if time && self.preload.is_pending(&self.show.playlist[i].path) {
                 break;
             }
+            self.next_pick = None;
             if self.queue_index(i) {
                 if self.shuffle {
                     self.played.push(uid);
@@ -2661,16 +3050,20 @@ impl Controller {
             self.pfl_wanted = None;
             return;
         };
-        if let Some(err) = loader.take_failed(&path) {
-            self.pfl_wanted = None;
-            self.say(codes::MSG_PREVIEW_FAILED, err);
-            return;
-        }
-        let Some(p) = loader.take(&path) else {
-            if !loader.is_pending(&path) {
-                loader.request(&path);
+        let p = match loader.poll(&path) {
+            Poll::Pending => return,
+            Poll::Failed => {
+                let err = loader
+                    .take_failed(&path)
+                    .unwrap_or_else(|| "Datei nicht lesbar".into());
+                self.pfl_wanted = None;
+                self.say(codes::MSG_PREVIEW_FAILED, err);
+                return;
             }
-            return;
+            Poll::Ready => match loader.take(&path) {
+                Some(p) => p,
+                None => return,
+            },
         };
         self.pfl_wanted = None;
         let buf = Shared::new(&self.collector.handle(), p.stereo);
@@ -2778,6 +3171,7 @@ impl Controller {
     /// Ist die Sendung durch (für Offline-Render)?
     pub fn finished(&self) -> bool {
         !self.running
+            && self.wanted.is_none()
             && self.pending.is_none()
             && self.status.current.load(Ordering::Acquire) == NONE
     }
@@ -2873,11 +3267,10 @@ impl Controller {
     /// Fügt das Event als Playlist-Eintrag bei `at_index` ein.
     fn insert_event(&mut self, id: u32, at: i64, hard: bool, at_index: usize) -> Option<u32> {
         let ev = self.events.table().get(id)?.clone();
-        let buf = self.event_files.get(&id)?.clone();
+        let m = self.event_files.get(&id)?.1;
         let mut e = PlaylistEntry::new(ev.path.clone());
         e.uid = self.next_uid;
         self.next_uid += 1;
-        let m = measure(&buf, self.rate);
         e.set_measured(m);
         let uid = e.uid;
         let at_index = at_index.min(self.show.playlist.len());
@@ -2955,6 +3348,7 @@ impl Controller {
         let mut keep: Vec<u32> = self.event_runs.values().map(|r| r.id).collect();
         keep.extend(self.events.waiting_ids());
         self.event_files.retain(|id, _| keep.contains(id));
+        self.event_wait_tick(now);
 
         for a in self.events.tick(now, on_air) {
             match a {
@@ -2991,22 +3385,95 @@ impl Controller {
             return;
         };
         if !self.event_files.contains_key(&id) {
+            if self.background {
+                self.event_loader.poll(&ev.path);
+                self.event_waiting.retain(|w| w.id != id);
+                self.event_waiting.push(EventWait {
+                    id,
+                    at,
+                    hard,
+                    due: false,
+                });
+                return;
+            }
             match load_stereo(&ev.path, self.rate) {
                 Ok(s) => {
+                    let m = measure(&s, self.rate);
                     let sh = Shared::new(&self.collector.handle(), s);
-                    self.event_files.insert(id, sh);
+                    self.event_files.insert(id, (sh, m));
                 }
                 Err(err) => {
-                    tracing::warn!(art = "radio.event_load_failed", event = %ev.name, error = %err, "event file load failed");
-                    self.say(
-                        codes::MSG_EVENT_LOAD_FAILED,
-                        format!("Event „{}“: {err}", ev.name),
-                    );
-                    self.events_missed += 1;
+                    self.event_load_failed(&ev.name, &err);
                     return;
                 }
             }
         }
+        self.event_plan(id, at, hard, now);
+    }
+
+    fn event_load_failed(&mut self, name: &str, err: &str) {
+        tracing::warn!(art = "radio.event_load_failed", event = %name, error = %err, "event file load failed");
+        self.say(
+            codes::MSG_EVENT_LOAD_FAILED,
+            format!("Event „{name}“: {err}"),
+        );
+        self.events_missed += 1;
+    }
+
+    /// Setzt Events ein, deren Datei der Hintergrund-Thread fertig gelesen hat. War ihre Zeit
+    /// schon da, lösen sie jetzt aus, außer ein hartes Event käme zu spät.
+    fn event_wait_tick(&mut self, now: f64) {
+        for w in std::mem::take(&mut self.event_waiting) {
+            let Some(ev) = self.events.table().get(w.id).cloned() else {
+                continue;
+            };
+            match self.event_loader.poll(&ev.path) {
+                Poll::Pending => {
+                    let late = now - w.at as f64;
+                    if w.hard && w.due && late > crate::events::HARD_MAX_LATE {
+                        self.event_too_late(&ev.name, w.at, late);
+                    } else {
+                        self.event_waiting.push(w);
+                    }
+                }
+                Poll::Failed => {
+                    let err = self
+                        .event_loader
+                        .take_failed(&ev.path)
+                        .unwrap_or_else(|| "Datei nicht lesbar".into());
+                    self.event_load_failed(&ev.name, &err);
+                }
+                Poll::Ready => {
+                    let Some(p) = self.event_loader.take(&ev.path) else {
+                        self.event_waiting.push(w);
+                        continue;
+                    };
+                    let sh = Shared::new(&self.collector.handle(), p.stereo);
+                    self.event_files.insert(w.id, (sh, p.measured));
+                    if w.due {
+                        self.event_fire(w.id, w.at, w.hard, (w.at as f64 - now).max(0.0));
+                    } else {
+                        self.event_plan(w.id, w.at, w.hard, now);
+                    }
+                }
+            }
+        }
+    }
+
+    fn event_too_late(&mut self, name: &str, at: i64, late: f64) {
+        self.events_missed += 1;
+        tracing::warn!(art = "radio.event_missed", event = %name, at, late, "time event missed, file still loading");
+        self.say(
+            codes::MSG_EVENT_MISSED,
+            format!("Event „{name}“ verpasst: Datei lädt noch ({late:.0} s nach der Zeit)"),
+        );
+    }
+
+    /// Hartes Event schon jetzt an seine Stelle setzen.
+    fn event_plan(&mut self, id: u32, at: i64, hard: bool, now: f64) {
+        let Some(name) = self.events.table().get(id).map(|e| e.name.clone()) else {
+            return;
+        };
         if hard && self.event_uid(id, at).is_none() {
             let idx = self.hard_index(now, at);
             self.insert_event(id, at, true, idx);
@@ -3017,13 +3484,17 @@ impl Controller {
             {
                 self.requeue();
             }
-            tracing::info!(event = %ev.name, index = idx, "hard event planned");
+            tracing::info!(event = %name, index = idx, "hard event planned");
         }
     }
 
     fn event_fire(&mut self, id: u32, at: i64, hard: bool, in_secs: f64) {
         if !self.event_files.contains_key(&id) {
-            // Datei ließ sich nicht laden (schon gemeldet).
+            // Datei lädt noch: gleich danach auslösen. Sonst ließ sie sich nicht laden (schon
+            // gemeldet).
+            if let Some(w) = self.event_waiting.iter_mut().find(|w| w.id == id) {
+                w.due = true;
+            }
             return;
         }
         let Some(cur) = self.current_index() else {
@@ -3112,8 +3583,19 @@ impl Controller {
             ));
             return;
         }
-        let stereo = match load_stereo(&path, self.rate) {
-            Ok(s) => s,
+        let loaded = match self.voice_loader.take(&path) {
+            Some(p) => Ok((p.stereo, p.measured)),
+            None => match self.voice_loader.take_failed(&path) {
+                Some(e) => Err(e),
+                // Moderationen sind kurz (höchstens MAX_VOICE_SECONDS).
+                None => load_stereo(&path, self.rate).map(|s| {
+                    let m = measure(&s, self.rate);
+                    (s, m)
+                }),
+            },
+        };
+        let (stereo, m) = match loaded {
+            Ok(x) => x,
             Err(e) => {
                 tracing::warn!(art = "radio.voice_load_failed", error = %e, "voice track load failed");
                 self.say(
@@ -3130,7 +3612,6 @@ impl Controller {
             );
             return;
         }
-        let m = measure(&stereo, self.rate);
         let auto = crate::level::auto_gain_db(m.lufs, m.peak_db, self.show.target_lufs);
         let gain = db_to_gain(auto + v.params.gain_db);
         let frames = v.params.frames(self.rate, stereo.frames());
@@ -3154,8 +3635,18 @@ impl Controller {
     /// Nachbarn gebunden, Beginn der Stimme vorgeschlagen). Gibt den Index zurück.
     #[tracing::instrument(level = "info", skip_all, name = "voice_add")]
     pub fn add_voice(&mut self, path: &Path, at: Option<usize>) -> Result<usize, String> {
-        let s = load_stereo(path, self.rate)?;
-        let m = measure(&s, self.rate);
+        let m = crate::audio::measure_file(path, self.rate)?;
+        self.add_voice_measured(path, m, at)
+    }
+
+    /// Wie [`Self::add_voice`] mit fertiger Messung ([`crate::station::Station::add_voice`]
+    /// misst im Hintergrund).
+    pub fn add_voice_measured(
+        &mut self,
+        path: &Path,
+        m: Measured,
+        at: Option<usize>,
+    ) -> Result<usize, String> {
         if m.seconds < 0.2 {
             return Err(format!("{}: zu kurz für eine Moderation", path.display()));
         }
@@ -3256,6 +3747,10 @@ type CartLoaded = (usize, PathBuf, Result<(Stereo, Option<f64>), String>);
 /// Bis zu dieser Dateigröße liest ein Druck auf ein noch nicht geladenes Deck oder Cart die
 /// Datei sofort (ein Jingle, etwa 5 Minuten MP3); größere laden im Hintergrund weiter.
 const QUICK_LOAD_BYTES: u64 = 8 << 20;
+
+fn is_quick(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() <= QUICK_LOAD_BYTES)
+}
 
 /// So viel dekodiertes Audio hält der Cart-Zwischenspeicher höchstens (Bytes).
 const CART_CACHE_BYTES: usize = 768 << 20;

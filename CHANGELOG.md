@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.42.69 — 2026-12-22
+
+- **Playlist, Zeit-Events und Voice-Tracks laden im Hintergrund:** Der Control-Thread wartet auch auf diese Dateien nicht mehr. Lädt der nächste Titel beim Ende des laufenden noch, bleibt die Sendung an und er startet, sobald er bereit ist. „Start“ oder ein Sprung auf eine lange Datei merkt sich den Druck und führt ihn dann aus; die Start-Taste zeigt so lange „Lädt …“, ein zweiter Druck darauf oder „Stopp“ nimmt ihn zurück. Ein Zeit-Event, dessen Datei zu seiner Zeit noch lädt, kommt gleich danach; ein festes höchstens 20 s später, sonst meldet WOA es als verpasst. Kurze Dateien (bis 8 MB) liest ein Druck weiter sofort. Noch nicht umgestellt: die beiden Decks der Party- und DJ-Ansicht.
+- **Deck gedrückt, solange es lädt:** Das Deck zeigt „gleich“ und startet, sobald die Datei gelesen ist. Ein zweiter Druck nimmt es zurück, ebenso Leeren. Decks und Playlist bleiben dabei unabhängig voneinander. Carts starten bewusst nicht von selbst.
+- **Derselbe Titel wird nicht zweimal gelesen:** Neu bereitlegen (Cue-Punkte geändert, Titel wiederholen) nimmt den Puffer, der schon da ist.
+- **Kaputte Dateien halten den Lader nicht an:** Stürzt der Dekoder über einer Datei ab, meldet WOA sie als nicht lesbar und liest die übrigen weiter. Eine nur langsame Datei gilt nicht mehr nach zwei Minuten als hängend.
+- **Schließen bei hängendem Laufwerk:** Der letzte Stand der radio.json wartet in derselben Schlange wie ein laufendes Speichern, ein älterer Stand kann ihn nicht mehr überschreiben.
+- **Bibliothek:** Scheitert ein Schritt beim Anheben der Datenbank, wird er vollständig zurückgenommen, und die Datenbank bleibt nicht gesperrt.
+- **Abnahme-Liste** wird über eine Zwischendatei geschrieben und geht bei einem Absturz nicht verloren.
+- **Alte Installation für alle Benutzer (Windows):** Das Entfernen gilt erst als versucht, wenn Windows wirklich danach gefragt hat. Gefragt wird weiter höchstens einmal je Version.
+- **Sendetest prüft jetzt das Hintergrund-Laden:** `broadcast-test` lädt wie das Pult im Hintergrund, bestückt dabei regelmäßig ein Deck, sendet ein Zeit-Event je Stunde und fällt durch, wenn die Sendung wegen eines ladenden Titels still war (neuer Code `radio.playlist.hold`). Bisher lief er ohne Hintergrund-Laden.
+- **Tests:** Hintergrund-Laden (Start, nächster Titel, Zufall, Deck, Event, Voice-Track, Vorhören) und Speichern im Hintergrund haben eigene Tests.
+
 ## 0.42.68 — 2026-12-22
 
 - **Decks, Carts und Vorhören halten das Pult nicht mehr an (Code-Review 22.12.2026):** Sie lesen ihre Dateien jetzt in Hintergrund-Threads; der Control-Thread, der Playlist, Übergänge und Anzeige treibt, wartet auf diese Dateien nicht mehr. Noch nicht umgestellt: zeitgesteuerte Events und Voice-Tracks (meist kurze Dateien) und ein Titel, den die Playlist nicht vorab lesen konnte. Ein Deck zeigt beim Laden „lädt“. Wird ein Deck oder Cart gedrückt, das noch lädt, spielt eine kurze Datei (Jingle) sofort, bei einer langen sagt WOA „lädt noch“, statt das Pult einzufrieren. Carts laden die kleinsten Dateien zuerst. Auch eine von außen geänderte radio.json lädt Decks und Carts im Hintergrund. Steht ein Auftrag zwei Minuten ohne Ergebnis, startet der Lader neu; beim zweiten Mal meldet WOA die Datei als nicht lesbar, statt ewig „lädt“ zu zeigen. Ein unsicherer Ramp-Vorschlag kommt nur über seinen eigenen Knopf, nicht über „Vorschlag einsetzen“.

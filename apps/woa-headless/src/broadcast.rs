@@ -40,19 +40,21 @@ const READY_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// Zeile der Oberfläche, sobald sie gemessen hat und sendet, gefolgt von der Messdauer in ms.
 const READY_PREFIX: &str = "ui-bereit messung_ms=";
 
-/// Was die Oberfläche je Zeile meldet (`ui-stand late=… dropped=… frames=…`).
+/// Was die Oberfläche je Zeile meldet (`ui-stand late=… dropped=… holds=… frames=…`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UiCounts {
     pub late: u64,
     pub dropped: u64,
+    /// So oft war die Sendung still, weil der nächste Titel noch lud.
+    pub holds: u64,
     pub frames: u64,
 }
 
 impl UiCounts {
     fn line(&self) -> String {
         format!(
-            "ui-stand late={} dropped={} frames={}",
-            self.late, self.dropped, self.frames
+            "ui-stand late={} dropped={} holds={} frames={}",
+            self.late, self.dropped, self.holds, self.frames
         )
     }
 
@@ -66,6 +68,7 @@ impl UiCounts {
             match k {
                 "late" => c.late = v,
                 "dropped" => c.dropped = v,
+                "holds" => c.holds = v,
                 "frames" => c.frames = v,
                 _ => {}
             }
@@ -181,6 +184,12 @@ pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> R
     if let Some(m) = c.take_message() {
         return Err(m);
     }
+    // Ab hier wie im Pult: Kein Laden hält den Steuer-Thread auf. Dazu Betrieb neben der
+    // Playlist: alle zwei Minuten eine andere Datei aufs Deck, ein Zeit-Event je Stunde.
+    c.set_background_loading(true);
+    let files: Vec<PathBuf> = c.show().playlist.iter().map(|e| e.path.clone()).collect();
+    c.set_events(hourly_event(&files));
+    let (mut deck_at, mut deck_n) = (Instant::now() + Duration::from_secs(20), 0usize);
     let total = (seconds.max(0.0) * f64::from(rate)) as u64;
     let clock = Arc::new(Clock::default());
     let (late_tx, mut late_rx) = rtrb::RingBuffer::<Late>::new(4096);
@@ -198,7 +207,16 @@ pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> R
     let mut title = String::new();
     let mut last_turn = Instant::now();
     loop {
+        c.load_next_deck();
         c.pump();
+        if Instant::now() >= deck_at {
+            deck_at += Duration::from_secs(120);
+            deck_n += 1;
+            let path = files[deck_n % files.len()].clone();
+            if let Err(e) = c.deck_load(0, path, woa_radio::Cues::default()) {
+                ui_log(start, &format!("Deck: {e}"));
+            }
+        }
         if c.finished() {
             // Playlist zu Ende: von vorn, damit die Sendung durchläuft.
             c.set_cue(0);
@@ -255,6 +273,7 @@ pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> R
         let done = ticker.is_finished();
         if done || Instant::now() >= next_report {
             next_report += Duration::from_secs(5);
+            counts.holds = u64::from(c.holds());
             counts.dropped = c.status().stream_dropped.load(Ordering::Relaxed);
             println!("{}", counts.line());
         }
@@ -270,6 +289,29 @@ pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> R
     // Nur den Feeder lösen: Der Sendeprozess gehört dem Test.
     drop(feeder);
     Ok(())
+}
+
+/// Ein weiches Event je Stunde mit der zweiten Datei der Playlist, 5 min nach jetzt.
+fn hourly_event(files: &[PathBuf]) -> woa_radio::events::EventTable {
+    use woa_radio::events::{EventTable, Kind, Pattern, TimeEvent, Timing};
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let events = files.get(1).map(|path| TimeEvent {
+        id: 1,
+        name: "Sendetest".into(),
+        kind: Kind::Jingle,
+        path: path.clone(),
+        pattern: Pattern::hourly(((now / 60 + 5) % 60) as u8),
+        timing: Timing::Soft,
+        enabled: true,
+    });
+    EventTable {
+        utc_offset_min: 0,
+        auto_dst: false,
+        events: events.into_iter().collect(),
+        ..EventTable::default()
+    }
 }
 
 /// Einstellungen von `broadcast-test`.
@@ -298,6 +340,8 @@ pub struct Report {
     pub server: String,
     pub late_blocks: u64,
     pub stream_dropped: u64,
+    /// So oft war die Sendung still, weil der nächste Titel noch lud.
+    pub holds: u64,
     pub live_underruns: u64,
     pub reconnects: u32,
     pub bytes_sent: u64,
@@ -347,6 +391,7 @@ fn spawn_ui(
                     *g = UiCounts {
                         late: base.late + c.late,
                         dropped: base.dropped + c.dropped,
+                        holds: base.holds + c.holds,
                         frames: base.frames + c.frames,
                     };
                 }
@@ -521,6 +566,12 @@ pub fn cmd_broadcast_test(plan: &TestPlan) -> Result<Report, String> {
     let c = counts.lock().map(|g| *g).unwrap_or_default();
     report.late_blocks = c.late;
     report.stream_dropped = c.dropped;
+    report.holds = c.holds;
+    if c.holds > 0 {
+        report
+            .problems
+            .push(format!("{}-mal still, nächster Titel lud noch", c.holds));
+    }
     report.live_underruns = u64::from(s.live_underruns);
     report.reconnects = s
         .reconnects
@@ -565,6 +616,7 @@ mod tests {
         let c = UiCounts {
             late: 2,
             dropped: 0,
+            holds: 1,
             frames: 4096,
         };
         assert_eq!(UiCounts::parse(&c.line()), Some(c));
