@@ -1236,7 +1236,13 @@ impl Controller {
             && self.repeat == Repeat::One
             && let Some(i) = cur.filter(|&i| i < n && music(self, i))
         {
-            out.push(i);
+            // Ein Zeit-Event wiederholt sich nicht: danach wieder der Titel davor.
+            let event = self.event_runs.contains_key(&self.show.playlist[i].uid);
+            out.extend(if event {
+                self.show.prev_music(i)
+            } else {
+                Some(i)
+            });
         }
         if self.shuffle {
             let mut pool: Vec<usize> = (0..n)
@@ -1365,6 +1371,19 @@ impl Controller {
                 self.jump_to(i);
                 return;
             }
+            // Ein hartes Event liegt bereit und wartet auf seine Zeit: „Weiter“ blendete ins
+            // Leere. Den Titel dahinter nehmen, das Event kommt trotzdem pünktlich.
+            if let Some(i) = self
+                .pending
+                .filter(|p| self.event_runs.get(p).is_some_and(|r| r.hard))
+                .and_then(|p| self.index_of(p))
+                && let Some(t) = self.candidates(Some(i), i + 1, false).into_iter().next()
+            {
+                self.jump_to(t);
+                return;
+            }
+            // Ein früherer Sprung, der noch lädt, ist damit überholt.
+            self.wanted = None;
             self.send(Cmd::Next);
         } else {
             self.start();
@@ -1516,7 +1535,7 @@ impl Controller {
     /// [`Cmd::PauseFade`]).
     fn pause_with(&mut self, cmd: Cmd) {
         let cur = self.status.current.load(Ordering::Acquire);
-        if self.running && cur == NONE && self.awaiting.is_some() {
+        if self.running && cur == NONE && (self.awaiting.is_some() || self.pending.is_some()) {
             // Die Sendung wartet still auf den nächsten Titel: Er darf nicht unter das Deck
             // starten, das sie gerade ablöst. „Start“ und „Zurück“ beginnen mit ihm.
             self.stop();
@@ -1781,8 +1800,8 @@ impl Controller {
     /// stille Sendung gerade wartet.
     fn resume_index(&self) -> Option<usize> {
         self.current_index().or_else(|| {
-            let (uid, _) = self.awaiting.filter(|_| self.running)?;
-            self.index_of(uid)
+            let uid = self.awaiting.map(|(u, _)| u).or(self.pending);
+            self.index_of(uid.filter(|_| self.running)?)
         })
     }
 
@@ -1858,7 +1877,8 @@ impl Controller {
             Some(Wanted::Jump { to, from }) => {
                 let cur = self.status.current.load(Ordering::Acquire);
                 // Inzwischen von selbst dort angekommen, gestoppt oder Titel entfernt.
-                let there = cur == to && from != to;
+                // Ein Zeit-Event wird nie abgeschnitten: Danach geht die Playlist normal weiter.
+                let there = (cur == to && from != to) || self.event_runs.contains_key(&cur);
                 let Some(i) = self.index_of(to).filter(|_| self.running && !there) else {
                     self.wanted = None;
                     return;
@@ -1886,6 +1906,7 @@ impl Controller {
     /// er da ist. `false`, wenn es nichts zu erwarten gibt (dann endet die Sendung).
     fn hold_for_awaited(&mut self) -> bool {
         let Some((uid, said)) = self.awaiting else {
+            self.hold_over();
             return false;
         };
         let jump = self.jump_awaited == Some(uid);
@@ -1896,6 +1917,7 @@ impl Controller {
             if self.show.auto_next && self.await_from(from) {
                 return true;
             }
+            self.jump_awaited = None;
             self.hold_over();
             return false;
         };
@@ -1932,8 +1954,18 @@ impl Controller {
     fn requeue(&mut self) {
         self.next_pick = None;
         if self.pending.is_some() && self.running {
-            self.send(Cmd::ClearNext);
-            self.pending = None;
+            self.unqueue();
+        }
+    }
+
+    /// Nimmt den bereitgelegten Titel zurück. Bei Zufall gilt er wieder als nicht gespielt,
+    /// sonst ginge mit jeder Änderung der Playlist ein Titel verloren.
+    fn unqueue(&mut self) {
+        self.send(Cmd::ClearNext);
+        if let Some(p) = self.pending.take()
+            && self.status.current.load(Ordering::Acquire) != p
+        {
+            self.played.retain(|u| *u != p);
         }
     }
 
@@ -3500,7 +3532,7 @@ impl Controller {
             .collect();
         for (uid, at) in stale {
             if let Some(name) = self.drop_event(uid) {
-                self.event_missed(&name, at, "Sendung lief nicht");
+                self.event_missed(&name, at, "kam nicht an die Reihe");
             }
         }
 
@@ -3706,13 +3738,22 @@ impl Controller {
             && i != slot
         {
             let e = self.show.playlist.remove(i);
-            let to = slot.min(self.show.playlist.len());
+            // Lag es davor, rückt durch das Herausnehmen alles einen Platz vor.
+            let to = if i < slot { slot - 1 } else { slot }.min(self.show.playlist.len());
             self.show.playlist.insert(to, e);
         }
-        if self.pending != Some(uid) {
-            self.send(Cmd::ClearNext);
-            self.pending = None;
-            self.pump_queue();
+        if self.pending != Some(uid) && self.show.auto_next {
+            // Unmittelbar bereitlegen (die Datei ist geladen): Zufall und „Titel wiederholen“
+            // wählten sonst einen anderen Titel.
+            self.unqueue();
+            self.next_pick = None;
+            self.awaiting = None;
+            if let Some(i) = self.index_of(uid)
+                && self.queue_index(i)
+                && self.shuffle
+            {
+                self.played.push(uid);
+            }
         }
         if hard {
             let cut = (self.remaining_title() - in_secs).max(0.0);

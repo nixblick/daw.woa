@@ -532,3 +532,77 @@ fn waiting_jump_survives_the_end_of_the_running_title() {
     });
     assert!(gap, "b war schneller da als gedacht, Test prüft nichts");
 }
+
+/// „Vorheriger“ auf eine lange Datei, dann doch „Weiter“: Der spätere Druck gilt, der frühere
+/// Wechsel schneidet den Titel nicht mehr ab.
+#[test]
+fn next_overrules_an_earlier_jump_that_is_still_loading() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = tone(dir.path(), "lang.wav", LONG);
+    let a = tone(dir.path(), "a.wav", 20.0);
+    let b = tone(dir.path(), "b.wav", 20.0);
+    let (mut c, mut m) = live(&[&long, &a, &b]);
+    c.set_cue(1);
+    c.start();
+    until(&mut c, &mut m, None, "a läuft und b liegt bereit", |c| {
+        current(c) != NONE && c.status().next.load(Ordering::Acquire) != NONE
+    });
+    c.previous();
+    c.start_or_next();
+    let want = c.show().playlist[2].uid;
+    until(&mut c, &mut m, None, "b", |c| current(c) == want);
+    until(&mut c, &mut m, None, "lange Datei gelesen", |c| {
+        c.is_preloaded(0) || c.remaining_title() < 5.0
+    });
+    for _ in 0..50 {
+        step(&mut c, &mut m, None);
+        assert_eq!(current(&c), want, "b wurde abgeschnitten");
+    }
+}
+
+/// Harte Events kommen auch bei Zufall und „Titel wiederholen“ pünktlich, und „Weiter“ kurz
+/// davor blendet nicht in die Stille.
+#[test]
+fn hard_event_is_on_time_with_shuffle_repeat_and_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "a.wav", 40.0);
+    let b = tone(dir.path(), "b.wav", 40.0);
+    let ev = tone(dir.path(), "event.wav", 2.0);
+    for case in ["zufall", "titel", "weiter"] {
+        let (mut c, mut m) = live(&[&a, &b, &a]);
+        match case {
+            "zufall" => c.set_shuffle(true),
+            "titel" => c.set_repeat(woa_radio::control::Repeat::One),
+            _ => {}
+        }
+        with_event(&mut c, &ev, Timing::Hard);
+        let hour = (T0 + 3600) as f64;
+        let mut now = hour - 15.0;
+        c.pump_at(now);
+        c.start();
+        until(&mut c, &mut m, Some(now), "Event eingeplant", |c| {
+            current(c) != NONE && c.show().playlist.iter().any(|e| e.path == ev)
+        });
+        play_for(&mut c, &mut m, &mut now, 1.0);
+        if case == "weiter" {
+            let first = current(&c);
+            c.start_or_next();
+            until(&mut c, &mut m, Some(now), "Titel nach Weiter", |c| {
+                ![NONE, first].contains(&current(c))
+            });
+        }
+        while c.last_event().is_none() {
+            assert!(now < hour + 3.0, "{case}: Event kam nicht");
+            play_for(&mut c, &mut m, &mut now, 0.1);
+        }
+        assert!(c.last_event().unwrap().1.abs() < 0.5, "{case}");
+        assert_eq!(c.events_missed(), 0, "{case}");
+        // Danach geht es mit einem Titel weiter, der noch nicht lief.
+        let event = current(&c);
+        play_for(&mut c, &mut m, &mut now, 2.5);
+        until(&mut c, &mut m, Some(now), "Titel nach dem Event", |c| {
+            assert!(c.is_running(), "{case}: Sendung endete nach dem Event");
+            ![NONE, event].contains(&current(c))
+        });
+    }
+}

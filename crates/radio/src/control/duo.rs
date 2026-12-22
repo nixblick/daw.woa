@@ -78,7 +78,7 @@ impl Controller {
         // Wartet die Playlist noch auf eine Datei, darf der Titel nicht unter den Party-Decks
         // loslaufen; er kommt auf die linke Seite.
         let cur = self.status.current.load(Ordering::Acquire);
-        if self.running && cur == NONE && self.awaiting.is_some() {
+        if self.running && cur == NONE && (self.awaiting.is_some() || self.pending.is_some()) {
             self.stop();
         } else {
             self.wanted = None;
