@@ -170,7 +170,12 @@ pub struct View {
     pub cart_paths: Vec<Option<std::path::PathBuf>>,
     /// Start und Ende je Cart.
     pub cart_cues: Vec<crate::Cues>,
+    /// Laufende Carts des gezeigten Satzes, ein Bit je Platz.
     pub carts_playing: u32,
+    /// Je Satz: Läuft dort ein Cart?
+    pub cart_sets_playing: Vec<bool>,
+    /// Alle laufenden Carts aus jedem Satz.
+    pub carts_on_air: Vec<crate::control::CartOnAir>,
     /// Restzeit je Cart in Sekunden (0 = steht).
     pub cart_remaining: Vec<f64>,
     /// Sekunden bis zum Gesangseinsatz je laufendem Cart (#299), `None` = keiner erkannt,
@@ -673,12 +678,12 @@ fn run(
                         .unwrap_or_default()
                 })
                 .collect(),
-            carts_playing: st.carts.load(Ordering::Acquire),
-            cart_remaining: st
-                .cart_rest
-                .iter()
-                .map(|r| r.load(Ordering::Acquire) as f64 / f64::from(c.rate()))
+            carts_playing: c.carts_playing(c.show().cart_set),
+            cart_sets_playing: (0..crate::cart_sets::CART_SETS)
+                .map(|set| c.carts_playing(set) != 0)
                 .collect(),
+            carts_on_air: c.carts_on_air(),
+            cart_remaining: (0..CARTS).map(|i| c.cart_remaining(i)).collect(),
             cart_seconds: (0..CARTS).map(|i| c.cart_seconds(i)).collect(),
             cart_loading: (0..CARTS).map(|i| c.cart_loading(i)).collect(),
             cart_vocal_in: (0..CARTS).map(|i| c.cart_vocal_in(i)).collect(),

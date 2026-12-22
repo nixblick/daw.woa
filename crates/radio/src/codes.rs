@@ -108,6 +108,15 @@ pub const VOCAL_NONE_TOO_LATE: &str = "radio.vocal.none.too_late";
 /// Cartwall-Satz gewechselt, Wert = Millisekunden bis alle Carts geladen sind.
 pub const CART_SET_SWITCH_MS: &str = "radio.cart_set.switch_ms";
 
+/// Cart gestartet oder von Hand gestoppt, Wert = Satz mal 100 plus Platz ([`cart_number`]).
+pub const CART_START: &str = "radio.cart.start";
+pub const CART_STOP: &str = "radio.cart.stop";
+
+/// Satz und Platz eines Carts in einer Zahl: 206 = Satz 2, Cart 6.
+pub fn cart_number(set: usize, slot: usize) -> i64 {
+    i64::try_from((set + 1) * 100 + slot + 1).unwrap_or(i64::MAX)
+}
+
 /// Code zum Ergebnis der Gesangsschätzung.
 pub fn vocal_code(skip: Option<woa_dsp::analysis::vocal::VocalSkip>) -> &'static str {
     use woa_dsp::analysis::vocal::VocalSkip as S;
@@ -220,6 +229,8 @@ pub const ALL: &[&str] = &[
     VOCAL_NONE_UNCLEAR,
     VOCAL_NONE_TOO_LATE,
     CART_SET_SWITCH_MS,
+    CART_START,
+    CART_STOP,
 ];
 
 /// Bis hierher geht jedes Auftreten raus, danach nur noch bei Zweierpotenzen: eine Meldung,

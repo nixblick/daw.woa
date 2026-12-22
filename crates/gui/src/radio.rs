@@ -8,8 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::widgets::pad::{ICON_H, ICON_TOP, ICON_W};
 use eframe::egui;
 use woa_io::controller::{Bus, DeckAction, Target};
+use woa_radio::cart_sets::cart_voice;
 use woa_radio::codes::{self, Codes, StreamCounters, StreamWatch};
 use woa_radio::control::PflSource;
 use woa_radio::mixer::LevelBus;
@@ -414,7 +416,8 @@ fn small_key(ui: &mut egui::Ui, icon: &str, word: &str) -> egui::Response {
 
 /// Segmentschalter `woa-segs`: Mulde mit Knöpfen, gewählt = erhabene `surface`-Fläche.
 /// Liefert je Knopf die Antwort.
-fn segments(ui: &mut egui::Ui, items: &[String], sel: usize) -> Vec<egui::Response> {
+/// `live`: Punkt oben rechts an den Reitern, in denen gerade etwas läuft.
+fn segments(ui: &mut egui::Ui, items: &[String], sel: usize, live: &[bool]) -> Vec<egui::Response> {
     let mut out = Vec::with_capacity(items.len());
     egui::Frame::new()
         .fill(theme::well())
@@ -443,6 +446,13 @@ fn segments(ui: &mut egui::Ui, items: &[String], sel: usize) -> Vec<egui::Respon
                         .corner_radius(theme::RADIUS_SM)
                         .min_size(egui::vec2(30.0, 22.0)),
                     );
+                    if live.get(i).copied().unwrap_or(false) {
+                        ui.painter().circle_filled(
+                            r.rect.right_top() + egui::vec2(-5.0, 5.0),
+                            3.0,
+                            theme::on_air(),
+                        );
+                    }
                     out.push(r);
                 }
             });
@@ -1184,7 +1194,7 @@ fn group_sep(ui: &mut egui::Ui, h: f32) {
     ui.painter().rect_filled(line, 0.0, theme::border());
 }
 /// Höhe eines Cart-Pads.
-const CART_PAD_HEIGHT: f32 = 46.0;
+const CART_PAD_HEIGHT: f32 = crate::widgets::pad::PAD_H;
 
 /// Höhe des Stumm-Platzes über jedem Kanal (RadioLevels, Fassung 8): Taste oder leer.
 const MUTE_SLOT: f32 = 24.0;
@@ -1512,7 +1522,8 @@ pub fn time_parts(unix: i64, zone: Zone) -> (u32, u32, u32) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rename {
     CartSet(usize),
-    Cart(usize),
+    /// Satz und Platz.
+    Cart(usize, usize),
     Title(usize),
 }
 
@@ -1521,7 +1532,7 @@ impl Rename {
     pub fn heading(self) -> String {
         match self {
             Self::CartSet(i) => format!("Cart-Wall-Satz {} umbenennen", i + 1),
-            Self::Cart(s) => format!("Cart {} umbenennen", s + 1),
+            Self::Cart(_, s) => format!("Cart {} umbenennen", s + 1),
             Self::Title(i) => format!("Titel {} umbenennen", i + 1),
         }
     }
@@ -1530,7 +1541,11 @@ impl Rename {
     pub fn apply(self, c: &mut Controller, name: &str) -> Result<(), String> {
         match self {
             Self::CartSet(i) => c.rename_cart_set(i, name),
-            Self::Cart(s) => c.rename_cart(s, name),
+            // Satz inzwischen gewechselt: nicht den Cart auf demselben Platz umbenennen.
+            Self::Cart(set, _) if set != c.show().cart_set => {
+                Err("Der Cart-Wall-Satz wurde gewechselt".into())
+            }
+            Self::Cart(_, s) => c.rename_cart(s, name),
             Self::Title(i) => c.rename_title(i, name),
         }
     }
@@ -5706,16 +5721,23 @@ impl RadioDesk {
             // Sätze 1–5 als Segmentschalter (Design-Runde 3, #292): Klick wechselt, Rechtsklick
             // benennt um; der Name des gewählten Satzes steht daneben.
             let nums: Vec<String> = (1..=v.cart_sets.len()).map(|i| i.to_string()).collect();
-            let rs = segments(ui, &nums, v.cart_set);
+            let rs = segments(ui, &nums, v.cart_set, &v.cart_sets_playing);
             for (i, (r, name)) in rs.into_iter().zip(v.cart_sets.iter()).enumerate() {
-                let label = format!("{} {name}", i + 1);
+                let live = v.cart_sets_playing.get(i).copied().unwrap_or(false);
+                let label = if live {
+                    format!("{} {name}, läuft", i + 1)
+                } else {
+                    format!("{} {name}", i + 1)
+                };
                 let sel = i == v.cart_set;
                 r.widget_info(|| {
                     egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, sel, &label)
                 });
-                let r = r.on_hover_text(format!(
-                    "{name}: Cart-Wall-Satz wechseln · Rechtsklick: Umbenennen"
-                ));
+                let r = r.on_hover_text(if live {
+                    format!("{name}: Hier läuft ein Cart · Klick zeigt den Satz")
+                } else {
+                    format!("{name}: Cart-Wall-Satz wechseln · Rechtsklick: Umbenennen")
+                });
                 if r.clicked() && i != v.cart_set {
                     self.with(move |c| {
                         if let Err(e) = c.select_cart_set(i) {
@@ -5795,25 +5817,26 @@ impl RadioDesk {
                     let now = ui.input(|i| i.time);
                     let pr = self
                         .fades
-                        .progress(FadeKey::Cart(slot), now)
+                        .progress(FadeKey::Cart(cart_voice(v.cart_set, slot)), now)
                         .filter(|_| playing);
                     if playing {
                         let at = egui::Rect::from_min_size(
-                            r.rect.right_top() + egui::vec2(-28.0, 4.0),
-                            egui::vec2(24.0, 24.0),
+                            r.rect.right_top() + egui::vec2(-26.0, ICON_TOP),
+                            egui::vec2(ICON_H, ICON_H),
                         );
                         // Eigener Kind-Bereich ohne Platz im Raster (#369/#370): `scope_builder`
                         // belegte eine Grid-Zelle und schob den Nachbarn aus dem Bild.
                         let fr = fade_button(
                             &mut ui.new_child(egui::UiBuilder::new().max_rect(at)),
-                            FadeShape::Icon(24.0),
+                            FadeShape::Icon(ICON_H),
                             &format!("Fade Cart {}", slot + 1),
                             true,
                             pr,
                             self.fades.seconds(),
                         );
                         if fr.clicked() {
-                            self.fades.press(FadeKey::Cart(slot), now);
+                            self.fades
+                                .press(FadeKey::Cart(cart_voice(v.cart_set, slot)), now);
                             self.with(move |c| c.fade_cart(slot));
                         }
                     }
@@ -5822,12 +5845,16 @@ impl RadioDesk {
                     if show_pfl {
                         let x = if playing { -54.0 } else { -28.0 };
                         let at = egui::Rect::from_min_size(
-                            r.rect.right_top() + egui::vec2(x, 4.0),
-                            egui::vec2(24.0, 24.0),
+                            r.rect.right_top() + egui::vec2(x, ICON_TOP),
+                            egui::vec2(ICON_W, ICON_H),
                         );
                         let hint = self.pfl_hint();
                         let pr = {
                             let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(at));
+                            // Ohne eigenen Innenabstand wird die Taste breiter als ihr Platz und
+                            // liegt über Restzeit und Rand (22.12.2026).
+                            ui.spacing_mut().button_padding = egui::vec2(4.0, 0.0);
+                            ui.spacing_mut().interact_size = egui::Vec2::ZERO;
                             {
                                 let k = icon_key(
                                     ui,
@@ -5836,7 +5863,7 @@ impl RadioDesk {
                                     theme::cue(),
                                     pfl_here,
                                     v.pfl_available,
-                                    24.0,
+                                    ICON_H,
                                 );
                                 if v.pfl_available {
                                     k.on_hover_text(if pfl_here {
@@ -5873,7 +5900,8 @@ impl RadioDesk {
                         if let Some(name) = &label
                             && ui.button("Umbenennen …").clicked()
                         {
-                            self.rename = Some((Rename::Cart(slot), name.clone(), false));
+                            self.rename =
+                                Some((Rename::Cart(v.cart_set, slot), name.clone(), false));
                             ui.close();
                         }
                         if let Some(t) = crate::controls::learn_menu(ui, Target::Cart(slot), None) {
@@ -5885,7 +5913,8 @@ impl RadioDesk {
                         );
                         if playing && ui.button(fade_word).clicked() {
                             let now = ui.input(|i| i.time);
-                            self.fades.press(FadeKey::Cart(slot), now);
+                            self.fades
+                                .press(FadeKey::Cart(cart_voice(v.cart_set, slot)), now);
                             self.with(move |c| c.fade_cart(slot));
                             ui.close();
                         }
@@ -6271,6 +6300,7 @@ impl RadioDesk {
             let cues = self.view.cart_cues.get(slot).copied().unwrap_or_default();
             let mut ed = CueEditor::open(slot, path, title.clone(), None, cues);
             ed.cart = true;
+            ed.cart_set = self.view.cart_set;
             self.cue_editor = Some(ed);
         }
     }
@@ -6341,7 +6371,9 @@ impl RadioDesk {
         let gone = if ed.deck {
             v.decks.get(ed.index).is_none_or(|d| d.title.is_none())
         } else if ed.cart {
-            v.carts.get(ed.index).is_none_or(Option::is_none)
+            // Anderer Satz oder neu belegt: Die Marken gehören nicht zum Cart auf diesem Platz.
+            v.cart_set != ed.cart_set
+                || v.cart_paths.get(ed.index).and_then(Option::as_ref) != Some(&ed.path)
         } else {
             v.playlist.get(ed.index).map(|e| &e.path) != Some(&ed.path)
         };
@@ -6405,7 +6437,10 @@ impl RadioDesk {
             }
         }
         // Nach Undo/Redo zeigt der Editor die Punkte aus der Playlist.
+        // Nur beim Playlist-Titel: `index` ist bei Cart und Deck der Platz, nicht der Eintrag.
         if let Some(ed) = self.cue_editor.as_mut()
+            && !ed.cart
+            && !ed.deck
             && let Some(e) = self.view.playlist.get(ed.index)
             && self.cue_seen.get(&ed.index) != Some(&e.cues)
         {
@@ -6883,6 +6918,10 @@ impl RadioDesk {
                                         "Vorhören im Kopfhörer"
                                     } else if d.playing {
                                         "läuft"
+                                    } else if d.armed {
+                                        "lädt, startet gleich"
+                                    } else if d.loading {
+                                        "lädt …"
                                     } else {
                                         "Deck geladen"
                                     };
@@ -7151,6 +7190,163 @@ mod tests {
                 assert!(window.contains_rect(*r), "{case}: Cart {} außerhalb", i + 1);
             }
         }
+    }
+
+    fn wav(path: &std::path::Path, seconds: u32) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for i in 0..seconds * 48_000 {
+            w.write_sample(((i as f32 * 0.05).sin() * 3000.0) as i16)
+                .unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    /// Handgriffe eines Moderators (22.12.2026) mit echten Klicks und laufendem Mixer: Cart 6 in
+    /// Satz 2 starten, Satz 1 wählen, dort Cart 6 drücken. Beide laufen, jeder in seinem Satz.
+    #[test]
+    fn clicking_a_cart_leaves_the_same_slot_of_another_set_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (dir.path().join("eins.wav"), dir.path().join("zwei.wav"));
+        wav(&one, 20);
+        wav(&two, 20);
+        let mut desk = super::RadioDesk::headless(dir.path());
+        desk.with(move |c| {
+            c.assign_cart(5, Some(one)).unwrap();
+            c.select_cart_set(1).unwrap();
+            c.assign_cart(5, Some(two)).unwrap();
+        });
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1366.0, 728.0))
+            .build_ui_state(
+                |ui, d: &mut super::RadioDesk| {
+                    let ctx = ui.ctx().clone();
+                    let id = egui::Id::new("test_fonts");
+                    if ctx.data_mut(|m| m.get_temp::<bool>(id).is_none()) {
+                        ctx.data_mut(|m| m.insert_temp(id, true));
+                        crate::theme::install_fonts(&ctx);
+                        let theme =
+                            crate::theme::env_override().unwrap_or(crate::theme::Theme::Dunkel);
+                        crate::theme::apply(&ctx, theme, crate::theme::Mode::Radio);
+                        return;
+                    }
+                    if let Some(s) = &d.station {
+                        d.view = s.view();
+                    }
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 12)))
+                        .show(ui, |ui| d.ui(ui));
+                },
+                {
+                    desk.view.cart_sets = Vec::new();
+                    desk
+                },
+            );
+        fn until(
+            h: &mut egui_kittest::Harness<'_, super::RadioDesk>,
+            what: &str,
+            ok: impl Fn(&super::View) -> bool,
+        ) {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            loop {
+                h.run_steps(2);
+                if ok(&h.state().view) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < end, "nicht eingetreten: {what}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        fn click(h: &mut egui_kittest::Harness<'_, super::RadioDesk>, at: egui::Pos2) {
+            for e in [
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ] {
+                h.input_mut().events.push(e);
+                h.run_steps(1);
+            }
+        }
+        use egui_kittest::kittest::Queryable;
+        until(&mut harness, "Satz 2 geladen", |v| {
+            v.cart_set == 1 && v.cart_seconds.get(5).copied().flatten().is_some()
+        });
+        let pad = harness.state().cart_rects[5].center();
+        click(&mut harness, pad);
+        until(&mut harness, "Cart 6 in Satz 2 läuft", |v| {
+            v.carts_playing == 1 << 5
+        });
+        harness.get_by_label("1 Satz 1").click();
+        until(&mut harness, "Satz 1 gezeigt und geladen", |v| {
+            v.cart_set == 0 && v.cart_seconds.get(5).copied().flatten().is_some()
+        });
+        let v = &harness.state().view;
+        assert_eq!(v.carts_playing, 0, "in Satz 1 läuft nichts");
+        assert_eq!(v.cart_sets_playing, [false, true, false, false, false]);
+        assert!(harness.query_by_label("2 Satz 2, läuft").is_some());
+        click(&mut harness, pad);
+        until(&mut harness, "Cart 6 in Satz 1 läuft", |v| {
+            v.carts_playing == 1 << 5
+        });
+        let v = &harness.state().view;
+        let titles: Vec<_> = v.carts_on_air.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["eins", "zwei"]);
+        // Vorhören-Taste bleibt im Pad und über der Restzeit.
+        let key = harness.get_by_label("Vorhören Cart 6").rect();
+        let pad = harness.state().cart_rects[5];
+        assert!(pad.contains_rect(key), "{key:?} ragt aus {pad:?}");
+        assert!(key.height() <= super::ICON_H + 0.5 && key.width() <= super::ICON_W + 0.5);
+    }
+
+    /// Schnitt eines Carts: Die Marken des Playlist-Titels mit derselben Nummer haben dort
+    /// nichts zu suchen (Review 22.12.2026).
+    #[test]
+    fn cart_cue_editor_ignores_the_playlist_title_with_the_same_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let (song, jingle) = (dir.path().join("lied.wav"), dir.path().join("jingle.wav"));
+        wav(&song, 5);
+        wav(&jingle, 5);
+        let mut d = super::RadioDesk::headless(dir.path());
+        d.with(move |c| {
+            c.add(&[song], None);
+            let cues = woa_radio::Cues {
+                cue_in: Some(2.0),
+                ..Default::default()
+            };
+            c.set_cues(0, cues).unwrap();
+            c.assign_cart(0, Some(jingle)).unwrap();
+        });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while d.view.carts.first().is_none_or(Option::is_none) {
+            assert!(std::time::Instant::now() < end);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            d.view = d.station.as_ref().unwrap().view();
+        }
+        assert_eq!(d.view.playlist[0].cues.cue_in, Some(2.0));
+        d.open_cart_cue_editor(0);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx().clone();
+            d.cue_window(&ctx);
+        });
+        assert_eq!(d.cue_editor.as_ref().unwrap().draft.cue_in, None);
     }
 
     /// #375: Hört man ein Deck vor, läuft es sichtbar (Restzeit zählt ab der Vorhör-Stelle).

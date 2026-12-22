@@ -310,6 +310,13 @@ fn due_event_plays_once_its_file_is_ready() {
             c.show().playlist.iter().any(|e| e.path == ev)
         });
         assert_eq!(c.events_missed(), 0);
+        if matches!(timing, Timing::Hard) {
+            // Es schneidet in den laufenden Titel ein und wartet nicht auf dessen Ende.
+            until(&mut c, &mut m, Some(hour + 1.0), "Event läuft", |c| {
+                c.current_index()
+                    .is_some_and(|i| c.show().playlist[i].path == ev)
+            });
+        }
     }
 }
 
@@ -399,4 +406,284 @@ fn title_with_a_voice_track_is_queued_in_the_background() {
     until(&mut c, &mut m, None, "zweiter Titel", |c| {
         current(c) == second
     });
+}
+
+/// Taktet Controller und Mixer `seconds` lang ohne Pause; `now` läuft mit.
+fn play_for(c: &mut Controller, m: &mut Mixer, now: &mut f64, seconds: f64) {
+    let end = *now + seconds;
+    while *now < end {
+        step(c, m, Some(*now));
+        *now += BLOCK as f64 / f64::from(SR);
+    }
+}
+
+/// Sendung mit hartem Event: eingeplant, dann über die Zeit hinweg pausiert oder gestoppt. Es
+/// gilt als verpasst und bleibt nicht als stummer Eintrag liegen (Review 22.12.2026).
+#[test]
+fn missed_hard_event_leaves_no_silent_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "a.wav", 14.0);
+    let b = tone(dir.path(), "b.wav", 10.0);
+    let ev = tone(dir.path(), "event.wav", 2.0);
+    for stop in [false, true] {
+        let (mut c, mut m) = live(&[&a, &b]);
+        with_event(&mut c, &ev, Timing::Hard);
+        let hour = (T0 + 3600) as f64;
+        let mut now = hour - 12.0;
+        c.pump_at(now);
+        c.start();
+        until(&mut c, &mut m, Some(now), "Event eingeplant", |c| {
+            current(c) != NONE && c.show().playlist.iter().any(|e| e.path == ev)
+        });
+        play_for(&mut c, &mut m, &mut now, 2.0);
+        if stop {
+            c.stop()
+        } else {
+            c.pause()
+        }
+        now = hour + 0.5;
+        play_for(&mut c, &mut m, &mut now, 0.5);
+        assert_eq!(c.events_missed(), 1, "stop={stop}");
+        assert!(
+            c.show().playlist.iter().all(|e| e.path != ev),
+            "stop={stop}"
+        );
+        c.play();
+        let last = c.show().playlist[1].uid;
+        // Der zweite Titel kommt: Früher blieb die Sendung vor dem Event still stehen.
+        let end = now + 20.0;
+        while current(&c) != last {
+            assert!(now < end, "stop={stop}: Sendung steht still");
+            play_for(&mut c, &mut m, &mut now, 0.1);
+        }
+    }
+}
+
+/// Bringt eine Sendung in die stille Lücke: Titel 1 ist aus, der lange Titel danach lädt.
+fn held(dir: &Path, more: &[&PathBuf]) -> (Controller, Mixer) {
+    let a = tone(dir, "kurz.wav", 1.0);
+    let (mut c, mut m) = live(&[&a]);
+    c.start();
+    until(&mut c, &mut m, None, "erster Titel", |c| current(c) != NONE);
+    while c.remaining_title() > 0.05 {
+        step(&mut c, &mut m, None);
+    }
+    c.add(
+        &more.iter().map(|p| p.to_path_buf()).collect::<Vec<_>>(),
+        None,
+    );
+    let mut n = 0;
+    while !c.holding() {
+        step(&mut c, &mut m, None);
+        n += 1;
+        assert!(n < 200, "keine Lücke");
+    }
+    (c, m)
+}
+
+/// Ein Deck löst die still wartende Playlist ab: Der Titel startet nicht unter dem Deck, und
+/// „Start“ beginnt danach mit ihm.
+#[test]
+fn deck_taking_over_in_the_gap_stops_the_waiting_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = tone(dir.path(), "lang.wav", LONG);
+    let d = tone(dir.path(), "deck.wav", 20.0);
+    let (mut c, mut m) = held(dir.path(), &[&b]);
+    c.set_background_loading(false);
+    c.deck_load(0, d, woa_radio::Cues::default()).unwrap();
+    c.set_background_loading(true);
+    c.deck_take_over(0, true).unwrap();
+    assert!(!c.is_running());
+    until(&mut c, &mut m, None, "b gelesen", |c| c.is_preloaded(1));
+    for _ in 0..50 {
+        step(&mut c, &mut m, None);
+        assert_eq!(current(&c), NONE, "Playlist läuft unter dem Deck");
+    }
+    assert_eq!(c.cue_index(), 1);
+}
+
+/// Wird der erwartete Titel in der Lücke gelöscht, geht es mit dem danach weiter.
+#[test]
+fn removing_the_awaited_title_goes_on_with_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = tone(dir.path(), "lang.wav", LONG);
+    let d = tone(dir.path(), "danach.wav", 3.0);
+    let (mut c, mut m) = held(dir.path(), &[&b, &d]);
+    let next = c.show().playlist[2].uid;
+    c.remove(1);
+    until(&mut c, &mut m, None, "Titel danach", |c| current(c) == next);
+    assert!(c.is_running());
+}
+
+/// „Weiter“ ohne Auto-Weiter auf eine lange Datei, und der laufende Titel endet vorher: Der
+/// gewählte Titel kommt trotzdem, wie angekündigt.
+#[test]
+fn waiting_jump_survives_the_end_of_the_running_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "kurz.wav", 1.0);
+    let b = tone(dir.path(), "lang.wav", LONG);
+    let (mut c, mut m) = live(&[&a]);
+    c.set_auto_next(false);
+    c.start();
+    until(&mut c, &mut m, None, "erster Titel", |c| current(c) != NONE);
+    while c.remaining_title() > 0.05 {
+        step(&mut c, &mut m, None);
+    }
+    c.add(&[b], None);
+    let want = c.show().playlist[1].uid;
+    c.start_or_next();
+    let mut gap = false;
+    until(&mut c, &mut m, None, "gewählter Titel", |c| {
+        gap |= current(c) == NONE;
+        current(c) == want
+    });
+    assert!(gap, "b war schneller da als gedacht, Test prüft nichts");
+}
+
+/// „Vorheriger“ auf eine lange Datei, dann doch „Weiter“: Der spätere Druck gilt, der frühere
+/// Wechsel schneidet den Titel nicht mehr ab.
+#[test]
+fn next_overrules_an_earlier_jump_that_is_still_loading() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = tone(dir.path(), "lang.wav", LONG);
+    let a = tone(dir.path(), "a.wav", 20.0);
+    let b = tone(dir.path(), "b.wav", 20.0);
+    let (mut c, mut m) = live(&[&long, &a, &b]);
+    c.set_cue(1);
+    c.start();
+    until(&mut c, &mut m, None, "a läuft und b liegt bereit", |c| {
+        current(c) != NONE && c.status().next.load(Ordering::Acquire) != NONE
+    });
+    c.previous();
+    c.start_or_next();
+    let want = c.show().playlist[2].uid;
+    until(&mut c, &mut m, None, "b", |c| current(c) == want);
+    until(&mut c, &mut m, None, "lange Datei gelesen", |c| {
+        c.is_preloaded(0) || c.remaining_title() < 5.0
+    });
+    for _ in 0..50 {
+        step(&mut c, &mut m, None);
+        assert_eq!(current(&c), want, "b wurde abgeschnitten");
+    }
+}
+
+/// Harte Events kommen auch bei Zufall und „Titel wiederholen“ pünktlich, und „Weiter“ kurz
+/// davor blendet nicht in die Stille.
+#[test]
+fn hard_event_is_on_time_with_shuffle_repeat_and_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "a.wav", 40.0);
+    let b = tone(dir.path(), "b.wav", 40.0);
+    let ev = tone(dir.path(), "event.wav", 2.0);
+    for case in ["zufall", "titel", "weiter", "titel+weiter", "vorspulen"] {
+        let (mut c, mut m) = live(&[&a, &b, &a]);
+        match case {
+            "zufall" => c.set_shuffle(true),
+            "titel" | "titel+weiter" => c.set_repeat(woa_radio::control::Repeat::One),
+            _ => {}
+        }
+        with_event(&mut c, &ev, Timing::Hard);
+        let hour = (T0 + 3600) as f64;
+        let mut now = hour - 15.0;
+        c.pump_at(now);
+        c.start();
+        until(&mut c, &mut m, Some(now), "Event eingeplant", |c| {
+            current(c) != NONE && c.show().playlist.iter().any(|e| e.path == ev)
+        });
+        play_for(&mut c, &mut m, &mut now, 1.0);
+        if case == "vorspulen" {
+            // Der Titel endet weit vor dem Event: Der nächste füllt die Zeit.
+            let first = current(&c);
+            c.seek(c.remaining_title() - 1.0);
+            until(&mut c, &mut m, Some(now), "Titel nach dem Vorspulen", |c| {
+                ![NONE, first].contains(&current(c))
+            });
+            assert!(c.on_air());
+        }
+        if case.ends_with("weiter") {
+            let first = current(&c);
+            c.start_or_next();
+            until(&mut c, &mut m, Some(now), "Titel nach Weiter", |c| {
+                ![NONE, first].contains(&current(c))
+            });
+        }
+        while c.last_event().is_none() {
+            assert!(now < hour + 3.0, "{case}: Event kam nicht");
+            play_for(&mut c, &mut m, &mut now, 0.1);
+        }
+        assert!(c.last_event().unwrap().1.abs() < 0.5, "{case}");
+        assert_eq!(c.events_missed(), 0, "{case}");
+        // Danach geht es mit einem Titel weiter, der noch nicht lief.
+        let event = current(&c);
+        play_for(&mut c, &mut m, &mut now, 2.5);
+        until(&mut c, &mut m, Some(now), "Titel nach dem Event", |c| {
+            assert!(c.is_running(), "{case}: Sendung endete nach dem Event");
+            ![NONE, event].contains(&current(c))
+        });
+    }
+}
+
+/// Zwei Events zur selben Minute (Jingle und Nachrichten um Mitternacht): Das harte kommt
+/// pünktlich, das andere gleich danach, und die Sendung läuft weiter.
+#[test]
+fn two_events_at_the_same_time_both_play_and_the_show_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "a.wav", 40.0);
+    let news = tone(dir.path(), "nachrichten.wav", 2.0);
+    let jingle = tone(dir.path(), "jingle.wav", 3.0);
+    for second in [Timing::Hard, Timing::Soft] {
+        let (mut c, mut m) = live(&[&a, &a, &a]);
+        with_event(&mut c, &news, Timing::Hard);
+        let mut table = c.events().clone();
+        let mut other = table.events[0].clone();
+        other.id = 2;
+        other.path = jingle.clone();
+        other.timing = second;
+        table.events.push(other);
+        c.set_events(table);
+        let hour = (T0 + 3600) as f64;
+        let mut now = hour - 15.0;
+        c.pump_at(now);
+        c.start();
+        until(&mut c, &mut m, Some(now), "Events gelesen", |c| {
+            current(c) != NONE && c.show().playlist.iter().any(|e| e.path == news)
+        });
+        for _ in 0..200 {
+            step(&mut c, &mut m, Some(now));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut heard: Vec<PathBuf> = Vec::new();
+        let t0 = Instant::now();
+        while heard.len() < 4 {
+            assert!(t0.elapsed().as_secs() < 90, "{second:?}: nur {heard:?}");
+            play_for(&mut c, &mut m, &mut now, 0.05);
+            assert!(
+                c.is_running(),
+                "{second:?}: Sendung endete bei {}",
+                now - hour
+            );
+            if let Some(i) = c.current_index() {
+                let p = c.show().playlist[i].path.clone();
+                if heard.last() != Some(&p) {
+                    if heard.len() == 1 {
+                        assert!((now - hour).abs() < 0.6, "{second:?}: {}", now - hour);
+                    }
+                    heard.push(p);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(heard.len(), 4, "{second:?}: {heard:?}");
+        assert_eq!((&heard[0], &heard[3]), (&a, &a), "{second:?}");
+        assert!(
+            heard.contains(&news) && heard.contains(&jingle),
+            "{second:?}"
+        );
+        assert_eq!(c.events_missed(), 0, "{second:?}");
+        if matches!(second, Timing::Soft) {
+            assert_eq!(heard[1], news, "das harte zuerst");
+            let at = |p: &PathBuf| c.show().playlist.iter().position(|e| e.path == *p);
+            assert!(at(&news) < at(&jingle), "sonst käme das harte doppelt");
+        }
+    }
 }
