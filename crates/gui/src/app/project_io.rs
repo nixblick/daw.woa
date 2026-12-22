@@ -263,8 +263,16 @@ impl WoaApp {
         self.radio.as_ref().is_some_and(|r| r.is_broadcasting())
     }
 
+    /// Ein Ja zum Update gilt nicht für das Schließen, wenn inzwischen eine Sendung läuft.
+    fn forget_update_answer_on_air(&mut self) {
+        if self.on_air() && self.exit.confirmed_for() == Some(crate::exit::ExitReason::Update) {
+            self.exit.reset();
+        }
+    }
+
     /// Datei › Beenden (Strg+Q): über dieselbe Frage wie Fenster schließen und Update.
     pub(super) fn quit(&mut self, ctx: &egui::Context) {
+        self.forget_update_answer_on_air();
         if self.exit.request(
             crate::exit::ExitReason::Quit,
             self.state.session().is_dirty() || self.on_air(),
@@ -278,6 +286,7 @@ impl WoaApp {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
+        self.forget_update_answer_on_air();
         if self.exit.request(
             crate::exit::ExitReason::Quit,
             self.state.session().is_dirty() || self.on_air(),

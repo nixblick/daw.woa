@@ -2218,7 +2218,9 @@ impl RadioDesk {
             self.feeder.is_some() && self.streamd_watch.step(linked, daemon, Instant::now());
         // Im Notfall (Stille) geht die Notfall-Playlist raus; die schreibt woa-streamd selbst mit.
         // Ohne Sendeprozess ist nichts auf Sendung.
-        let on_air = linked && status.is_none_or(|s| s.connected && !s.emergency);
+        let on_air = self.feeder.is_some()
+            && daemon == woa_stream::watch::Daemon::Alive
+            && status.is_none_or(|s| s.connected && !s.emergency);
         let listeners = status.and_then(|s| s.listeners);
         self.air_log.tick(
             crate::sendeprotokoll::unix_now_f(),

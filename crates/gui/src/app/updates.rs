@@ -282,7 +282,8 @@ impl WoaApp {
         if choice == Choice::Save {
             self.save();
         }
-        if choice == Choice::Cancel && reason == ExitReason::Update {
+        if choice == Choice::Cancel && matches!(self.update.phase, crate::update::Phase::Ready(..))
+        {
             // Sonst drehte sich in der Kopfleiste „Wird geladen“ ohne Knopf weiter.
             self.update.back_to_available();
         }

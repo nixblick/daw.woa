@@ -245,8 +245,15 @@ impl Emergency {
                 self.pos = 0;
                 self.loads += 1;
             } else if done {
-                self.cur = None;
+                let old = self.cur.take().filter(|c| c.frames() > 0);
                 self.load_next();
+                if self.cur.is_none() && old.is_some() {
+                    // Der nächste ist nicht da (lädt noch, Laufwerk weg): lieber denselben noch
+                    // einmal als Stille.
+                    self.cur = old;
+                    self.pos = 0;
+                    self.loads += 1;
+                }
                 if self.cur.is_none() {
                     tries += 1;
                     if tries > self.files.len().max(1) {
@@ -520,7 +527,12 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             cfg.emergency_enabled,
             cfg.emergency_max_minutes,
             ui_gone_since.map(|t| t.elapsed()),
-            silence,
+            // Am Anfang braucht die Oberfläche einen Moment, bis sie verbunden ist.
+            if ui_seen {
+                silence
+            } else {
+                silence.max(Duration::from_secs(5))
+            },
         ) {
             tracing::warn!(
                 enabled = cfg.emergency_enabled,
@@ -951,9 +963,13 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         std::fs::remove_file(&p).unwrap();
+        e.files.push(tmp.path().join("auch-weg.wav"));
         let (mut l, mut r) = (vec![0.0; 882], vec![0.0; 882]);
-        e.fill(&mut l, &mut r);
-        assert!(l.iter().all(|v| *v > 0.2));
+        // Länger als die 2 s des Titels: Er läuft weiter, es wird nie still.
+        for _ in 0..250 {
+            e.fill(&mut l, &mut r);
+            assert!(l.iter().all(|v| *v > 0.2));
+        }
     }
 
     /// Der übernächste Titel lädt schon während des laufenden, wenn der nächste kaputt ist.

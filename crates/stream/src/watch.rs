@@ -63,8 +63,9 @@ impl StreamdWatch {
             }
             // Falsche Einstellung: Ein Neustart ändert daran nichts, die Meldung steht schon da.
             Daemon::Refused if !self.was_connected => return false,
-            Daemon::Exited | Daemon::Refused => Duration::ZERO,
-            Daemon::Unknown => LOST_AFTER,
+            Daemon::Exited | Daemon::Refused if self.was_connected => Duration::ZERO,
+            // Beim ersten Start kurz warten: Der Grund steht erst gleich in der Status-Datei.
+            _ => LOST_AFTER,
         };
         let since = *self.gone_since.get_or_insert(now);
         if now.duration_since(since) < patience || self.next.is_some_and(|t| now < t) {
@@ -122,7 +123,11 @@ impl OwnStreamd {
             if let Err(e) = child.kill() {
                 tracing::warn!(pid, error = %e, "streamd not ended");
             }
-            let _ = child.wait();
+            // Mit Frist: Hängt er in einem toten Netzlaufwerk, hinge sonst die Oberfläche mit.
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     }
 }
@@ -161,6 +166,11 @@ mod tests {
     fn a_refused_start_is_not_repeated_unless_it_worked_before() {
         let t0 = Instant::now();
         let mut w = StreamdWatch::default();
+        assert_eq!(
+            starts(&mut w, Daemon::Exited, t0, 1),
+            [0u64; 0],
+            "Grund fehlt noch"
+        );
         assert_eq!(starts(&mut w, Daemon::Refused, t0, 60), [0u64; 0]);
         assert!(!w.step(true, Daemon::Alive, t0));
         assert_eq!(starts(&mut w, Daemon::Refused, t0, 4), [0]);
