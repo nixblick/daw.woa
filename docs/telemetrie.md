@@ -142,6 +142,7 @@ Meldungen auf dem Schirm, `wert` = Anzahl:
 | `radio.msg.trigger_failed`, `radio.msg.trigger_lost` | Ducking-Auslöser |
 | `radio.msg.pult_missing`, `radio.msg.pult_failed`, `radio.msg.pult_lost`, `radio.msg.pult_mic` | Pult-Modus |
 | `radio.msg.air_failed`, `radio.msg.no_station`, `radio.msg.streamd_failed` | Sendung lässt sich nicht starten |
+| `radio.msg.streamd_restarted` | Der Sendeprozess endete mitten in der Sendung und startet neu |
 | `radio.msg.reconnect_failed`, `radio.msg.output_lost` | Audio-Ausgang |
 | `radio.msg.mic_back`, `radio.msg.mic_lost`, `radio.msg.mic_silent`, `radio.msg.mic_rate`, `radio.msg.mic_failed` | Mikrofon |
 | `radio.msg.cart_keys`, `radio.msg.key_taken`, `radio.msg.drop_failed` | Tasten und Ablage |

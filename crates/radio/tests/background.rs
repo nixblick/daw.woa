@@ -799,11 +799,12 @@ fn pressed_cart_plays_even_if_the_set_changes_before_it_is_loaded() {
 }
 
 #[test]
-fn pressed_cart_is_taken_back_by_a_second_press_a_new_file_and_fade_all() {
+fn pressed_cart_is_taken_back_by_a_new_file_and_fade_all_not_by_a_second_press() {
     let dir = tempfile::tempdir().unwrap();
     let other = tone(dir.path(), "anders.wav", 1.0);
     type Undo = Box<dyn Fn(&mut Controller)>;
     let undos: [Undo; 3] = [
+        // Ungeduld: Der zweite Druck bricht nicht ab.
         Box::new(|c| c.trigger_cart(0)),
         Box::new(move |c| c.assign_cart(0, Some(other.clone())).unwrap()),
         Box::new(Controller::fade_all),
@@ -812,10 +813,11 @@ fn pressed_cart_is_taken_back_by_a_second_press_a_new_file_and_fade_all() {
         let (mut c, mut m) = cart_wall(dir.path());
         c.trigger_cart(0);
         let job = c.take_urgent_cart_job().unwrap();
+        assert!(c.cart_armed(0));
         undo(&mut c);
         deliver(&mut c, job);
         step(&mut c, &mut m, None);
-        assert_eq!(c.carts_playing(0), 0, "Fall {k}");
+        assert_eq!(c.carts_playing(0), u32::from(k == 0), "Fall {k}");
     }
 }
 
@@ -842,4 +844,23 @@ fn cue_title_put_on_a_deck_is_loaded_again_for_the_playlist() {
     c.deck_load(0, a, Cues::default()).unwrap();
     until(&mut c, &mut m, None, "Deck geladen", |c| !c.deck_loading(0));
     until(&mut c, &mut m, None, "wieder da", |c| c.is_preloaded(0));
+}
+
+/// „Playlist ablösen“ auf einem Deck, das noch lädt: Die Playlist läuft weiter und wird
+/// abgelöst, sobald das Deck bereit ist.
+#[test]
+fn deck_takes_over_as_soon_as_it_is_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "a.wav", 20.0);
+    let (mut c, mut m) = live(&[&a]);
+    c.start();
+    until(&mut c, &mut m, None, "Playlist", |c| current(c) != NONE);
+    c.deck_load(0, mp3(dir.path(), "deck.mp3", 45.0), Cues::default())
+        .unwrap();
+    c.deck_take_over(0, false).unwrap();
+    assert!(c.deck_armed(0) && c.is_running());
+    until(&mut c, &mut m, None, "abgelöst", |c| {
+        c.status().deck_state[0].load(Ordering::Acquire) == DECK_PLAYING
+    });
+    assert!(!c.is_running() && c.is_paused());
 }

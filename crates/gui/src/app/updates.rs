@@ -100,7 +100,7 @@ impl WoaApp {
         // Während des Downloads geändert: dieselbe Frage; die Antwort installiert dann.
         if !self.exit.request(
             crate::exit::ExitReason::Update,
-            self.state.session().is_dirty(),
+            self.state.session().is_dirty() || self.on_air(),
         ) {
             return;
         }
@@ -184,7 +184,7 @@ impl WoaApp {
                                 if ui.small_button("Jetzt installieren").clicked()
                                     && self.exit.request(
                                         crate::exit::ExitReason::Update,
-                                        self.state.session().is_dirty(),
+                                        self.state.session().is_dirty() || self.on_air(),
                                     )
                                 {
                                     self.update.start_download(Self::update_wake(ui.ctx()));
@@ -221,18 +221,36 @@ impl WoaApp {
                 "Speichern und installieren",
             ),
         };
+        let (dirty, on_air) = (self.state.session().is_dirty(), self.on_air());
         let mut choice = None;
-        let shown = egui::Window::new("Projekt speichern?")
+        let shown = egui::Window::new(if on_air {
+            "WOA ist auf Sendung"
+        } else {
+            "Projekt speichern?"
+        })
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label(text);
+                if on_air {
+                    ui.label(
+                        "Die Sendung läuft. Ohne WOA hören deine Hörer nur noch die                          Notfall-Playlist.",
+                    );
+                }
+                // Während der Frage gespeichert oder nur wegen der Sendung gefragt.
+                if dirty {
+                    ui.label(text);
+                }
                 ui.horizontal(|ui| {
-                    if ui.button(save_label).clicked() {
+                    if dirty && ui.button(save_label).clicked() {
                         choice = Some(Choice::Save);
                     }
-                    if ui.button("Nicht speichern").clicked() {
+                    let go = if dirty {
+                        "Nicht speichern"
+                    } else {
+                        "Trotzdem beenden"
+                    };
+                    if ui.button(go).clicked() {
                         choice = Some(Choice::Discard);
                     }
                     if ui.button("Abbrechen").clicked() {

@@ -258,11 +258,16 @@ impl WoaApp {
         true
     }
 
+    /// Läuft gerade eine Sendung? Dann fragt WOA vor dem Beenden nach.
+    pub(super) fn on_air(&self) -> bool {
+        self.radio.as_ref().is_some_and(|r| r.is_broadcasting())
+    }
+
     /// Datei › Beenden (Strg+Q): über dieselbe Frage wie Fenster schließen und Update.
     pub(super) fn quit(&mut self, ctx: &egui::Context) {
         if self.exit.request(
             crate::exit::ExitReason::Quit,
-            self.state.session().is_dirty(),
+            self.state.session().is_dirty() || self.on_air(),
         ) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -275,7 +280,7 @@ impl WoaApp {
         }
         if self.exit.request(
             crate::exit::ExitReason::Quit,
-            self.state.session().is_dirty(),
+            self.state.session().is_dirty() || self.on_air(),
         ) {
             // Einstellungen sichern, bevor das Fenster geht (#380): Radio-Einstellungen aus
             // radio.json und config.json, nicht erst beim nächsten Takt.

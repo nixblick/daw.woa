@@ -50,6 +50,8 @@ pub const MSG_PULT_MIC: &str = "radio.msg.pult_mic";
 pub const MSG_AIR_FAILED: &str = "radio.msg.air_failed";
 pub const MSG_NO_STATION: &str = "radio.msg.no_station";
 pub const MSG_STREAMD_FAILED: &str = "radio.msg.streamd_failed";
+/// woa-streamd endete mitten in der Sendung, die Oberfläche startet ihn neu.
+pub const MSG_STREAMD_RESTARTED: &str = "radio.msg.streamd_restarted";
 pub const MSG_RECONNECT_FAILED: &str = "radio.msg.reconnect_failed";
 pub const MSG_CART_KEYS: &str = "radio.msg.cart_keys";
 pub const MSG_OUTPUT_LOST: &str = "radio.msg.output_lost";
@@ -188,6 +190,7 @@ pub const ALL: &[&str] = &[
     MSG_AIR_FAILED,
     MSG_NO_STATION,
     MSG_STREAMD_FAILED,
+    MSG_STREAMD_RESTARTED,
     MSG_RECONNECT_FAILED,
     MSG_CART_KEYS,
     MSG_OUTPUT_LOST,

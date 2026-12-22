@@ -281,6 +281,8 @@ pub struct Controller {
     slow_logged: Option<std::time::Instant>,
     /// Decks, die starten, sobald ihre Datei gelesen ist.
     deck_armed: [bool; crate::DECKS],
+    /// Vorgemerktes Deck löst dabei die Playlist ab (mit Überblendung?), statt nur zu starten.
+    deck_armed_take: [Option<bool>; crate::DECKS],
     /// Playlist-Einträge, die Zeit-Events sind (nach uid).
     event_runs: HashMap<u32, EventRun>,
     /// Schon gesendete Events (Playlist-Einträge): „Vorheriger“ und „Titel wiederholen“ gehen
@@ -482,6 +484,7 @@ impl Controller {
             deck_armed_since: [std::time::Instant::now(); crate::DECKS],
             slow_logged: None,
             deck_armed: [false; crate::DECKS],
+            deck_armed_take: [None; crate::DECKS],
             event_runs: HashMap::new(),
             events_done: Vec::new(),
             last_event: None,
@@ -536,13 +539,25 @@ impl Controller {
                 self.deck_preload.poll(&path)
             };
             match state {
-                Poll::Pending => {}
+                Poll::Pending => {
+                    if self.deck_armed[k] {
+                        self.deck_preload.hurry(&path);
+                    }
+                }
                 Poll::Ready => {
                     let armed = std::mem::take(&mut self.deck_armed[k]);
+                    let take = self.deck_armed_take[k].take();
                     self.load_deck(k);
                     if armed {
                         self.log_wait(codes::DECK_WAIT_MS, self.deck_armed_since[k]);
-                        self.deck_play(k);
+                        match take {
+                            Some(fade) => {
+                                if let Err(e) = self.deck_take_over(k, fade) {
+                                    self.say(codes::MSG_DECK_FAILED, e);
+                                }
+                            }
+                            None => self.deck_play(k),
+                        }
                     }
                     return true;
                 }
@@ -708,6 +723,14 @@ impl Controller {
     /// Ist Cart `slot` belegt, aber noch nicht geladen?
     pub fn cart_loading(&self, slot: usize) -> bool {
         self.unloaded.contains(&Unloaded::Cart(slot))
+    }
+
+    /// Ist Cart `slot` gedrückt und startet, sobald seine Datei da ist?
+    pub fn cart_armed(&self, slot: usize) -> bool {
+        let set = self.show.cart_set;
+        self.cart_armed
+            .iter()
+            .any(|a| a.set == set && a.slot == slot)
     }
 
     fn load_slot(&mut self, slot: Unloaded) {
@@ -1939,16 +1962,27 @@ impl Controller {
         title && voice
     }
 
-    /// Wie [`Self::title_ready`], oder so klein, dass sofort lesen niemanden aufhält (Druck
+    /// Wie [`Self::title_ready`], wenn jemand (oder die laufende Sendung) auf den Titel wartet:
+    /// Er überholt alles, was nur vorsorglich lädt.
+    fn title_ready_soon(&mut self, index: usize) -> bool {
+        if self.title_ready(index) {
+            return true;
+        }
+        if let Some(e) = self.show.playlist.get(index) {
+            self.preload.hurry(&e.path);
+        }
+        false
+    }
+
+    /// Wie [`Self::title_ready_soon`], oder so klein, dass sofort lesen niemanden aufhält (Druck
     /// auf Start oder Sprung).
     fn ready_or_quick(&mut self, index: usize) -> bool {
-        if self.title_ready(index) {
+        if self.title_ready_soon(index) {
             return true;
         }
         let Some(e) = self.show.playlist.get(index) else {
             return true;
         };
-        self.preload.hurry(&e.path);
         self.preload.is_ready(&e.path) || is_quick(&e.path)
     }
 
@@ -2027,7 +2061,7 @@ impl Controller {
                     self.wanted = None;
                     return;
                 };
-                if self.title_ready(i) {
+                if self.title_ready_soon(i) {
                     self.wanted = None;
                     self.log_wait(codes::PLAYLIST_WAIT_MS, self.wanted_since);
                     if resume {
@@ -2046,7 +2080,7 @@ impl Controller {
                     self.wanted = None;
                     return;
                 };
-                if self.title_ready(i) {
+                if self.title_ready_soon(i) {
                     self.wanted = None;
                     self.log_wait(codes::PLAYLIST_WAIT_MS, self.wanted_since);
                     self.jump_to(i);
@@ -2085,7 +2119,7 @@ impl Controller {
             self.hold_over();
             return false;
         };
-        if self.title_ready(i) {
+        if self.title_ready_soon(i) {
             self.awaiting = None;
             self.jump_awaited = None;
             self.next_pick = None;
@@ -2254,26 +2288,15 @@ impl Controller {
         }
         let slot = Unloaded::Deck(deck);
         if self.background && self.unloaded.contains(&slot) && !self.quick_to_load(slot) {
-            let on = !self.deck_armed[deck];
-            self.deck_armed[deck] = on;
-            self.deck_armed_since[deck] = std::time::Instant::now();
-            let name = crate::show::deck_name(deck);
-            let long = self
-                .show
-                .decks
-                .get(deck)
-                .and_then(Option::as_ref)
-                .is_some_and(|e| is_long(&e.path));
-            if !on {
+            if self.deck_armed[deck] {
+                self.disarm(deck);
+                let name = crate::show::deck_name(deck);
                 self.say(
                     codes::MSG_STILL_LOADING,
                     format!("Deck {name}: Start abgebrochen, lädt weiter"),
                 );
-            } else if long {
-                self.say(
-                    codes::MSG_STILL_LOADING,
-                    format!("Deck {name} lädt noch und startet, sobald es bereit ist (noch einmal drücken: abbrechen)"),
-                );
+            } else {
+                self.arm_deck(deck, None);
             }
             return;
         }
@@ -2288,6 +2311,26 @@ impl Controller {
                 "deck start"
             );
             self.send(Cmd::DeckPlay(deck));
+        }
+    }
+
+    /// Merkt Deck `deck` vor, bis seine Datei gelesen ist; `take`: es löst dann die Playlist ab.
+    fn arm_deck(&mut self, deck: usize, take: Option<bool>) {
+        self.deck_armed[deck] = true;
+        self.deck_armed_take[deck] = take;
+        self.deck_armed_since[deck] = std::time::Instant::now();
+        let long = self
+            .show
+            .decks
+            .get(deck)
+            .and_then(Option::as_ref)
+            .is_some_and(|e| is_long(&e.path));
+        if long {
+            let name = crate::show::deck_name(deck);
+            self.say(
+                codes::MSG_STILL_LOADING,
+                format!("Deck {name} lädt noch und startet, sobald es bereit ist (noch einmal drücken: abbrechen)"),
+            );
         }
     }
 
@@ -2395,10 +2438,9 @@ impl Controller {
     pub fn deck_take_over(&mut self, deck: usize, fade: bool) -> Result<(), String> {
         let slot = Unloaded::Deck(deck);
         if self.background && self.unloaded.contains(&slot) && !self.quick_to_load(slot) {
-            return Err(format!(
-                "Deck {} lädt noch (lange Datei), gleich bereit",
-                crate::show::deck_name(deck.min(crate::DECKS - 1))
-            ));
+            // Wie die Start-Taste: löst ab, sobald die Datei da ist; bis dahin läuft die Playlist.
+            self.arm_deck(deck, Some(fade));
+            return Ok(());
         }
         self.load_if_waiting(slot);
         if !self.decks.get(deck).is_some_and(Option::is_some) {
@@ -2765,14 +2807,15 @@ impl Controller {
         }
     }
 
-    /// Merkt ein gedrücktes Cart vor, dessen Datei noch lädt; ein zweiter Druck nimmt es zurück.
+    /// Merkt ein gedrücktes Cart vor, dessen Datei noch lädt. Ein zweiter Druck ist Ungeduld,
+    /// kein Abbruch: Er frischt den ersten nur auf.
     fn arm_cart(&mut self, set: usize, slot: usize) {
-        if let Some(k) = self
+        if let Some(a) = self
             .cart_armed
-            .iter()
-            .position(|a| a.set == set && a.slot == slot)
+            .iter_mut()
+            .find(|a| a.set == set && a.slot == slot)
         {
-            self.cart_armed.remove(k);
+            a.since = std::time::Instant::now();
             return;
         }
         let Some(Some(e)) = self.show.carts.get(slot) else {
@@ -3047,6 +3090,8 @@ impl Controller {
         };
         if !self.shuffle
             && let Some(n) = from.and_then(|i| self.show.next_music(i))
+            // Im Stand keinen langen Mix auf Verdacht: Er belegt Lader und Speicher.
+            && (self.running || !is_long(&self.show.playlist[n].path))
         {
             want.push(n);
         }

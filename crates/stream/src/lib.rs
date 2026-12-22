@@ -24,6 +24,7 @@ pub mod probe;
 pub mod shoutcast;
 pub mod status;
 pub mod uplink;
+pub mod watch;
 
 pub use config::{Protocol, StreamConfig};
 pub use kennwort::Kennwort;

@@ -1458,6 +1458,22 @@
       "tun": "Mehrere Carts starten, dann sofort einen Titel aus der Playlist und einen auf einem Deck starten. Dazu gleich nach einem Satzwechsel ein Cart drücken.",
       "erwartet": "Laufende Carts und alle Tasten reagieren weiter sofort. Ein Titel, der noch lädt, startet von selbst.",
       "version": "0.42.70"
+    },
+    {
+      "id": "beenden-auf-sendung",
+      "ansicht": "Radio",
+      "titel": "Rückfrage beim Schließen während der Sendung",
+      "tun": "Auf Sendung gehen und das Fenster mit X schließen.",
+      "erwartet": "WOA sagt, dass es auf Sendung ist, und fragt nach. „Abbrechen“ lässt alles weiterlaufen.",
+      "version": "0.42.70"
+    },
+    {
+      "id": "sendeprozess-startet-neu",
+      "ansicht": "Radio",
+      "titel": "Sendeprozess kommt von selbst wieder",
+      "tun": "Auf Sendung gehen und im Task-Manager „woa-streamd“ beenden.",
+      "erwartet": "Nach wenigen Sekunden sagt WOA, dass der Sendeprozess neu startet, und der Stream läuft weiter.",
+      "version": "0.42.70"
     }
   ]
 }

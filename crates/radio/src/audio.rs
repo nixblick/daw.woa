@@ -101,12 +101,22 @@ fn load_stereo_inner(path: &Path, rate: u32) -> Result<Stereo, String> {
     if from == rate || left.is_empty() {
         return Ok(Stereo { left, right });
     }
+    if left.len() > LONG_FRAMES {
+        // Langer Mix: nacheinander, sonst lägen vier große Puffer zugleich im Speicher.
+        let l = resample(&left, from, rate);
+        drop(left);
+        let right = resample(&right, from, rate);
+        return Ok(Stereo { left: l, right });
+    }
     let (left, right) = both(
         move || resample(&left, from, rate),
         move || resample(&right, from, rate),
     );
     Ok(Stereo { left, right })
 }
+
+/// Ab hier (rund 10 Minuten) zählt beim Umrechnen der Speicher mehr als die Zeit.
+const LONG_FRAMES: usize = 48_000 * 600;
 
 /// Rechnet `a` und `b` gleichzeitig (`a` in einem Helfer). Ein Absturz in `a` geht an den
 /// Aufrufer weiter, wie ohne Helfer.

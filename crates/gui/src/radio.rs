@@ -943,6 +943,8 @@ pub struct RadioDesk {
     air_toggled_at: Option<Instant>,
     stream_status: Option<StreamStatus>,
     stream_checked_at: Instant,
+    /// Startet woa-streamd neu, wenn er mitten in der Sendung endet.
+    streamd_watch: woa_stream::watch::StreamdWatch,
     /// Meldet gewachsene Zähler von woa-streamd ins Log (#651).
     stream_watch: StreamWatch,
     sent_title: String,
@@ -2039,6 +2041,7 @@ impl RadioDesk {
             air_toggled_at: None,
             stream_status: None,
             stream_checked_at: Instant::now(),
+            streamd_watch: woa_stream::watch::StreamdWatch::default(),
             stream_watch: StreamWatch::default(),
             sent_title: String::new(),
             air_log,
@@ -2094,6 +2097,7 @@ impl RadioDesk {
             Ok(f) => {
                 self.with(move |c| c.set_stream_output(Some(producer)));
                 self.sent_title.clear();
+                self.streamd_watch.reset();
                 self.feeder = Some(f);
             }
             Err(e) => self.fail(codes::MSG_AIR_FAILED, format!("Sendung: {e}")),
@@ -2199,8 +2203,14 @@ impl RadioDesk {
         // Server-Verbindung (dann hört niemand zu).
         let now = woa_stream::unix_now();
         let status = self.stream_status.as_ref().filter(|s| s.is_running(now));
+        let linked = self.feeder.as_ref().is_some_and(Feeder::is_connected);
+        let restart = self.feeder.is_some()
+            && self
+                .streamd_watch
+                .step(linked, status.is_some(), Instant::now());
         // Im Notfall (Stille) geht die Notfall-Playlist raus; die schreibt woa-streamd selbst mit.
-        let on_air = self.feeder.is_some() && status.is_none_or(|s| s.connected && !s.emergency);
+        // Ohne Sendeprozess ist nichts auf Sendung.
+        let on_air = linked && status.is_none_or(|s| s.connected && !s.emergency);
         let listeners = status.and_then(|s| s.listeners);
         self.air_log.tick(
             crate::sendeprotokoll::unix_now_f(),
@@ -2208,6 +2218,17 @@ impl RadioDesk {
             &self.view,
             listeners,
         );
+        if restart {
+            tracing::error!("streamd died on air, restarting");
+            let (code, text) = match spawn_streamd(&self.data_dir) {
+                Ok(()) => (
+                    codes::MSG_STREAMD_RESTARTED,
+                    "Der Sendeprozess war beendet und startet neu".to_string(),
+                ),
+                Err(e) => (codes::MSG_STREAMD_FAILED, e),
+            };
+            self.fail(code, text);
+        }
     }
 
     /// Aussetzer der Radio-Ausgabe seit dem Öffnen.
@@ -5806,6 +5827,7 @@ impl RadioDesk {
                         seconds: v.cart_seconds.get(slot).copied().flatten(),
                         vocal_in: v.cart_vocal_in.get(slot).copied().flatten(),
                         loading: v.cart_loading.get(slot).copied().unwrap_or(false),
+                        armed: v.cart_armed.get(slot).copied().unwrap_or(false),
                         actions: usize::from(playing) + usize::from(show_pfl),
                     }
                     .ui(ui, egui::vec2(w, CART_PAD_HEIGHT));
@@ -7877,6 +7899,7 @@ mod tests {
                 seconds: Some(15.0),
                 vocal_in: None,
                 loading: false,
+                armed: false,
                 actions: 0,
             }
             .ui(ui, eframe::egui::vec2(200.0, 68.0));
@@ -7902,6 +7925,7 @@ mod tests {
                 seconds: Some(90.0),
                 vocal_in: None,
                 loading: false,
+                armed: false,
                 actions: 0,
             }
             .ui(ui, eframe::egui::vec2(200.0, 68.0));

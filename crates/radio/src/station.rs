@@ -185,6 +185,8 @@ pub struct View {
     pub cart_seconds: Vec<Option<f64>>,
     /// Cart belegt, aber noch nicht geladen (lädt im Hintergrund).
     pub cart_loading: Vec<bool>,
+    /// Gedrückt, startet von selbst, sobald die Datei da ist.
+    pub cart_armed: Vec<bool>,
     /// Namen der Cart-Wall-Sätze und der aktive (#292).
     pub cart_sets: Vec<String>,
     pub cart_set: usize,
@@ -694,6 +696,7 @@ fn run(
             cart_remaining: (0..CARTS).map(|i| c.cart_remaining(i)).collect(),
             cart_seconds: (0..CARTS).map(|i| c.cart_seconds(i)).collect(),
             cart_loading: (0..CARTS).map(|i| c.cart_loading(i)).collect(),
+            cart_armed: (0..CARTS).map(|i| c.cart_armed(i)).collect(),
             cart_vocal_in: (0..CARTS).map(|i| c.cart_vocal_in(i)).collect(),
             cart_sets: c.show().cart_set_names(),
             cart_set: c.show().cart_set,
