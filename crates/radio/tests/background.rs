@@ -1,0 +1,370 @@
+//! Laden im Hintergrund (Betrieb, wie in der Station): Der Control-Thread wartet auf keine
+//! lange Datei, und was darauf wartet (Start, nächster Titel, Deck, Event, Vorhören), läuft
+//! los, sobald sie da ist. Die Tests warten auf Ereignisse, nicht auf Uhrzeiten.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)] // Tests duerfen abbrechen (Regel 6 gilt fuer Produktivcode).
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use woa_radio::control::PflSource;
+use woa_radio::events::{EventTable, Kind, Pattern, TimeEvent, Timing};
+use woa_radio::mixer::{DECK_PLAYING, NONE};
+use woa_radio::{Controller, Cues, Mixer, PlaylistEntry, RadioShow};
+
+const SR: u32 = 48_000;
+const BLOCK: usize = 256;
+/// So lang, dass die Datei nicht mehr als „kurz“ gilt (über 8 MiB).
+const LONG: f64 = 30.0;
+
+fn tone(dir: &Path, name: &str, seconds: f64) -> PathBuf {
+    let path = dir.join(name);
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: SR,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut w = hound::WavWriter::create(&path, spec).unwrap();
+    for i in 0..(seconds * f64::from(SR)) as usize {
+        let v = 0.25 * (i as f32 * 440.0 * std::f32::consts::TAU / SR as f32).sin();
+        w.write_sample(v).unwrap();
+        w.write_sample(v).unwrap();
+    }
+    w.finalize().unwrap();
+    path
+}
+
+fn live(files: &[&PathBuf]) -> (Controller, Mixer) {
+    let show = RadioShow {
+        crossfade_seconds: 0.0,
+        bus_processing: false,
+        mic_processing: false,
+        playlist: files
+            .iter()
+            .map(|f| PlaylistEntry::new(f.as_path()))
+            .collect(),
+        ..RadioShow::default()
+    };
+    let (mut c, m) = Controller::new_deferred(show, SR);
+    c.set_background_loading(true);
+    (c, m)
+}
+
+fn step(c: &mut Controller, m: &mut Mixer, now: Option<f64>) {
+    let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+    c.load_next_deck();
+    c.pfl_poll();
+    match now {
+        Some(t) => c.pump_at(t),
+        None => c.pump(),
+    }
+    m.process(&mut l, &mut r);
+}
+
+/// Taktet, bis `done`; schläft kurz, damit der Hintergrund-Thread vorankommt.
+fn until(
+    c: &mut Controller,
+    m: &mut Mixer,
+    now: Option<f64>,
+    what: &str,
+    mut done: impl FnMut(&Controller) -> bool,
+) {
+    let t0 = Instant::now();
+    while !done(c) {
+        assert!(t0.elapsed().as_secs() < 90, "{what}: kam nie");
+        step(c, m, now);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn current(c: &Controller) -> u32 {
+    c.status().current.load(Ordering::Acquire)
+}
+
+#[test]
+fn start_waits_for_a_long_title_and_a_second_press_cancels() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "lang.wav", LONG);
+    let (mut c, mut m) = live(&[&a]);
+    c.play();
+    assert!(c.start_waiting() && !c.is_running(), "wartet auf die Datei");
+    assert!(c.take_message().is_some_and(|m| m.contains("lädt noch")));
+    c.play();
+    assert!(!c.start_waiting(), "zweiter Druck bricht ab");
+    until(&mut c, &mut m, None, "Vorab-Laden", |c| c.is_preloaded(0));
+    assert_eq!(current(&c), NONE, "abgebrochen heißt: startet nicht");
+    c.play();
+    until(&mut c, &mut m, None, "Start", |c| current(c) != NONE);
+}
+
+#[test]
+fn waiting_start_begins_by_itself_and_stop_cancels_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "lang.wav", LONG);
+    let (mut c, mut m) = live(&[&a]);
+    c.start();
+    assert!(c.start_waiting());
+    c.stop();
+    assert!(!c.start_waiting(), "Stopp nimmt den Start zurück");
+    c.start();
+    if c.start_waiting() {
+        until(&mut c, &mut m, None, "Start von selbst", |c| {
+            current(c) != NONE
+        });
+    }
+    assert!(c.is_running());
+}
+
+/// Der nächste Titel kommt so spät dazu, dass er beim Ende des laufenden noch lädt: Die
+/// Sendung endet nicht, sondern läuft mit ihm weiter.
+#[test]
+fn show_goes_on_when_the_next_title_is_still_loading() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "kurz.wav", 2.0);
+    let b = tone(dir.path(), "lang.wav", LONG);
+    let (mut c, mut m) = live(&[&a]);
+    c.start();
+    until(&mut c, &mut m, None, "erster Titel", |c| current(c) != NONE);
+    let first = current(&c);
+    while c.remaining_title() > 0.1 {
+        step(&mut c, &mut m, None);
+    }
+    c.add(&[b], None);
+    // Ohne Pause takten: a läuft aus, während b gelesen wird.
+    let mut held = false;
+    for _ in 0..60 {
+        step(&mut c, &mut m, None);
+        held |= current(&c) == NONE;
+        assert!(c.is_running(), "Sendung endete, obwohl b noch lädt");
+    }
+    until(&mut c, &mut m, None, "zweiter Titel", |c| {
+        ![NONE, first].contains(&current(c))
+    });
+    assert!(held, "b war schneller da als gedacht, Test prüft nichts");
+    assert!(c.is_running());
+}
+
+/// In der Lücke auf einen anderen langen Titel springen: der läuft, nicht der erwartete.
+#[test]
+fn jump_while_the_show_is_held_plays_the_chosen_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "kurz.wav", 2.0);
+    let b = tone(dir.path(), "b.wav", LONG);
+    let d = tone(dir.path(), "d.wav", LONG);
+    let (mut c, mut m) = live(&[&a]);
+    c.start();
+    until(&mut c, &mut m, None, "erster Titel", |c| current(c) != NONE);
+    while c.remaining_title() > 0.05 {
+        step(&mut c, &mut m, None);
+    }
+    c.add(&[b, d], None);
+    let mut n = 0;
+    while current(&c) != NONE {
+        step(&mut c, &mut m, None);
+        n += 1;
+        assert!(n < 200, "a endet nicht");
+    }
+    // Noch einmal Play stört das Warten nicht.
+    c.play();
+    assert!(c.is_running());
+    let want = c.show().playlist[2].uid;
+    c.set_cue(2);
+    c.start();
+    until(&mut c, &mut m, None, "gewählter Titel", |c| {
+        current(c) == want
+    });
+}
+
+#[test]
+fn unreadable_next_title_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "a.wav", 2.0);
+    let bad = dir.path().join("kaputt.wav");
+    std::fs::write(&bad, b"kein wav").unwrap();
+    let b = tone(dir.path(), "b.wav", 2.0);
+    let (mut c, mut m) = live(&[&a, &bad, &b]);
+    let last = c.show().playlist[2].uid;
+    c.start();
+    until(&mut c, &mut m, None, "Titel nach dem kaputten", |c| {
+        current(c) == last
+    });
+}
+
+#[test]
+fn shuffle_plays_every_title_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<PathBuf> = (0..5)
+        .map(|i| tone(dir.path(), &format!("{i}.wav"), 1.0))
+        .collect();
+    let (mut c, mut m) = live(&files.iter().collect::<Vec<_>>());
+    c.set_shuffle(true);
+    c.start();
+    let mut seen = Vec::new();
+    until(&mut c, &mut m, None, "alle fünf Titel", |c| {
+        let u = current(c);
+        if u != NONE && seen.last() != Some(&u) {
+            seen.push(u);
+        }
+        seen.len() == 5
+    });
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), 5, "ein Titel lief doppelt");
+}
+
+#[test]
+fn pressed_deck_starts_when_its_long_file_is_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "lang.wav", LONG);
+    let (mut c, mut m) = live(&[]);
+    c.deck_load(0, a.clone(), Cues::default()).unwrap();
+    c.deck_play(0);
+    assert!(c.deck_armed(0));
+    c.deck_play(0);
+    assert!(!c.deck_armed(0), "zweiter Druck nimmt es zurück");
+    c.deck_play(0);
+    c.deck_eject(0);
+    assert!(!c.deck_armed(0) && !c.deck_loading(0), "leeren auch");
+    c.deck_load(0, a, Cues::default()).unwrap();
+    if c.deck_loading(0) {
+        c.deck_play(0);
+    }
+    until(&mut c, &mut m, None, "Deck läuft", |c| {
+        c.status().deck_state[0].load(Ordering::Acquire) == DECK_PLAYING
+    });
+    assert!(!c.deck_armed(0));
+}
+
+const T0: i64 = 1_793_016_000 - 1_793_016_000 % 86_400 + 12 * 3600;
+
+fn with_event(c: &mut Controller, path: &Path, timing: Timing) {
+    c.set_events(EventTable {
+        utc_offset_min: 0,
+        auto_dst: false,
+        events: vec![TimeEvent {
+            id: 1,
+            name: "Nachrichten".into(),
+            kind: Kind::Jingle,
+            path: path.to_path_buf(),
+            pattern: Pattern::hourly(0),
+            timing,
+            enabled: true,
+        }],
+        ..EventTable::default()
+    });
+}
+
+/// Die Zeit des Events kommt, bevor seine Datei gelesen ist: Es wird gleich danach gesendet.
+#[test]
+fn due_event_plays_once_its_file_is_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "a.wav", LONG);
+    let ev = tone(dir.path(), "event.wav", LONG);
+    for timing in [Timing::Soft, Timing::Hard] {
+        let (mut c, mut m) = live(&[&a]);
+        with_event(&mut c, &ev, timing);
+        let hour = (T0 + 3600) as f64;
+        c.pump_at(hour - 60.0);
+        c.start();
+        until(&mut c, &mut m, Some(hour - 60.0), "Titel", |c| {
+            current(c) != NONE
+        });
+        // Erst jetzt bemerkt: laden und auslösen im selben Takt.
+        c.pump_at(hour + 0.5);
+        assert_eq!(c.show().playlist.len(), 1, "Datei lädt noch");
+        until(&mut c, &mut m, Some(hour + 1.0), "Event", |c| {
+            c.show().playlist.iter().any(|e| e.path == ev)
+        });
+        assert_eq!(c.events_missed(), 0);
+    }
+}
+
+#[test]
+fn unreadable_event_file_is_reported_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "a.wav", 20.0);
+    let bad = dir.path().join("kaputt.wav");
+    std::fs::write(&bad, b"kein wav").unwrap();
+    let (mut c, mut m) = live(&[&a]);
+    with_event(&mut c, &bad, Timing::Soft);
+    let hour = (T0 + 3600) as f64;
+    c.pump_at(hour - 60.0);
+    c.start();
+    until(&mut c, &mut m, Some(hour - 60.0), "Titel", |c| {
+        current(c) != NONE
+    });
+    until(&mut c, &mut m, Some(hour - 10.0), "Meldung", |c| {
+        c.events_missed() == 1
+    });
+    for _ in 0..20 {
+        step(&mut c, &mut m, Some(hour + 1.0));
+    }
+    assert_eq!(c.events_missed(), 1);
+}
+
+#[test]
+fn preview_starts_when_ready_and_then_seeks_without_reading_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "a.wav", LONG);
+    let (mut c, mut m) = live(&[&a]);
+    let (h, mut pfl) = woa_radio::pfl::channel(SR);
+    c.set_pfl(Some(h));
+    let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+    c.pfl_title_at(0, 5.0).unwrap();
+    assert!(c.pfl_loading() && !c.pfl_playing());
+    until(&mut c, &mut m, None, "Vorhören", |c| !c.pfl_loading());
+    pfl.process(&mut l, &mut r);
+    assert_eq!(c.pfl_current(), Some(PflSource::Title(0)));
+    assert!((c.pfl_position() - 5.0).abs() < 0.1);
+    c.pfl_title_at(0, 12.0).unwrap();
+    assert!(!c.pfl_loading(), "Datei liegt noch im Speicher");
+    pfl.process(&mut l, &mut r);
+    assert!((c.pfl_position() - 12.0).abs() < 0.1);
+    // Stopp nimmt auch ein wartendes Vorhören zurück.
+    let b = tone(dir.path(), "b.wav", LONG);
+    c.pfl_file(&b).unwrap();
+    c.pfl_stop();
+    assert!(!c.pfl_loading());
+}
+
+/// Voice-Track über die Station: gelesen im Hintergrund, eingefügt vor demselben Eintrag.
+#[test]
+fn station_adds_a_voice_track_in_the_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<PathBuf> = ["a.wav", "b.wav"]
+        .iter()
+        .map(|n| tone(dir.path(), n, 3.0))
+        .collect();
+    let voice = tone(dir.path(), "stimme.wav", 1.0);
+    let (c, _m) = live(&files.iter().collect::<Vec<_>>());
+    let st = woa_radio::station::Station::spawn(c).unwrap();
+    st.add_voice(voice.clone(), Some(1));
+    let t0 = Instant::now();
+    while st.view().playlist.len() < 3 {
+        assert!(t0.elapsed().as_secs() < 60, "Voice-Track kam nie");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let v = st.view();
+    assert_eq!(v.playlist[1].path, voice);
+    assert!(v.playlist[1].voice.is_some());
+}
+
+/// Ein Voice-Track vor dem nächsten Titel wird mit ihm vorab gelesen und geht mit auf Sendung.
+#[test]
+fn title_with_a_voice_track_is_queued_in_the_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (
+        tone(dir.path(), "a.wav", 6.0),
+        tone(dir.path(), "b.wav", 6.0),
+    );
+    let (mut c, mut m) = live(&[&a, &b]);
+    c.add_voice(&tone(dir.path(), "stimme.wav", 1.0), Some(1))
+        .unwrap();
+    let second = c.show().playlist[2].uid;
+    c.start();
+    until(&mut c, &mut m, None, "zweiter Titel", |c| {
+        current(c) == second
+    });
+}
