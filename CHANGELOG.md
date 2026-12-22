@@ -6,6 +6,7 @@
 - **Deck gedrückt, solange es lädt:** Das Deck zeigt „gleich“ und startet, sobald die Datei gelesen ist. Ein zweiter Druck nimmt es zurück, ebenso Leeren. Decks und Playlist bleiben dabei unabhängig voneinander. Carts starten bewusst nicht von selbst.
 - **Derselbe Titel wird nicht zweimal gelesen:** Neu bereitlegen (Cue-Punkte geändert, Titel wiederholen) nimmt den Puffer, der schon da ist.
 - **Kaputte Dateien halten den Lader nicht an:** Stürzt der Dekoder über einer Datei ab, meldet WOA sie als nicht lesbar und liest die übrigen weiter. Eine nur langsame Datei gilt nicht mehr nach zwei Minuten als hängend.
+- **Schließen bei hängendem Laufwerk:** Der letzte Stand der radio.json wartet in derselben Schlange wie ein laufendes Speichern, ein älterer Stand kann ihn nicht mehr überschreiben.
 - **Sendetest prüft jetzt das Hintergrund-Laden:** `broadcast-test` lädt wie das Pult im Hintergrund, bestückt dabei regelmäßig ein Deck, sendet ein Zeit-Event je Stunde und fällt durch, wenn die Sendung wegen eines ladenden Titels still war (neuer Code `radio.playlist.hold`). Bisher lief er ohne Hintergrund-Laden.
 - **Tests:** Hintergrund-Laden (Start, nächster Titel, Zufall, Deck, Event, Voice-Track, Vorhören) und Speichern im Hintergrund haben eigene Tests.
 

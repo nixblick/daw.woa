@@ -2492,9 +2492,12 @@ impl RadioDesk {
 
     /// Ergebnis des Hintergrund-Schreibers übernehmen. `wait`: so lange darauf warten.
     fn poll_writer_for(&mut self, wait: Duration) {
-        let Some(done) = self.writer.as_mut().and_then(|w| w.take(wait)) else {
-            return;
-        };
+        if let Some(done) = self.writer.as_mut().and_then(|w| w.take(wait)) {
+            self.writer_done(done);
+        }
+    }
+
+    fn writer_done(&mut self, done: WriteDone) {
         match done.result {
             Ok((m, written)) => {
                 self.known_mtime = m;
@@ -2539,13 +2542,34 @@ impl RadioDesk {
     /// bevor das Pult neu geöffnet wird (Vorhören, Ausgänge). Vorher ging eine Änderung der
     /// letzten 0,7 s verloren, und ein neu geöffnetes Pult las den alten Stand.
     pub fn flush(&mut self) {
+        self.flush_within(Duration::from_secs(10));
+    }
+
+    fn flush_within(&mut self, wait: Duration) {
         // Ein Schreiben im Hintergrund erst abschließen, sonst hielte es gleich die eigene
         // Datei für fremd.
         if self.writer.as_ref().is_some_and(|w| w.busy) {
-            self.poll_writer_for(Duration::from_secs(10));
+            self.poll_writer_for(wait);
         }
         let Some(st) = &self.station else { return };
         let show = st.show_synced(Duration::from_secs(1));
+        // Hängt das Laufwerk, kommt der letzte Stand hinter das laufende Schreiben in dieselbe
+        // Schlange. Daneben selbst zu schreiben, ließe am Ende den älteren Stand gewinnen.
+        if self.writer.as_ref().is_some_and(|w| w.busy) {
+            tracing::warn!(
+                art = "radio.save_slow",
+                "radio.json: drive hangs, save queued"
+            );
+            let revision = self.view.revision;
+            if let Some(d) = self
+                .writer
+                .as_mut()
+                .and_then(|w| w.send_last(self.radio_path.clone(), show, wait / 2))
+            {
+                self.writer_done(WriteDone { revision, ..d });
+            }
+            return;
+        }
         let on_disk = self.last_written.as_ref() == Some(&show)
             || (self.last_written.is_none()
                 && RadioShow::load(&self.radio_path).ok() == Some(show.clone()));
@@ -8705,6 +8729,24 @@ impl ShowWriter {
         ok
     }
 
+    /// Stellt den letzten Stand hinter die laufenden Aufträge und wartet höchstens `wait` auf
+    /// ihn. `None`: noch nicht geschrieben; der Thread holt es nach, solange WOA läuft.
+    fn send_last(&mut self, path: PathBuf, show: RadioShow, wait: Duration) -> Option<WriteDone> {
+        const LAST: u64 = u64::MAX;
+        if !self.send(path, show, LAST) {
+            return None;
+        }
+        let until = Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let d = self.rx.recv_timeout(left).ok()?;
+            if d.revision == LAST {
+                self.busy = false;
+                return Some(d);
+            }
+        }
+    }
+
     fn take(&mut self, wait: Duration) -> Option<WriteDone> {
         if !self.busy {
             return None;
@@ -8774,6 +8816,124 @@ mod save_380 {
         other.save(&path).unwrap();
         desk.known_mtime = Some(SystemTime::UNIX_EPOCH);
         assert!(desk.foreign_change());
+    }
+
+    fn on_disk(dir: &Path) -> f64 {
+        RadioShow::load(&dir.join("radio.json")).map_or(-1.0, |s| s.crossfade_seconds)
+    }
+
+    /// Taktet das Pult, bis `done`; der Speicher-Takt selbst schreibt, niemand ruft `flush`.
+    fn tick_until(desk: &mut RadioDesk, what: &str, mut done: impl FnMut(&mut RadioDesk) -> bool) {
+        let t0 = Instant::now();
+        while !done(desk) {
+            assert!(t0.elapsed().as_secs() < 30, "{what}: kam nie");
+            desk.tick(false);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Der Takt speichert im Hintergrund, und das eigene Schreiben gilt nicht als fremd.
+    #[test]
+    fn background_save_reaches_the_disk_and_stays_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        for v in [4.0, 5.0] {
+            desk.with(move |c| c.set_crossfade(v));
+            tick_until(&mut desk, "speichern", |d| {
+                on_disk(dir.path()) == v && d.saved_revision == d.view.revision
+            });
+            assert!(!desk.foreign_change());
+            assert!(desk.save_error().is_none());
+        }
+        let show = desk
+            .station
+            .as_ref()
+            .unwrap()
+            .show_synced(Duration::from_secs(5));
+        assert_eq!(show.crossfade_seconds, 5.0, "eigener Stand kam zurück");
+    }
+
+    /// Schließen, während ein Schreiben läuft: am Ende steht der neueste Stand auf der Platte.
+    #[test]
+    fn drop_during_a_background_write_keeps_the_newest_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        desk.with(|c| c.set_crossfade(4.0));
+        desk.station
+            .as_ref()
+            .unwrap()
+            .show_synced(Duration::from_secs(5));
+        desk.save_in_background();
+        desk.with(|c| c.set_crossfade(7.0));
+        drop(desk);
+        assert_eq!(on_disk(dir.path()), 7.0);
+    }
+
+    /// Das Laufwerk hängt beim Schließen: Der neueste Stand wartet in derselben Schlange und
+    /// gewinnt, der ältere Auftrag überschreibt ihn nicht.
+    #[test]
+    fn hanging_drive_still_ends_with_the_newest_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        let (tx, jobs) = std::sync::mpsc::channel::<(PathBuf, RadioShow, u64)>();
+        let (_done, rx) = std::sync::mpsc::channel();
+        desk.writer = Some(ShowWriter {
+            tx,
+            rx,
+            busy: false,
+        });
+        desk.with(|c| c.set_crossfade(4.0));
+        desk.station
+            .as_ref()
+            .unwrap()
+            .show_synced(Duration::from_secs(5));
+        desk.save_in_background();
+        desk.with(|c| c.set_crossfade(7.0));
+        desk.flush_within(Duration::from_millis(20));
+        assert!(!desk.radio_path.exists(), "nichts am Schreiber vorbei");
+        // Das Laufwerk antwortet wieder: Aufträge in ihrer Reihenfolge.
+        for (path, show, _) in jobs.try_iter() {
+            show.save(&path).unwrap();
+        }
+        assert_eq!(on_disk(dir.path()), 7.0);
+        desk.writer = None;
+    }
+
+    /// Eine fremd geänderte, unlesbare radio.json verwirft die eigene Änderung nicht; bleibt
+    /// sie unlesbar, schreibt WOA seinen Stand.
+    #[test]
+    fn unreadable_foreign_file_does_not_drop_our_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        desk.with(|c| c.set_crossfade(4.0));
+        tick_until(&mut desk, "speichern", |d| {
+            on_disk(dir.path()) == 4.0 && d.saved_revision == d.view.revision
+        });
+        std::fs::write(dir.path().join("radio.json"), "{ halb").unwrap();
+        desk.known_mtime = Some(SystemTime::UNIX_EPOCH);
+        desk.with(|c| c.set_crossfade(8.0));
+        tick_until(&mut desk, "reparieren", |_| on_disk(dir.path()) == 8.0);
+    }
+
+    /// Eine lesbare fremde Änderung (build_playlist) wird übernommen.
+    #[test]
+    fn readable_foreign_file_is_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        desk.with(|c| c.set_crossfade(4.0));
+        tick_until(&mut desk, "speichern", |d| {
+            on_disk(dir.path()) == 4.0 && d.saved_revision == d.view.revision
+        });
+        let path = dir.path().join("radio.json");
+        let mut other = RadioShow::load(&path).unwrap();
+        other.crossfade_seconds = 9.0;
+        other.save(&path).unwrap();
+        desk.known_mtime = Some(SystemTime::UNIX_EPOCH);
+        tick_until(&mut desk, "übernehmen", |d| {
+            d.station
+                .as_ref()
+                .is_some_and(|s| s.show().crossfade_seconds == 9.0)
+        });
     }
 
     /// Fehler beim Schreiben bleiben sichtbar und werden nicht als gespeichert gezählt.
