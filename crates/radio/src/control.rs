@@ -344,6 +344,8 @@ struct EventRun {
     hard: bool,
     /// Ausgelöst: Es kommt als Nächstes. Vorher ist es nur eingeplant und hält nichts auf.
     fired: bool,
+    /// Mixer-Uhr, zu der ein ausgelöstes hartes Event beginnt.
+    start: Option<u64>,
     started: bool,
 }
 
@@ -1235,6 +1237,30 @@ impl Controller {
             .is_some_and(|r| r.hard && !r.fired && !r.started)
     }
 
+    /// Beginn eines ausgelösten harten Events (Mixer-Uhr), solange er noch bevorsteht.
+    fn event_start(&self, uid: u32) -> Option<u64> {
+        let r = self.event_runs.get(&uid).filter(|r| r.hard && r.fired)?;
+        r.start
+            .filter(|&s| self.status.clock.load(Ordering::Acquire) < s)
+    }
+
+    /// Nach einem Stopp drängt sich ein weiches Event nicht mehr vor: Es bleibt ein
+    /// gewöhnlicher Eintrag an seiner Stelle.
+    fn release_soft_events(&mut self) {
+        for r in self.event_runs.values_mut().filter(|r| !r.hard) {
+            r.fired = false;
+        }
+    }
+
+    /// Musiktitel vor `i`, ohne eingeplante Events.
+    fn prev_title(&self, i: usize) -> Option<usize> {
+        let mut k = self.show.prev_music(i)?;
+        while self.event_planned(self.show.playlist[k].uid) {
+            k = self.show.prev_music(k)?;
+        }
+        Some(k)
+    }
+
     /// Nächster Musiktitel nach `i`, ohne eingeplante Events.
     fn next_title(&self, i: usize) -> Option<usize> {
         let mut k = self.show.next_music(i)?;
@@ -1260,11 +1286,7 @@ impl Controller {
         {
             // Ein Zeit-Event wiederholt sich nicht: danach wieder der Titel davor.
             let event = self.event_runs.contains_key(&self.show.playlist[i].uid);
-            out.extend(if event {
-                self.show.prev_music(i)
-            } else {
-                Some(i)
-            });
+            out.extend(if event { self.prev_title(i) } else { Some(i) });
         }
         if self.shuffle {
             let mut pool: Vec<usize> = (0..n)
@@ -1322,7 +1344,7 @@ impl Controller {
     /// Vorheriger Titel; am Anfang der Playlist beginnt der laufende Titel neu.
     pub fn previous(&mut self) {
         let cur = self.current_index().unwrap_or_else(|| self.cue_index());
-        let to = self.show.prev_music(cur).unwrap_or(cur);
+        let to = self.prev_title(cur).unwrap_or(cur);
         self.jump_to(to);
     }
 
@@ -1395,10 +1417,7 @@ impl Controller {
             }
             // Ein hartes Event ist in weniger als einer Sekunde dran: Es kommt von selbst,
             // „Weiter“ blendete bis dahin in die Stille.
-            if self
-                .pending
-                .is_some_and(|p| self.event_runs.get(&p).is_some_and(|r| r.hard && r.fired))
-            {
+            if self.pending.is_some_and(|p| self.event_start(p).is_some()) {
                 return;
             }
             // Ein früherer Sprung, der noch lädt, ist damit überholt.
@@ -1460,6 +1479,7 @@ impl Controller {
     pub fn stop(&mut self) {
         let next = self.resume_index();
         self.cancel_waits();
+        self.release_soft_events();
         self.paused = None;
         self.resume_at = None;
         if let Some(i) = next {
@@ -1483,6 +1503,7 @@ impl Controller {
     pub fn fade_music(&mut self) {
         let next = self.resume_index();
         self.cancel_waits();
+        self.release_soft_events();
         self.paused = None;
         self.resume_at = None;
         if let Some(i) = next {
@@ -1520,6 +1541,7 @@ impl Controller {
         self.deck_armed = [false; crate::DECKS];
         let next = self.resume_index();
         self.cancel_waits();
+        self.release_soft_events();
         self.paused = None;
         self.resume_at = None;
         if let Some(i) = next {
@@ -1752,14 +1774,20 @@ impl Controller {
                             .then(|| self.show.crossfade_entries(a, b))
                     })
                     .map(|s| (s * f64::from(self.rate)) as usize);
+                // Ein hartes Event wartet nur, solange seine Zeit noch kommt. Danach (zwei Events
+                // zur selben Zeit) ist es ein gewöhnlicher nächster Titel.
+                let start = self.event_start(uid);
                 self.send(Cmd::Queue {
                     uid,
                     buf,
                     gain: db_to_gain(gain),
                     cues,
                     lead,
-                    hold: event.is_some_and(|r| r.hard && r.fired),
+                    hold: start.is_some(),
                 });
+                if let Some(frame) = start {
+                    self.send(Cmd::StartAt(frame));
+                }
                 self.pending = Some(uid);
                 self.pending_plays = self.status.plays.load(Ordering::Acquire);
                 self.queue_voice(index, uid);
@@ -2975,7 +3003,9 @@ impl Controller {
             .event_runs
             .iter()
             .filter(|(u, r)| r.fired && !r.started && **u != cur && !self.failed.contains(u))
-            .find_map(|(u, _)| self.index_of(*u));
+            .filter_map(|(u, r)| Some((!r.hard, r.at, r.id, self.index_of(*u)?)))
+            .min()
+            .map(|(.., i)| i);
         // Eine gültige Zufallswahl bleibt stehen, bis ihre Datei gelesen ist.
         let picked = event.or_else(|| {
             self.next_pick
@@ -3475,6 +3505,7 @@ impl Controller {
                 at,
                 hard,
                 fired: false,
+                start: None,
                 started: false,
             },
         );
@@ -3757,8 +3788,20 @@ impl Controller {
             // Von Hand schon vor seiner Zeit gestartet.
             return;
         }
+        // Ein hartes Event zur selben Zeit geht vor, das weiche kommt gleich danach.
+        let hard_first = !hard
+            && self
+                .event_runs
+                .values()
+                .any(|r| r.hard && r.fired && !r.started);
+        let frame =
+            self.status.clock.load(Ordering::Acquire) + (in_secs * f64::from(self.rate)) as u64;
         if let Some(r) = self.event_runs.get_mut(&uid) {
             r.fired = true;
+            r.start = hard.then_some(frame);
+        }
+        if hard_first {
+            return;
         }
         // Das Event muss das nächste sein: gleich hinter den laufenden Titel.
         if let Some(i) = self.index_of(uid)
@@ -3784,9 +3827,6 @@ impl Controller {
         }
         if hard {
             let cut = (self.remaining_title() - in_secs).max(0.0);
-            let frame =
-                self.status.clock.load(Ordering::Acquire) + (in_secs * f64::from(self.rate)) as u64;
-            self.send(Cmd::StartAt(frame));
             tracing::info!(id, in_secs, cut_s = cut, "hard event armed");
         } else {
             tracing::info!(id, "soft event queued after the running title");

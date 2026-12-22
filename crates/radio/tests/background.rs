@@ -615,3 +615,66 @@ fn hard_event_is_on_time_with_shuffle_repeat_and_next() {
         });
     }
 }
+
+/// Zwei Events zur selben Minute (Jingle und Nachrichten um Mitternacht): Das harte kommt
+/// pünktlich, das andere gleich danach, und die Sendung läuft weiter.
+#[test]
+fn two_events_at_the_same_time_both_play_and_the_show_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "a.wav", 40.0);
+    let news = tone(dir.path(), "nachrichten.wav", 2.0);
+    let jingle = tone(dir.path(), "jingle.wav", 3.0);
+    for second in [Timing::Hard, Timing::Soft] {
+        let (mut c, mut m) = live(&[&a, &a, &a]);
+        with_event(&mut c, &news, Timing::Hard);
+        let mut table = c.events().clone();
+        let mut other = table.events[0].clone();
+        other.id = 2;
+        other.path = jingle.clone();
+        other.timing = second;
+        table.events.push(other);
+        c.set_events(table);
+        let hour = (T0 + 3600) as f64;
+        let mut now = hour - 15.0;
+        c.pump_at(now);
+        c.start();
+        until(&mut c, &mut m, Some(now), "Events gelesen", |c| {
+            current(c) != NONE && c.show().playlist.iter().any(|e| e.path == news)
+        });
+        for _ in 0..200 {
+            step(&mut c, &mut m, Some(now));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut heard: Vec<PathBuf> = Vec::new();
+        let t0 = Instant::now();
+        while heard.len() < 4 {
+            assert!(t0.elapsed().as_secs() < 90, "{second:?}: nur {heard:?}");
+            play_for(&mut c, &mut m, &mut now, 0.05);
+            assert!(
+                c.is_running(),
+                "{second:?}: Sendung endete bei {}",
+                now - hour
+            );
+            if let Some(i) = c.current_index() {
+                let p = c.show().playlist[i].path.clone();
+                if heard.last() != Some(&p) {
+                    if heard.len() == 1 {
+                        assert!((now - hour).abs() < 0.6, "{second:?}: {}", now - hour);
+                    }
+                    heard.push(p);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(heard.len(), 4, "{second:?}: {heard:?}");
+        assert_eq!((&heard[0], &heard[3]), (&a, &a), "{second:?}");
+        assert!(
+            heard.contains(&news) && heard.contains(&jingle),
+            "{second:?}"
+        );
+        assert_eq!(c.events_missed(), 0, "{second:?}");
+        if matches!(second, Timing::Soft) {
+            assert_eq!(heard[1], news, "das harte zuerst");
+        }
+    }
+}
