@@ -9,7 +9,7 @@
 - **Leere Notfall-Playlist:** Stürzt WOA ab, laufen die Titel der Sende-Playlist weiter, statt dass 30 Minuten Stille gesendet wird. Sie laufen, bis wieder Ton vom Pult kommt. Bei Stille vom Pult (Sprechpause, Playlist zu Ende) bleibt es wie bisher still. Eine eigene Notfall-Playlist hat immer Vorrang.
 - **Notfall-Titel laden im Hintergrund:** Bisher las der Sendeprozess sie in seinem Takt, bei langen Dateien fehlte so lange der Ton. Jede Sendung begann außerdem mit einer Sekunde aus der Notfall-Playlist, auch das ist weg.
 - **Schneller zurück nach einer Netzstörung:** Neue Versuche kommen spätestens alle 4 statt alle 30 Sekunden. Antwortet der Server über IPv6 nicht, versucht WOA noch im selben Anlauf IPv4.
-- **Rückfrage vor dem Beenden:** Solange WOA auf Sendung ist, fragt das Schließen nach. Ein Update lässt sich erst nach der Sendung installieren.
+- **Rückfrage vor dem Beenden:** Solange WOA auf Sendung ist, fragen Schließen und Beenden nach. Ein Update lässt sich erst nach der Sendung installieren.
 - **Protokoll:** Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt auch, wie lange ein Druck auf eine Datei oder auf den Steuer-Thread warten musste (`radio.*.start_wait_ms`, `radio.command.wait_ms`), nur als Zahl.
 
 ## 0.42.69 — 2026-12-22
