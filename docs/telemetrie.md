@@ -117,6 +117,10 @@ die Zweierpotenzen raus. Warnungen und Fehler sind zusätzlich auf 20 je Art und
 | `radio.deck.end` | Deck (0 bis 2) | Deck zu Ende |
 | `radio.cart.start` | Satz mal 100 plus Platz (206 = Satz 2, Cart 6) | Cart gestartet |
 | `radio.cart.stop` | wie oben | Cart von Hand gestoppt |
+| `radio.playlist.start_wait_ms` | Millisekunden | Start oder Sprung gedrückt, der Titel lud noch: so lange bis zum Start |
+| `radio.deck.start_wait_ms` | Millisekunden | dasselbe für ein Deck |
+| `radio.cart.start_wait_ms` | Millisekunden | dasselbe für ein Cart |
+| `radio.command.wait_ms` | Millisekunden | Ein Befehl wartete 150 ms oder länger auf den Steuer-Thread, höchstens eine Zeile je Sekunde |
 
 Meldungen auf dem Schirm, `wert` = Anzahl:
 

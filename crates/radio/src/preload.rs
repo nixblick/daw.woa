@@ -3,7 +3,7 @@
 //! Puffer, statt beim Drücken von „Start“ selbst zu dekodieren und alle anderen Befehle
 //! (Deck, Carts, Stopp) so lange warten zu lassen.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -49,6 +49,8 @@ struct Cache {
     slots: HashMap<PathBuf, Slot>,
     /// Reihenfolge der Anforderung, älteste vorn.
     order: Vec<PathBuf>,
+    /// Wartet auf den Thread, vorn zuerst ([`Preloader::hurry`] stellt nach vorn).
+    queue: VecDeque<PathBuf>,
 }
 
 /// Cache plus Thread. Der Thread startet erst bei der ersten Anforderung und endet, wenn
@@ -58,7 +60,8 @@ pub struct Preloader {
     /// Lautheit, Cues und Gesang messen (Sendeablauf); aus fürs Vorhören.
     measure: bool,
     cache: Arc<Mutex<Cache>>,
-    tx: Option<Sender<PathBuf>>,
+    /// Weckt den Thread einmal je Auftrag; welcher drankommt, sagt `Cache::queue`.
+    tx: Option<Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// Zählt die gestarteten Threads: Aufträge eines beendeten Threads sind verloren.
     generation: u32,
@@ -96,6 +99,7 @@ impl Preloader {
             cache: Arc::new(Mutex::new(Cache {
                 slots: HashMap::new(),
                 order: Vec::new(),
+                queue: VecDeque::new(),
             })),
             tx: None,
             thread: None,
@@ -196,23 +200,42 @@ impl Preloader {
                 Slot::Pending(self.generation, tries + 1),
             );
             c.order.push(path.to_path_buf());
+            c.queue.retain(|p| p != path);
+            c.queue.push_back(path.to_path_buf());
         }
         // Scheitert das Senden, ist der Thread beendet: der nächste Aufruf startet ihn neu.
-        let _ = tx.send(path.to_path_buf());
+        let _ = tx.send(());
+    }
+
+    /// Auf `path` wartet jemand (Taste gedrückt): vor allen anderen Aufträgen lesen.
+    pub fn hurry(&self, path: &Path) {
+        if let Ok(mut c) = self.cache.lock()
+            && let Some(k) = c.queue.iter().position(|p| p == path)
+            && let Some(p) = c.queue.remove(k)
+        {
+            c.queue.push_front(p);
+        }
     }
 
     fn spawn(&mut self) {
-        let (tx, rx) = channel::<PathBuf>();
+        let (tx, rx) = channel::<()>();
+        // Reste eines beendeten Threads: Wer sie noch braucht, fordert sie neu an.
+        if let Ok(mut c) = self.cache.lock() {
+            c.queue.clear();
+        }
         let (cache, rate, with_measure) = (Arc::clone(&self.cache), self.rate, self.measure);
         let spawned = std::thread::Builder::new()
             .name("woa-radio-preload".into())
             .spawn(move || {
-                for p in rx {
+                for () in rx {
                     // Schon verdrängt: nicht mehr dekodieren.
-                    let wanted = cache.lock().is_ok_and(|c| c.slots.contains_key(&p));
-                    if !wanted {
+                    let next = cache.lock().ok().and_then(|mut c| {
+                        let p = c.queue.pop_front()?;
+                        c.slots.contains_key(&p).then_some(p)
+                    });
+                    let Some(p) = next else {
                         continue;
-                    }
+                    };
                     let stamp = file_stamp(&p);
                     let t0 = Instant::now();
                     let loaded = guarded(|| load_stereo(&p, rate));
@@ -381,6 +404,17 @@ mod tests {
             assert_eq!(p.generation != before, want, "Versuch {tries}");
         }
         assert_eq!(p.poll(path), Poll::Failed);
+    }
+
+    /// Der gedrückte Titel kommt vor denen dran, die nur vorsorglich geladen werden.
+    #[test]
+    fn a_hurried_file_goes_first() {
+        let p = Preloader::new(48_000);
+        let q = |n: &str| PathBuf::from(n);
+        p.cache.lock().unwrap().queue = VecDeque::from([q("a"), q("b"), q("c")]);
+        p.hurry(&q("c"));
+        p.hurry(&q("fehlt"));
+        assert_eq!(p.cache.lock().unwrap().queue, [q("c"), q("a"), q("b")]);
     }
 
     #[test]

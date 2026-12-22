@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.42.70 — 2026-12-23
+
+- **Titel und Decks starten ohne Stocken, auch wenn Carts laufen (Meldung eines Moderators):** Drückte man Start, ein Deck oder ein Cart, dessen MP3 noch nicht geladen war, las WOA sie im Steuer-Thread selbst; solange standen alle anderen Tasten, je nach Rechner 1 bis 2 Sekunden. Jetzt lädt sie im Hintergrund, vor allen anderen wartenden Titeln, und startet von selbst, sobald sie da ist. Carts, Decks und Playlist halten einander nicht mehr auf.
+- **Gedrückte Carts starten von selbst:** Lädt ein Cart nach einem Satzwechsel noch, beginnt es bis zu 3 Sekunden nach dem Druck von allein, auch wenn man inzwischen weitergeblättert hat. Ein zweiter Druck nimmt es zurück. Gedrückte Carts haben einen eigenen Lade-Thread und warten nicht auf lange Musik.
+- **Titel sind schneller bereit:** Umrechnen und Messen laufen auf mehreren Kernen. Vor dem Start lädt WOA auch den Titel nach dem Cue. Kommt der Cue-Titel auf ein Deck, lädt die Playlist ihn gleich wieder.
+- **Protokoll:** Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt auch, wie lange ein Druck auf eine Datei oder auf den Steuer-Thread warten musste (`radio.*.start_wait_ms`, `radio.command.wait_ms`), nur als Zahl.
+
 ## 0.42.69 — 2026-12-22
 
 - **Ein laufender Cart gehört zu seinem Satz (Meldung eines Moderators):** Lief ein Cart und man wechselte den Cartwall-Satz, leuchtete dort derselbe Platz als aktiv, und ein Druck darauf hielt den Cart aus dem anderen Satz an. Jetzt hat jeder Satz eigene Stimmen: Der alte Cart spielt zu Ende, der gleiche Platz im neuen Satz startet ganz normal. Ein Punkt am Satz-Knopf zeigt, wo noch ein Cart läuft.

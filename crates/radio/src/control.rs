@@ -208,6 +208,8 @@ pub struct Controller {
     cart_cache: CartCache,
     /// Carts, die gerade ein Hintergrund-Thread dekodiert (Platz, Pfad).
     cart_inflight: Vec<(usize, PathBuf)>,
+    /// Gedrückte Carts, deren Datei noch lädt: starten von selbst, sobald sie da ist.
+    cart_armed: Vec<ArmedCart>,
     /// Dekodierte Titel der Decks A bis C.
     decks: Vec<Option<Shared<Stereo>>>,
     recording: Option<Recording>,
@@ -272,6 +274,11 @@ pub struct Controller {
     /// Zuletzt bereitgelegter Titel (Pfad, Dateistand, Puffer): neu bereitlegen (Cues geändert,
     /// Titel wiederholen) liest nicht noch einmal.
     last_queued: Option<(PathBuf, Option<String>, Shared<Stereo>)>,
+    /// Seit wann [`Self::wanted`] und die vorgemerkten Decks warten (Protokoll).
+    wanted_since: std::time::Instant,
+    deck_armed_since: [std::time::Instant; crate::DECKS],
+    /// Letzte Zeile zu einem wartenden Befehl.
+    slow_logged: Option<std::time::Instant>,
     /// Decks, die starten, sobald ihre Datei gelesen ist.
     deck_armed: [bool; crate::DECKS],
     /// Playlist-Einträge, die Zeit-Events sind (nach uid).
@@ -305,6 +312,23 @@ enum Unloaded {
     Deck(usize),
     Cart(usize),
 }
+
+/// Ab dieser Wartezeit eines Befehls steht sie im Protokoll.
+const SLOW_COMMAND: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Ein gedrücktes Cart, das auf seine Datei wartet. Der Satz gehört dazu: Wer drückt und
+/// gleich weiterblättert, hört den Jingle trotzdem.
+#[derive(Debug, Clone, PartialEq)]
+struct ArmedCart {
+    set: usize,
+    slot: usize,
+    path: PathBuf,
+    since: std::time::Instant,
+}
+
+/// So lange nach dem Druck startet ein Cart noch von selbst. Später stört ein Jingle mehr, als
+/// er hilft: Dann sagt WOA, dass er bereit ist.
+const CART_ARMED_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Ab so vielen Sekunden Restzeit wartet der Ablauf auf einen laufenden Vorab-Auftrag.
 const PRELOAD_WAIT_SECONDS: u64 = 10;
@@ -374,6 +398,13 @@ impl Controller {
     /// Wie lange der Befehl, der gleich läuft, in der Warteschlange des Control-Threads stand.
     pub fn note_queue_wait(&mut self, wait: std::time::Duration) {
         self.queue_wait = wait;
+        // Der Control-Thread war beschäftigt, die Taste musste warten. Höchstens eine Zeile je
+        // Sekunde: Nach einem Halt kommen alle aufgelaufenen Befehle auf einmal.
+        if wait >= SLOW_COMMAND && self.slow_logged.is_none_or(|t| t.elapsed().as_secs() >= 1) {
+            self.slow_logged = Some(std::time::Instant::now());
+            let wert = i64::try_from(wait.as_millis()).unwrap_or(i64::MAX);
+            tracing::info!(art = codes::COMMAND_WAIT_MS, wert, "command waited");
+        }
     }
 
     /// Legt Controller und Mixer an. Der Mixer gehört danach in den Audio-Callback.
@@ -414,6 +445,7 @@ impl Controller {
             carts_on_air: vec![None; CART_VOICES],
             cart_cache: CartCache::default(),
             cart_inflight: Vec::new(),
+            cart_armed: Vec::new(),
             decks: vec![None; crate::DECKS],
             recording: None,
             record_dropped_seen: 0,
@@ -446,6 +478,9 @@ impl Controller {
             hold_since: None,
             holds: 0,
             last_queued: None,
+            wanted_since: std::time::Instant::now(),
+            deck_armed_since: [std::time::Instant::now(); crate::DECKS],
+            slow_logged: None,
             deck_armed: [false; crate::DECKS],
             event_runs: HashMap::new(),
             events_done: Vec::new(),
@@ -506,6 +541,7 @@ impl Controller {
                     let armed = std::mem::take(&mut self.deck_armed[k]);
                     self.load_deck(k);
                     if armed {
+                        self.log_wait(codes::DECK_WAIT_MS, self.deck_armed_since[k]);
                         self.deck_play(k);
                     }
                     return true;
@@ -527,6 +563,23 @@ impl Controller {
             }
         }
         false
+    }
+
+    /// Ein gedrücktes Cart, das sofort dekodiert werden soll, an allen anderen vorbei (eigener
+    /// Thread der Station): Jemand wartet darauf.
+    pub fn take_urgent_cart_job(&mut self) -> Option<(usize, PathBuf)> {
+        let a = self
+            .cart_armed
+            .iter()
+            .find(|a| {
+                !self
+                    .cart_inflight
+                    .iter()
+                    .any(|(s, p)| *s == a.slot && *p == a.path)
+            })
+            .cloned()?;
+        self.cart_inflight.push((a.slot, a.path.clone()));
+        Some((a.slot, a.path))
     }
 
     /// Nächstes Cart, das ein Hintergrund-Thread dekodieren soll (Platz, Pfad). Was im
@@ -593,15 +646,55 @@ impl Controller {
                 if wanted {
                     self.unloaded.retain(|u| *u != Unloaded::Cart(slot));
                     self.cart_vocal[slot] = vocal;
-                    self.carts[slot] = Some(buf);
+                    self.carts[slot] = Some(buf.clone());
+                }
+                while let Some(k) = self
+                    .cart_armed
+                    .iter()
+                    .position(|a| a.slot == slot && a.path == path)
+                {
+                    let a = self.cart_armed.remove(k);
+                    self.start_armed_cart(&a, buf.clone());
                 }
             }
             Err(e) if wanted => {
+                self.cart_armed
+                    .retain(|a| !(a.slot == slot && a.path == path));
                 self.unloaded.retain(|u| *u != Unloaded::Cart(slot));
                 tracing::warn!(art = "radio.cart_load_failed", error = %e, "cart load failed");
                 self.say(codes::MSG_CART_LOAD_FAILED, e);
             }
-            Err(_) => {}
+            Err(_) => self
+                .cart_armed
+                .retain(|a| !(a.slot == slot && a.path == path)),
+        }
+    }
+
+    /// Die Datei eines gedrückten Carts ist da: starten, solange der Druck noch frisch ist.
+    fn start_armed_cart(&mut self, a: &ArmedCart, buf: Shared<Stereo>) {
+        self.log_wait(codes::CART_WAIT_MS, a.since);
+        if a.since.elapsed() > CART_ARMED_FOR {
+            self.say(
+                codes::MSG_STILL_LOADING,
+                format!(
+                    "Cart {} ist jetzt bereit, bitte noch einmal drücken",
+                    a.slot + 1
+                ),
+            );
+            return;
+        }
+        let entry = if a.set == self.show.cart_set {
+            self.show.carts.get(a.slot)
+        } else {
+            self.show
+                .cart_sets
+                .get(a.set)
+                .and_then(|s| s.carts.get(a.slot))
+        };
+        // Inzwischen neu belegt: Der Druck galt dem alten Cart.
+        if let Some(e) = entry.and_then(Option::as_ref).filter(|e| e.path == a.path) {
+            let e = e.clone();
+            self.play_cart(a.set, a.slot, &e, buf);
         }
     }
 
@@ -609,6 +702,7 @@ impl Controller {
     /// Control-Thread sie selbst lädt und kein Cart für immer auf „lädt …“ steht.
     pub fn cart_loader_gone(&mut self) {
         self.cart_inflight.clear();
+        self.cart_armed.clear();
     }
 
     /// Ist Cart `slot` belegt, aber noch nicht geladen?
@@ -628,16 +722,9 @@ impl Controller {
         if !self.unloaded.contains(&slot) {
             return;
         }
-        // Im Betrieb: eine kurze Datei sofort lesen (Jingle), eine lange nicht. Sie lädt im
-        // Hintergrund weiter; bis dahin sagt WOA, dass sie noch lädt (#655). Ein Cart startet
-        // danach nicht von selbst: Ein Jingle, der viel später losgeht, stört mehr als er hilft.
+        // Im Betrieb liest der Control-Thread nur winzige Dateien selbst; alles andere startet
+        // von selbst, sobald der Hintergrund es gelesen hat (Moderator 22.12.2026).
         if self.background && !self.quick_to_load(slot) {
-            if let Unloaded::Cart(i) = slot {
-                self.say(
-                    codes::MSG_STILL_LOADING,
-                    format!("Cart {} lädt noch (lange Datei), gleich bereit", i + 1),
-                );
-            }
             return;
         }
         self.load_slot(slot);
@@ -1327,12 +1414,21 @@ impl Controller {
             self.wanted = None;
             if !self.ready_or_quick(index) {
                 // Der laufende Titel läuft weiter, bis die Datei da ist.
-                if let Some(to) = self.show.playlist.get(index).map(|e| e.uid) {
+                if let Some((to, long)) = self
+                    .show
+                    .playlist
+                    .get(index)
+                    .map(|e| (e.uid, is_long(&e.path)))
+                {
                     self.wanted = Some(Wanted::Jump { to, from: cur });
-                    self.say(
-                        codes::MSG_STILL_LOADING,
-                        "Titel lädt noch (lange Datei), Wechsel folgt, sobald er bereit ist".into(),
-                    );
+                    self.wanted_since = std::time::Instant::now();
+                    if long {
+                        self.say(
+                            codes::MSG_STILL_LOADING,
+                            "Titel lädt noch (lange Datei), Wechsel folgt, sobald er bereit ist"
+                                .into(),
+                        );
+                    }
                 }
                 return;
             }
@@ -1392,7 +1488,7 @@ impl Controller {
             // Die Sendung hält schon für den nächsten Titel, er startet von selbst.
             self.say(
                 codes::MSG_STILL_LOADING,
-                "Nächster Titel lädt noch (lange Datei) und startet, sobald er bereit ist".into(),
+                "Nächster Titel lädt noch und startet, sobald er bereit ist".into(),
             );
             return;
         }
@@ -1451,12 +1547,16 @@ impl Controller {
                 uid: self.show.playlist[from].uid,
                 resume: false,
             });
-            self.say(
-                codes::MSG_STILL_LOADING,
-                "Titel lädt noch (lange Datei) und startet, sobald er bereit ist \
-                 (noch einmal drücken: abbrechen)"
-                    .into(),
-            );
+            self.wanted_since = std::time::Instant::now();
+            // Bei einem gewöhnlichen Titel zeigt schon die Start-Taste, dass er gleich kommt.
+            if is_long(&self.show.playlist[from].path) {
+                self.say(
+                    codes::MSG_STILL_LOADING,
+                    "Titel lädt noch (lange Datei) und startet, sobald er bereit ist \
+                     (noch einmal drücken: abbrechen)"
+                        .into(),
+                );
+            }
             return;
         }
         if self.paused.take().is_some() {
@@ -1545,6 +1645,7 @@ impl Controller {
     /// aus (Agent; die Taste im Sende-Deck nimmt [`Self::fade_music`]).
     pub fn fade_all(&mut self) {
         self.deck_armed = [false; crate::DECKS];
+        self.cart_armed.clear();
         let next = self.resume_index();
         self.cancel_waits();
         self.release_soft_events();
@@ -1841,12 +1942,14 @@ impl Controller {
     /// Wie [`Self::title_ready`], oder so klein, dass sofort lesen niemanden aufhält (Druck
     /// auf Start oder Sprung).
     fn ready_or_quick(&mut self, index: usize) -> bool {
-        self.title_ready(index)
-            || self
-                .show
-                .playlist
-                .get(index)
-                .is_none_or(|e| self.preload.is_ready(&e.path) || is_quick(&e.path))
+        if self.title_ready(index) {
+            return true;
+        }
+        let Some(e) = self.show.playlist.get(index) else {
+            return true;
+        };
+        self.preload.hurry(&e.path);
+        self.preload.is_ready(&e.path) || is_quick(&e.path)
     }
 
     /// Titel, mit dem es nach einem Halt weitergeht: der laufende, sonst der, auf den die
@@ -1907,6 +2010,12 @@ impl Controller {
         true
     }
 
+    /// So lange wartete ein Druck auf seine Datei (Protokoll).
+    fn log_wait(&self, art: &'static str, since: std::time::Instant) {
+        let wert = i64::try_from(since.elapsed().as_millis()).unwrap_or(i64::MAX);
+        tracing::info!(art, wert, "pressed, file was still loading");
+    }
+
     /// Führt einen wartenden Start oder Sprung aus, sobald die Datei da ist.
     fn wanted_tick(&mut self) {
         match self.wanted {
@@ -1920,6 +2029,7 @@ impl Controller {
                 };
                 if self.title_ready(i) {
                     self.wanted = None;
+                    self.log_wait(codes::PLAYLIST_WAIT_MS, self.wanted_since);
                     if resume {
                         self.play();
                     } else {
@@ -1938,6 +2048,7 @@ impl Controller {
                 };
                 if self.title_ready(i) {
                     self.wanted = None;
+                    self.log_wait(codes::PLAYLIST_WAIT_MS, self.wanted_since);
                     self.jump_to(i);
                 }
             }
@@ -1997,7 +2108,7 @@ impl Controller {
             }
             self.say(
                 codes::MSG_STILL_LOADING,
-                "Nächster Titel lädt noch (lange Datei) und startet, sobald er bereit ist".into(),
+                "Nächster Titel lädt noch und startet, sobald er bereit ist".into(),
             );
         }
         true
@@ -2033,11 +2144,13 @@ impl Controller {
             return;
         };
         let (path, mut cues) = (e.path.clone(), e.cues);
-        let loaded = match self
-            .preload
-            .take(&path)
-            .or_else(|| self.deck_preload.take(&path))
-        {
+        let from_playlist = self.preload.take(&path);
+        if from_playlist.is_some() {
+            // Der Titel war für die Playlist geladen: gleich noch einmal anfordern, sonst fehlt
+            // er beim nächsten Druck auf Start.
+            self.preload_key.clear();
+        }
+        let loaded = match from_playlist.or_else(|| self.deck_preload.take(&path)) {
             Some(p) => Ok((p.stereo, p.measured)),
             None => load_stereo(&path, self.rate).map(|s| {
                 let m = measure(&s, self.rate);
@@ -2143,15 +2256,25 @@ impl Controller {
         if self.background && self.unloaded.contains(&slot) && !self.quick_to_load(slot) {
             let on = !self.deck_armed[deck];
             self.deck_armed[deck] = on;
+            self.deck_armed_since[deck] = std::time::Instant::now();
             let name = crate::show::deck_name(deck);
-            self.say(
-                codes::MSG_STILL_LOADING,
-                if on {
-                    format!("Deck {name} lädt noch und startet, sobald es bereit ist (noch einmal drücken: abbrechen)")
-                } else {
-                    format!("Deck {name}: Start abgebrochen, lädt weiter")
-                },
-            );
+            let long = self
+                .show
+                .decks
+                .get(deck)
+                .and_then(Option::as_ref)
+                .is_some_and(|e| is_long(&e.path));
+            if !on {
+                self.say(
+                    codes::MSG_STILL_LOADING,
+                    format!("Deck {name}: Start abgebrochen, lädt weiter"),
+                );
+            } else if long {
+                self.say(
+                    codes::MSG_STILL_LOADING,
+                    format!("Deck {name} lädt noch und startet, sobald es bereit ist (noch einmal drücken: abbrechen)"),
+                );
+            }
             return;
         }
         self.load_if_waiting(slot);
@@ -2409,6 +2532,9 @@ impl Controller {
             }
         }
         let rate = self.rate;
+        if !todo.is_empty() {
+            crate::audio::note_load();
+        }
         let loaded: Vec<CartLoaded> = std::thread::scope(|sc| {
             let jobs: Vec<_> = todo
                 .into_iter()
@@ -2446,6 +2572,9 @@ impl Controller {
             return Err(format!("Cart {slot} gibt es nicht"));
         }
         self.unloaded.retain(|u| *u != Unloaded::Cart(slot));
+        let set = self.show.cart_set;
+        self.cart_armed
+            .retain(|a| !(a.set == set && a.slot == slot));
         match path {
             None => {
                 self.show.carts[slot] = None;
@@ -2623,8 +2752,52 @@ impl Controller {
             self.send(Cmd::CartStop(voice));
             return;
         }
-        self.load_if_waiting(Unloaded::Cart(slot));
-        if let Some(Some(buf)) = self.carts.get(slot) {
+        let waiting = Unloaded::Cart(slot);
+        if self.background && self.unloaded.contains(&waiting) && !self.quick_to_load(waiting) {
+            self.arm_cart(set, slot);
+            return;
+        }
+        self.load_if_waiting(waiting);
+        let entry = self.show.carts.get(slot).cloned().flatten();
+        if let (Some(Some(buf)), Some(e)) = (self.carts.get(slot), entry) {
+            let buf = buf.clone();
+            self.play_cart(set, slot, &e, buf);
+        }
+    }
+
+    /// Merkt ein gedrücktes Cart vor, dessen Datei noch lädt; ein zweiter Druck nimmt es zurück.
+    fn arm_cart(&mut self, set: usize, slot: usize) {
+        if let Some(k) = self
+            .cart_armed
+            .iter()
+            .position(|a| a.set == set && a.slot == slot)
+        {
+            self.cart_armed.remove(k);
+            return;
+        }
+        let Some(Some(e)) = self.show.carts.get(slot) else {
+            return;
+        };
+        let path = e.path.clone();
+        if is_long(&path) {
+            self.say(
+                codes::MSG_STILL_LOADING,
+                format!("Cart {} lädt noch (lange Datei), gleich bereit", slot + 1),
+            );
+        }
+        self.cart_armed.push(ArmedCart {
+            set,
+            slot,
+            path,
+            since: std::time::Instant::now(),
+        });
+    }
+
+    /// Startet das Cart `entry` von Platz `slot` in Satz `set` mit fertigem Puffer.
+    fn play_cart(&mut self, set: usize, slot: usize, entry: &CartEntry, buf: Shared<Stereo>) {
+        let voice = cart_voice(set, slot);
+        let wert = codes::cart_number(set, slot);
+        {
             tracing::info!(
                 art = codes::CART_START,
                 wert,
@@ -2634,11 +2807,8 @@ impl Controller {
                 device_latency_ms = woa_engine::latency::output_latency().as_millis() as u64,
                 "cart start"
             );
-            let buf = buf.clone();
-            let entry = self.show.carts.get(slot).and_then(Option::as_ref);
-            let cues = entry.map(|c| c.cues).unwrap_or_default();
-            self.carts_on_air[voice] = entry.map(|c| (c.path.clone(), c.label.clone()));
-            let f = cues.frames(self.rate, buf.frames());
+            self.carts_on_air[voice] = Some((entry.path.clone(), entry.label.clone()));
+            let f = entry.cues.frames(self.rate, buf.frames());
             let duck_end = buf.audible_end(f.start, f.end);
             self.send(Cmd::Cart {
                 slot: voice,
@@ -2869,10 +3039,14 @@ impl Controller {
         if let Some(i) = self.show.first_music_from(self.cue_index()) {
             want.push(i);
         }
-        if self.running
-            && !self.shuffle
-            && let Some(cur) = self.current_index()
-            && let Some(n) = self.show.next_music(cur)
+        // Steht die Sendung, auch den Titel nach dem Cue: „Start“ und gleich „Weiter“.
+        let from = if self.running {
+            self.current_index()
+        } else {
+            want.first().copied()
+        };
+        if !self.shuffle
+            && let Some(n) = from.and_then(|i| self.show.next_music(i))
         {
             want.push(n);
         }
@@ -4061,12 +4235,34 @@ impl Controller {
 /// Ein parallel geladenes Cart: Platz, Pfad, Audio und Gesangseinsatz oder Fehler.
 type CartLoaded = (usize, PathBuf, Result<(Stereo, Option<f64>), String>);
 
-/// Bis zu dieser Dateigröße liest ein Druck auf ein noch nicht geladenes Deck oder Cart die
-/// Datei sofort (ein Jingle, etwa 5 Minuten MP3); größere laden im Hintergrund weiter.
-const QUICK_LOAD_BYTES: u64 = 8 << 20;
+/// Ab dieser Dateigröße (etwa 5 Minuten MP3) sagt WOA dazu, dass die Datei noch lädt; bei
+/// kürzeren ist sie da, bevor jemand den Satz gelesen hat.
+const LONG_BYTES: u64 = 8 << 20;
+
+fn is_long(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() > LONG_BYTES)
+}
+
+/// Bis zu dieser Größe liest der Control-Thread eine gepackte Datei (MP3, FLAC …) selbst: ein
+/// Jingle von etwa 20 Sekunden, wenige Hundertstelsekunden Arbeit. Früher galt die Grenze von
+/// 8 MiB für alles; eine gewöhnliche MP3 hielt dann alle Tasten 1 bis 2 Sekunden an.
+const QUICK_PACKED_BYTES: u64 = 512 << 10;
+
+/// Dasselbe für WAV und AIFF: Dort ist nichts zu dekodieren.
+const QUICK_PLAIN_BYTES: u64 = 8 << 20;
 
 fn is_quick(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.len() <= QUICK_LOAD_BYTES)
+    let plain = path.extension().is_some_and(|x| {
+        ["wav", "aif", "aiff"]
+            .iter()
+            .any(|k| x.eq_ignore_ascii_case(k))
+    });
+    let limit = if plain {
+        QUICK_PLAIN_BYTES
+    } else {
+        QUICK_PACKED_BYTES
+    };
+    std::fs::metadata(path).is_ok_and(|m| m.len() <= limit)
 }
 
 /// So viel dekodiertes Audio hält der Cart-Zwischenspeicher höchstens (Bytes).

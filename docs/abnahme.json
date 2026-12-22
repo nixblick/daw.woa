@@ -1450,6 +1450,14 @@
       "tun": "In Satz 2 Cart 6 mit einer langen Musik starten, auf Satz 1 wechseln und dort Cart 6 drücken.",
       "erwartet": "In Satz 1 leuchtet Cart 6 erst nach dem Druck und startet; die Musik aus Satz 2 läuft weiter. Am Knopf von Satz 2 zeigt ein Punkt, dass dort noch etwas läuft.",
       "version": "0.42.69"
+    },
+    {
+      "id": "start-ohne-stocken",
+      "ansicht": "Radio",
+      "titel": "Titel und Decks starten ohne Stocken, während Carts laufen",
+      "tun": "Mehrere Carts starten, dann sofort einen Titel aus der Playlist und einen auf einem Deck starten. Dazu gleich nach einem Satzwechsel ein Cart drücken.",
+      "erwartet": "Laufende Carts und alle Tasten reagieren weiter sofort. Ein Titel, der noch lädt, startet von selbst.",
+      "version": "0.42.70"
     }
   ]
 }
