@@ -238,7 +238,9 @@ fn erledigt_speichern(data_dir: &Path, e: &HashSet<String>) {
         .map_err(|e| e.to_string())
         .and_then(|t| {
             std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
-            std::fs::write(data_dir.join(ERLEDIGT_DATEI), t).map_err(|e| e.to_string())
+            // Zwischendatei und umbenennen: Ein Absturz beim Schreiben löscht die Liste nicht.
+            woa_model::store::write_atomic(&data_dir.join(ERLEDIGT_DATEI), t.as_bytes())
+                .map_err(|e| e.to_string())
         });
     if let Err(e) = r {
         tracing::warn!(error = %e, "checklist: done list not saved");

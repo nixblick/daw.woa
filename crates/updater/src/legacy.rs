@@ -136,17 +136,31 @@ pub fn retire_per_machine(data_dir: &std::path::Path) {
     if codes.is_empty() {
         return;
     }
-    let _ = std::fs::create_dir_all(data_dir);
-    if let Err(e) = std::fs::write(&marker, version) {
-        tracing::warn!(error = %e, "marker not written");
-    }
+    let mut started = false;
     for code in codes {
         tracing::info!(%code, "removing per-machine installation");
-        if let Err(e) = Command::new("msiexec")
+        match Command::new("msiexec")
             .args(["/x", code.as_str(), "/passive", "/norestart"])
             .spawn()
         {
-            tracing::warn!(error = %e, "msiexec /x not started");
+            Ok(mut child) => {
+                started = true;
+                // Ergebnis nur ins Log (1602 = Nachfrage abgelehnt).
+                std::thread::spawn(move || match child.wait() {
+                    Ok(s) if s.success() => tracing::info!("per-machine installation removed"),
+                    Ok(s) => tracing::warn!(code = ?s.code(), "msiexec /x failed"),
+                    Err(e) => tracing::warn!(error = %e, "msiexec /x lost"),
+                });
+            }
+            Err(e) => tracing::warn!(error = %e, "msiexec /x not started"),
+        }
+    }
+    // Erst merken, wenn Windows wirklich gefragt hat. Lehnt der Nutzer ab, bleibt es bei
+    // einmal je Version, statt bei jedem Start wieder zu fragen.
+    if started {
+        let _ = std::fs::create_dir_all(data_dir);
+        if let Err(e) = std::fs::write(&marker, version) {
+            tracing::warn!(error = %e, "marker not written");
         }
     }
 }

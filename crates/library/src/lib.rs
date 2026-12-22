@@ -522,10 +522,13 @@ impl Library {
         for v in current..target.min(SCHEMA_VERSION) {
             let script = MIGRATIONS[v as usize];
             tracing::info!(from = v, to = v + 1, "library migration");
-            self.conn.execute_batch(&format!(
-                "BEGIN IMMEDIATE;\n{script}\nPRAGMA user_version = {};\nCOMMIT;",
-                v + 1
-            ))?;
+            // Scheitert ein Schritt, rollt `transaction` ihn ganz zurück; sonst bliebe die
+            // Verbindung in einer halben Migration und hielte die Schreibsperre.
+            self.transaction(|l| {
+                l.conn
+                    .execute_batch(&format!("{script}\nPRAGMA user_version = {};", v + 1))?;
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -1118,6 +1121,24 @@ mod tests {
         let lib = Library::open(&db).unwrap();
         assert_eq!(lib.count().unwrap(), 1);
         assert_eq!(lib.get(r[0].id).unwrap().unwrap().tags, ["alt"]);
+    }
+
+    /// Scheitert ein Schritt, ist nichts davon übrig und die Verbindung wieder frei.
+    #[test]
+    fn failed_migration_is_rolled_back() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(V1).unwrap();
+        // Der erste Schritt klappt, der zweite trifft auf eine kaputte Datenbank.
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        let lib = Library { conn };
+        lib.migrate(6).unwrap();
+        lib.conn
+            .execute_batch("ALTER TABLE tracks ADD COLUMN vocal_start REAL;")
+            .unwrap();
+        assert!(lib.migrate(SCHEMA_VERSION).is_err());
+        assert!(lib.conn.is_autocommit(), "Transaktion blieb offen");
+        assert_eq!(lib.schema_version().unwrap(), 6);
+        lib.transaction(|_| Ok(())).unwrap();
     }
 
     #[test]
