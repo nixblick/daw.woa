@@ -791,10 +791,15 @@ fn cart_wall(dir: &Path) -> (Controller, Mixer) {
     (c, m)
 }
 
-/// Fertig dekodiert, wie es der Cart-Thread der Station liefert.
+/// Fertiger Ton, wie ihn der Cart-Thread der Station liefert. Nicht hier dekodiert: Auf einem
+/// langsamen Rechner dauerte das länger als die 3 s, die ein gedrücktes Cart wartet.
 fn deliver(c: &mut Controller, job: (usize, PathBuf)) {
-    let r = woa_radio::audio::load_stereo(&job.1, SR).map(|s| (s, None));
-    c.cart_decoded(job.0, &job.1, r);
+    let one = vec![0.2f32; SR as usize];
+    let s = woa_radio::audio::Stereo {
+        left: one.clone(),
+        right: one,
+    };
+    c.cart_decoded(job.0, &job.1, Ok((s, None)));
 }
 
 #[test]
