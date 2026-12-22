@@ -84,7 +84,7 @@ impl StreamStatus {
 
     /// Frisch geschrieben und nicht beendet.
     pub fn is_running(&self, now_unix: u64) -> bool {
-        self.connection != "beendet" && now_unix.saturating_sub(self.updated_unix) <= STALE_SECONDS
+        self.connection != "beendet" && now_unix.abs_diff(self.updated_unix) <= STALE_SECONDS
     }
 
     /// Verständliche Fehlerzeile, z. B. „Server nicht erreichbar (Port 8001 zu?), neuer

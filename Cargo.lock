@@ -7612,6 +7612,9 @@ dependencies = [
 name = "woa-streamd"
 version = "0.42.70"
 dependencies = [
+ "rtrb",
+ "serde_json",
+ "tempfile",
  "tracing",
  "woa-radio",
  "woa-stream",

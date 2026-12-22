@@ -116,7 +116,7 @@ Im Radio-Modus gibt es den Knopf **„Auf Sendung“**:
 
 - Er startet woa-streamd abgelöst, in einer eigenen Prozessgruppe, und hängt den Sendemix an.
 - Daneben zeigt eine Zeile den Zustand: verbunden, verbinde neu oder Notfall-Playlist, dazu Hörer, Bitrate und Dauer.
-- Endet woa-streamd mitten in der Sendung, startet ihn die Oberfläche nach 2 s neu (weitere Versuche nach 5, 10 und je 20 s).
+- Endet woa-streamd mitten in der Sendung, startet ihn die Oberfläche sofort neu (weitere Versuche nach 5, 10 und je 20 s). Hat sie ihn nicht selbst gestartet, merkt sie es nach etwa 7 s an der alten Status-Datei. Endet er schon beim Start mit einem Grund (kein Server, kein Kennwort), bleibt es bei der Meldung.
 - **„Sendung beenden“** meldet ab und beendet woa-streamd.
 - Schließt man nur das Fenster oder stürzt WOA ab, läuft die Sendung weiter. Beim nächsten Start hängt sich WOA wieder an.
 

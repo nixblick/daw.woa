@@ -97,6 +97,10 @@ impl WoaApp {
     /// startet die neue Version nach der Installation selbst (`RESTARTWOA=1`).
     #[cfg(windows)]
     pub(super) fn update_install(&mut self, ctx: &egui::Context, msi: &std::path::Path) {
+        // Während des Downloads auf Sendung gegangen: Die alte Antwort gilt nicht mehr.
+        if self.on_air() {
+            self.exit.reset();
+        }
         // Während des Downloads geändert: dieselbe Frage; die Antwort installiert dann.
         if !self.exit.request(
             crate::exit::ExitReason::Update,
@@ -233,25 +237,33 @@ impl WoaApp {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 if on_air {
-                    ui.label(
-                        "Die Sendung läuft. Ohne WOA hören deine Hörer nur noch die                          Notfall-Playlist.",
-                    );
+                    ui.label(match reason {
+                        ExitReason::Quit => {
+                            "Die Sendung läuft. Ohne WOA hören deine Hörer nur noch die Notfall-Playlist."
+                        }
+                        ExitReason::Update => {
+                            "Die Sendung läuft. Beende sie erst, dann lässt sich das Update installieren."
+                        }
+                    });
                 }
                 // Während der Frage gespeichert oder nur wegen der Sendung gefragt.
                 if dirty {
                     ui.label(text);
                 }
                 ui.horizontal(|ui| {
-                    if dirty && ui.button(save_label).clicked() {
-                        choice = Some(Choice::Save);
-                    }
-                    let go = if dirty {
-                        "Nicht speichern"
-                    } else {
-                        "Trotzdem beenden"
-                    };
-                    if ui.button(go).clicked() {
-                        choice = Some(Choice::Discard);
+                    // Das Update ersetzt auch den Sendeprozess: nie während der Sendung.
+                    if !(on_air && reason == ExitReason::Update) {
+                        if dirty && ui.button(save_label).clicked() {
+                            choice = Some(Choice::Save);
+                        }
+                        let go = match (dirty, reason) {
+                            (true, _) => "Nicht speichern",
+                            (false, ExitReason::Quit) => "Trotzdem beenden",
+                            (false, ExitReason::Update) => "Jetzt installieren",
+                        };
+                        if ui.button(go).clicked() {
+                            choice = Some(Choice::Discard);
+                        }
                     }
                     if ui.button("Abbrechen").clicked() {
                         choice = Some(Choice::Cancel);
@@ -269,6 +281,10 @@ impl WoaApp {
         };
         if choice == Choice::Save {
             self.save();
+        }
+        if choice == Choice::Cancel && reason == ExitReason::Update {
+            // Sonst drehte sich in der Kopfleiste „Wird geladen“ ohne Knopf weiter.
+            self.update.back_to_available();
         }
         let clean = !self.state.session().is_dirty();
         if choice == Choice::Save && !clean {

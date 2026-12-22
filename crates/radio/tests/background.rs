@@ -708,7 +708,7 @@ fn until_with_carts(
     c: &mut Controller,
     m: &mut Mixer,
     what: &str,
-    mut done: impl FnMut(&Controller) -> bool,
+    mut done: impl FnMut(&mut Controller) -> bool,
 ) {
     let t0 = Instant::now();
     while !done(c) {
@@ -755,13 +755,25 @@ fn pressing_start_deck_or_cart_never_decodes_on_the_control_thread() {
     c.start();
     c.deck_load(0, files[4].clone(), Cues::default()).unwrap();
     c.deck_play(0);
-    until_with_carts(&mut c, &mut m, "alles läuft", |c| {
-        c.carts_playing(0) == 0b11
-            && current(c) != NONE
-            && c.status().deck_state[0].load(Ordering::Acquire) == DECK_PLAYING
+    // Jedes für sich: Auf einem langsamen Rechner ist das erste schon zu Ende, bevor das letzte
+    // geladen ist.
+    let (mut carts, mut deck, mut title, mut jump) = ([false; 2], false, false, false);
+    until_with_carts(&mut c, &mut m, "alles lief", |c| {
+        for (i, seen) in carts.iter_mut().enumerate() {
+            *seen |= c.carts_playing(0) & (1 << i) != 0;
+            // Länger als 3 s geladen: WOA bittet um einen neuen Druck.
+            if !*seen && !c.cart_loading(i) {
+                c.trigger_cart(i);
+            }
+        }
+        deck |= c.status().deck_state[0].load(Ordering::Acquire) == DECK_PLAYING;
+        if !title && current(c) != NONE {
+            title = true;
+            c.start_or_next();
+        }
+        jump |= c.current_index() == Some(1);
+        carts == [true; 2] && deck && title && jump
     });
-    c.start_or_next();
-    until_with_carts(&mut c, &mut m, "Sprung", |c| c.current_index() == Some(1));
     assert_eq!(own_loads(), before, "der Control-Thread hat selbst gelesen");
 }
 
@@ -859,6 +871,13 @@ fn deck_takes_over_as_soon_as_it_is_loaded() {
         .unwrap();
     c.deck_take_over(0, false).unwrap();
     assert!(c.deck_armed(0) && c.is_running());
+    // Ohne Mixer-Takt laden: Sonst wäre die Playlist auf einem langsamen Rechner vorher zu Ende.
+    let t0 = Instant::now();
+    while c.deck_armed(0) {
+        assert!(t0.elapsed().as_secs() < 90, "nie geladen");
+        c.load_next_deck();
+        std::thread::sleep(Duration::from_millis(1));
+    }
     until(&mut c, &mut m, None, "abgelöst", |c| {
         c.status().deck_state[0].load(Ordering::Acquire) == DECK_PLAYING
     });
