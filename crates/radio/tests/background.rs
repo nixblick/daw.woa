@@ -400,3 +400,135 @@ fn title_with_a_voice_track_is_queued_in_the_background() {
         current(c) == second
     });
 }
+
+/// Taktet Controller und Mixer `seconds` lang ohne Pause; `now` läuft mit.
+fn play_for(c: &mut Controller, m: &mut Mixer, now: &mut f64, seconds: f64) {
+    let end = *now + seconds;
+    while *now < end {
+        step(c, m, Some(*now));
+        *now += BLOCK as f64 / f64::from(SR);
+    }
+}
+
+/// Sendung mit hartem Event: eingeplant, dann über die Zeit hinweg pausiert oder gestoppt. Es
+/// gilt als verpasst und bleibt nicht als stummer Eintrag liegen (Review 22.12.2026).
+#[test]
+fn missed_hard_event_leaves_no_silent_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "a.wav", 14.0);
+    let b = tone(dir.path(), "b.wav", 10.0);
+    let ev = tone(dir.path(), "event.wav", 2.0);
+    for stop in [false, true] {
+        let (mut c, mut m) = live(&[&a, &b]);
+        with_event(&mut c, &ev, Timing::Hard);
+        let hour = (T0 + 3600) as f64;
+        let mut now = hour - 12.0;
+        c.pump_at(now);
+        c.start();
+        until(&mut c, &mut m, Some(now), "Event eingeplant", |c| {
+            current(c) != NONE && c.show().playlist.iter().any(|e| e.path == ev)
+        });
+        play_for(&mut c, &mut m, &mut now, 2.0);
+        if stop {
+            c.stop()
+        } else {
+            c.pause()
+        }
+        now = hour + 0.5;
+        play_for(&mut c, &mut m, &mut now, 0.5);
+        assert_eq!(c.events_missed(), 1, "stop={stop}");
+        assert!(
+            c.show().playlist.iter().all(|e| e.path != ev),
+            "stop={stop}"
+        );
+        c.play();
+        let last = c.show().playlist[1].uid;
+        // Der zweite Titel kommt: Früher blieb die Sendung vor dem Event still stehen.
+        let end = now + 20.0;
+        while current(&c) != last {
+            assert!(now < end, "stop={stop}: Sendung steht still");
+            play_for(&mut c, &mut m, &mut now, 0.1);
+        }
+    }
+}
+
+/// Bringt eine Sendung in die stille Lücke: Titel 1 ist aus, der lange Titel danach lädt.
+fn held(dir: &Path, more: &[&PathBuf]) -> (Controller, Mixer) {
+    let a = tone(dir, "kurz.wav", 1.0);
+    let (mut c, mut m) = live(&[&a]);
+    c.start();
+    until(&mut c, &mut m, None, "erster Titel", |c| current(c) != NONE);
+    while c.remaining_title() > 0.05 {
+        step(&mut c, &mut m, None);
+    }
+    c.add(
+        &more.iter().map(|p| p.to_path_buf()).collect::<Vec<_>>(),
+        None,
+    );
+    let mut n = 0;
+    while !c.holding() {
+        step(&mut c, &mut m, None);
+        n += 1;
+        assert!(n < 200, "keine Lücke");
+    }
+    (c, m)
+}
+
+/// Ein Deck löst die still wartende Playlist ab: Der Titel startet nicht unter dem Deck, und
+/// „Start“ beginnt danach mit ihm.
+#[test]
+fn deck_taking_over_in_the_gap_stops_the_waiting_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = tone(dir.path(), "lang.wav", LONG);
+    let d = tone(dir.path(), "deck.wav", 20.0);
+    let (mut c, mut m) = held(dir.path(), &[&b]);
+    c.set_background_loading(false);
+    c.deck_load(0, d, woa_radio::Cues::default()).unwrap();
+    c.set_background_loading(true);
+    c.deck_take_over(0, true).unwrap();
+    assert!(!c.is_running());
+    until(&mut c, &mut m, None, "b gelesen", |c| c.is_preloaded(1));
+    for _ in 0..50 {
+        step(&mut c, &mut m, None);
+        assert_eq!(current(&c), NONE, "Playlist läuft unter dem Deck");
+    }
+    assert_eq!(c.cue_index(), 1);
+}
+
+/// Wird der erwartete Titel in der Lücke gelöscht, geht es mit dem danach weiter.
+#[test]
+fn removing_the_awaited_title_goes_on_with_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = tone(dir.path(), "lang.wav", LONG);
+    let d = tone(dir.path(), "danach.wav", 3.0);
+    let (mut c, mut m) = held(dir.path(), &[&b, &d]);
+    let next = c.show().playlist[2].uid;
+    c.remove(1);
+    until(&mut c, &mut m, None, "Titel danach", |c| current(c) == next);
+    assert!(c.is_running());
+}
+
+/// „Weiter“ ohne Auto-Weiter auf eine lange Datei, und der laufende Titel endet vorher: Der
+/// gewählte Titel kommt trotzdem, wie angekündigt.
+#[test]
+fn waiting_jump_survives_the_end_of_the_running_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "kurz.wav", 1.0);
+    let b = tone(dir.path(), "lang.wav", LONG);
+    let (mut c, mut m) = live(&[&a]);
+    c.set_auto_next(false);
+    c.start();
+    until(&mut c, &mut m, None, "erster Titel", |c| current(c) != NONE);
+    while c.remaining_title() > 0.05 {
+        step(&mut c, &mut m, None);
+    }
+    c.add(&[b], None);
+    let want = c.show().playlist[1].uid;
+    c.start_or_next();
+    let mut gap = false;
+    until(&mut c, &mut m, None, "gewählter Titel", |c| {
+        gap |= current(c) == NONE;
+        current(c) == want
+    });
+    assert!(gap, "b war schneller da als gedacht, Test prüft nichts");
+}

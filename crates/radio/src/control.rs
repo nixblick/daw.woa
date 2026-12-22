@@ -262,6 +262,8 @@ pub struct Controller {
     /// Nächster Titel, auf dessen Datei die laufende Sendung wartet (Kennung) und ob das
     /// schon gemeldet ist. Läuft der Titel davor aus, endet die Sendung deshalb nicht.
     awaiting: Option<(u32, bool)>,
+    /// Der erwartete Titel ist ein Sprungziel von Hand: gilt auch ohne Auto-Weiter.
+    jump_awaited: Option<u32>,
     /// Bei Zufall: der gewählte nächste Titel, solange er lädt (sonst würfelte jeder Takt neu).
     next_pick: Option<u32>,
     /// Seit wann die Sendung still auf den nächsten Titel wartet, und wie oft das vorkam.
@@ -432,6 +434,7 @@ impl Controller {
             voice_loader: Preloader::new(rate.max(1)),
             wanted: None,
             awaiting: None,
+            jump_awaited: None,
             next_pick: None,
             hold_since: None,
             holds: 0,
@@ -863,8 +866,15 @@ impl Controller {
         if index >= self.show.playlist.len() {
             return false;
         }
-        self.show.playlist.remove(index);
+        let gone = self.show.playlist.remove(index).uid;
         self.requeue();
+        // Genau auf diesen Titel wartet die stille Sendung: mit dem danach weiter.
+        if self.awaiting.is_some_and(|(u, _)| u == gone)
+            && self.show.auto_next
+            && !self.await_from(index)
+        {
+            self.awaiting = None;
+        }
         true
     }
 
@@ -1410,10 +1420,11 @@ impl Controller {
 
     /// Blendet die Musik aus und hält an. „Start“ beginnt danach mit dem Titel, der lief.
     pub fn stop(&mut self) {
+        let next = self.resume_index();
         self.cancel_waits();
         self.paused = None;
         self.resume_at = None;
-        if let Some(i) = self.current_index() {
+        if let Some(i) = next {
             self.set_cue(i);
         }
         self.running = false;
@@ -1432,10 +1443,11 @@ impl Controller {
     /// Dauer aus und stoppt wie [`Self::stop`]; ein zweiter Druck während der Blende stoppt
     /// sofort.
     pub fn fade_music(&mut self) {
+        let next = self.resume_index();
         self.cancel_waits();
         self.paused = None;
         self.resume_at = None;
-        if let Some(i) = self.current_index() {
+        if let Some(i) = next {
             self.set_cue(i);
         }
         self.running = false;
@@ -1468,10 +1480,11 @@ impl Controller {
     /// aus (Agent; die Taste im Sende-Deck nimmt [`Self::fade_music`]).
     pub fn fade_all(&mut self) {
         self.deck_armed = [false; crate::DECKS];
+        let next = self.resume_index();
         self.cancel_waits();
         self.paused = None;
         self.resume_at = None;
-        if let Some(i) = self.current_index() {
+        if let Some(i) = next {
             self.set_cue(i);
         }
         self.running = false;
@@ -1503,6 +1516,12 @@ impl Controller {
     /// [`Cmd::PauseFade`]).
     fn pause_with(&mut self, cmd: Cmd) {
         let cur = self.status.current.load(Ordering::Acquire);
+        if self.running && cur == NONE && self.awaiting.is_some() {
+            // Die Sendung wartet still auf den nächsten Titel: Er darf nicht unter das Deck
+            // starten, das sie gerade ablöst. „Start“ und „Zurück“ beginnen mit ihm.
+            self.stop();
+            return;
+        }
         if !self.running || cur == NONE {
             return;
         }
@@ -1758,11 +1777,21 @@ impl Controller {
                 .is_none_or(|e| self.preload.is_ready(&e.path) || is_quick(&e.path))
     }
 
+    /// Titel, mit dem es nach einem Halt weitergeht: der laufende, sonst der, auf den die
+    /// stille Sendung gerade wartet.
+    fn resume_index(&self) -> Option<usize> {
+        self.current_index().or_else(|| {
+            let (uid, _) = self.awaiting.filter(|_| self.running)?;
+            self.index_of(uid)
+        })
+    }
+
     /// Vergisst, worauf die Playlist wartet. Vorgemerkte Decks bleiben: Sie gehören zu ihrer
     /// eigenen Taste.
     fn cancel_waits(&mut self) {
         self.wanted = None;
         self.awaiting = None;
+        self.jump_awaited = None;
         self.next_pick = None;
         self.hold_over();
     }
@@ -1828,7 +1857,9 @@ impl Controller {
             }
             Some(Wanted::Jump { to, from }) => {
                 let cur = self.status.current.load(Ordering::Acquire);
-                let Some(i) = self.index_of(to).filter(|_| self.running && cur == from) else {
+                // Inzwischen von selbst dort angekommen, gestoppt oder Titel entfernt.
+                let there = cur == to && from != to;
+                let Some(i) = self.index_of(to).filter(|_| self.running && !there) else {
                     self.wanted = None;
                     return;
                 };
@@ -1840,19 +1871,37 @@ impl Controller {
         }
     }
 
+    /// Wartet auf den ersten brauchbaren Titel ab `from`; `false`, wenn es keinen gibt.
+    fn await_from(&mut self, from: usize) -> bool {
+        let next = self
+            .candidates(from.checked_sub(1), from, false)
+            .into_iter()
+            .map(|k| self.show.playlist[k].uid)
+            .find(|u| !self.failed.contains(u));
+        self.awaiting = next.map(|u| (u, false));
+        next.is_some()
+    }
+
     /// Der letzte Titel ist aus, der nächste lädt noch: Sendung halten und ihn bringen, sobald
     /// er da ist. `false`, wenn es nichts zu erwarten gibt (dann endet die Sendung).
     fn hold_for_awaited(&mut self) -> bool {
         let Some((uid, said)) = self.awaiting else {
             return false;
         };
-        let Some(i) = self.index_of(uid).filter(|_| self.show.auto_next) else {
+        let jump = self.jump_awaited == Some(uid);
+        let Some(i) = self.index_of(uid).filter(|_| self.show.auto_next || jump) else {
+            // Titel entfernt oder andere Playlist gewählt: mit dem weiter, was jetzt dran ist.
+            let from = self.cue_index();
             self.awaiting = None;
+            if self.show.auto_next && self.await_from(from) {
+                return true;
+            }
             self.hold_over();
             return false;
         };
         if self.title_ready(i) {
             self.awaiting = None;
+            self.jump_awaited = None;
             self.next_pick = None;
             self.hold_over();
             if self.queue_index(i) {
@@ -1863,14 +1912,7 @@ impl Controller {
             }
             self.failed.push(uid);
             // Kaputt: mit dem Titel danach weiter.
-            let failed = self.failed.clone();
-            let next = self
-                .candidates(Some(i), i + 1, false)
-                .into_iter()
-                .map(|k| self.show.playlist[k].uid)
-                .find(|u| !failed.contains(u));
-            self.awaiting = next.map(|u| (u, false));
-            return next.is_some();
+            return self.await_from(i + 1);
         }
         if !said {
             self.awaiting = Some((uid, true));
@@ -2841,6 +2883,15 @@ impl Controller {
             Some(i) => i + 1,
             None if cur == NONE => {
                 if self.status.playing.load(Ordering::Acquire) {
+                    if let Some(Wanted::Jump { to, .. }) = self.wanted
+                        && self.index_of(to).is_some()
+                    {
+                        // Ein Sprung wartet noch auf seine Datei, und der Titel davor ist aus:
+                        // Die Sendung wartet auf ihn, auch ohne Auto-Weiter.
+                        self.wanted = None;
+                        self.awaiting = Some((to, false));
+                        self.jump_awaited = Some(to);
+                    }
                     if self.hold_for_awaited() {
                         return;
                     }
@@ -3430,8 +3481,28 @@ impl Controller {
         self.event_runs.retain(|u, r| !r.started || *u == cur);
         let mut keep: Vec<u32> = self.event_runs.values().map(|r| r.id).collect();
         keep.extend(self.events.waiting_ids());
+        keep.extend(self.event_waiting.iter().map(|w| w.id));
         self.event_files.retain(|id, _| keep.contains(id));
-        self.event_wait_tick(now);
+        self.event_wait_tick(now, on_air);
+        // Ein hartes Event, dessen Zeit ohne Start verstrichen ist (gestoppt, pausiert, von Hand
+        // gelöscht), darf nicht liegen bleiben: Es beginnt nie von selbst, und die Sendung
+        // stünde an seiner Stelle still.
+        let stale: Vec<(u32, i64)> = self
+            .event_runs
+            .iter()
+            .filter(|(u, r)| {
+                r.hard
+                    && !r.started
+                    && **u != cur
+                    && now - r.at as f64 > crate::events::HARD_MAX_LATE + 5.0
+            })
+            .map(|(u, r)| (*u, r.at))
+            .collect();
+        for (uid, at) in stale {
+            if let Some(name) = self.drop_event(uid) {
+                self.event_missed(&name, at, "Sendung lief nicht");
+            }
+        }
 
         for a in self.events.tick(now, on_air) {
             match a {
@@ -3448,19 +3519,55 @@ impl Controller {
                         .table()
                         .get(id)
                         .map_or_else(|| id.to_string(), |e| e.name.clone());
-                    self.events_missed += 1;
                     let why = match why {
                         MissedWhy::NotOnAir => "Sendung lief nicht".to_string(),
                         MissedWhy::TooLate(s) => format!("{s:.0} s zu spät erkannt"),
                     };
-                    tracing::warn!(art = "radio.event_missed", event = %name, at, %why, "time event missed");
-                    self.say(
-                        codes::MSG_EVENT_MISSED,
-                        format!("Event „{name}“ verpasst: {why}"),
-                    );
+                    self.event_missed(&name, at, &why);
+                    self.event_waiting.retain(|w| w.id != id);
+                    if let Some(uid) = self.event_uid(id, at).filter(|u| *u != cur) {
+                        self.drop_event(uid);
+                    }
                 }
             }
         }
+    }
+
+    fn event_missed(&mut self, name: &str, at: i64, why: &str) {
+        self.events_missed += 1;
+        tracing::warn!(art = "radio.event_missed", event = %name, at, %why, "time event missed");
+        self.say(
+            codes::MSG_EVENT_MISSED,
+            format!("Event „{name}“ verpasst: {why}"),
+        );
+    }
+
+    /// Nimmt ein nicht gestartetes Event wieder aus Playlist und Mixer. Liefert seinen Namen,
+    /// wenn es noch in der Playlist stand.
+    fn drop_event(&mut self, uid: u32) -> Option<String> {
+        let run = self.event_runs.remove(&uid)?;
+        // Ein alter Startbefehl ließe das nächste harte Event zu früh los. Liegt schon eins
+        // bereit, gehört der Startbefehl ihm.
+        let other = self
+            .pending
+            .is_some_and(|p| self.event_runs.get(&p).is_some_and(|r| r.hard));
+        if !other {
+            self.send(Cmd::ClearStartAt);
+        }
+        let i = self.index_of(uid);
+        if let Some(i) = i {
+            self.show.playlist.remove(i);
+            if self.cue == Some(uid) {
+                self.set_cue(i);
+            }
+        }
+        if self.pending == Some(uid) {
+            // Auch pausiert: Sonst wartet der Mixer nach „Weiter“ auf dieses Event.
+            self.send(Cmd::ClearNext);
+            self.pending = None;
+            self.next_pick = None;
+        }
+        i.map(|_| run.name)
     }
 
     fn event_predecode(&mut self, id: u32, at: i64, hard: bool, now: f64) {
@@ -3505,7 +3612,7 @@ impl Controller {
 
     /// Setzt Events ein, deren Datei der Hintergrund-Thread fertig gelesen hat. War ihre Zeit
     /// schon da, lösen sie jetzt aus, außer ein hartes Event käme zu spät.
-    fn event_wait_tick(&mut self, now: f64) {
+    fn event_wait_tick(&mut self, now: f64, on_air: bool) {
         for w in std::mem::take(&mut self.event_waiting) {
             let Some(ev) = self.events.table().get(w.id).cloned() else {
                 continue;
@@ -3533,7 +3640,9 @@ impl Controller {
                     };
                     let sh = Shared::new(&self.collector.handle(), p.stereo);
                     self.event_files.insert(w.id, (sh, p.measured));
-                    if w.due {
+                    if w.due && !on_air {
+                        self.event_missed(&ev.name, w.at, "Sendung lief nicht");
+                    } else if w.due {
                         self.event_fire(w.id, w.at, w.hard, (w.at as f64 - now).max(0.0));
                     } else {
                         self.event_plan(w.id, w.at, w.hard, now);
@@ -3580,22 +3689,24 @@ impl Controller {
             }
             return;
         }
-        let Some(cur) = self.current_index() else {
-            return;
-        };
+        // Gleich hinter den laufenden Titel; steht der nicht mehr in der Playlist, dorthin, wo
+        // sie weitergeht.
+        let slot = self
+            .current_index()
+            .map_or_else(|| self.cue_index(), |c| c + 1);
         let uid = match self.event_uid(id, at) {
             Some(u) => u,
-            None => match self.insert_event(id, at, hard, cur + 1) {
+            None => match self.insert_event(id, at, hard, slot) {
                 Some(u) => u,
                 None => return,
             },
         };
         // Das Event muss das nächste sein: gleich hinter den laufenden Titel.
         if let Some(i) = self.index_of(uid)
-            && i != cur + 1
+            && i != slot
         {
             let e = self.show.playlist.remove(i);
-            let to = (cur + 1).min(self.show.playlist.len());
+            let to = slot.min(self.show.playlist.len());
             self.show.playlist.insert(to, e);
         }
         if self.pending != Some(uid) {

@@ -75,6 +75,14 @@ impl Controller {
             *seen = self.status.party_done[s].load(Ordering::Acquire);
         }
         self.duo = Some(duo);
+        // Wartet die Playlist noch auf eine Datei, darf der Titel nicht unter den Party-Decks
+        // loslaufen; er kommt auf die linke Seite.
+        let cur = self.status.current.load(Ordering::Acquire);
+        if self.running && cur == NONE && self.awaiting.is_some() {
+            self.stop();
+        } else {
+            self.wanted = None;
+        }
         // Was gerade läuft bzw. pausiert ist, und an welcher Stelle.
         let cur = self.status.current.load(Ordering::Acquire);
         let take = if let Some((uid, pos, _)) = self.paused {
