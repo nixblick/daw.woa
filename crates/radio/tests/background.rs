@@ -568,11 +568,11 @@ fn hard_event_is_on_time_with_shuffle_repeat_and_next() {
     let a = tone(dir.path(), "a.wav", 40.0);
     let b = tone(dir.path(), "b.wav", 40.0);
     let ev = tone(dir.path(), "event.wav", 2.0);
-    for case in ["zufall", "titel", "weiter"] {
+    for case in ["zufall", "titel", "weiter", "titel+weiter", "vorspulen"] {
         let (mut c, mut m) = live(&[&a, &b, &a]);
         match case {
             "zufall" => c.set_shuffle(true),
-            "titel" => c.set_repeat(woa_radio::control::Repeat::One),
+            "titel" | "titel+weiter" => c.set_repeat(woa_radio::control::Repeat::One),
             _ => {}
         }
         with_event(&mut c, &ev, Timing::Hard);
@@ -584,7 +584,16 @@ fn hard_event_is_on_time_with_shuffle_repeat_and_next() {
             current(c) != NONE && c.show().playlist.iter().any(|e| e.path == ev)
         });
         play_for(&mut c, &mut m, &mut now, 1.0);
-        if case == "weiter" {
+        if case == "vorspulen" {
+            // Der Titel endet weit vor dem Event: Der nächste füllt die Zeit.
+            let first = current(&c);
+            c.seek(c.remaining_title() - 1.0);
+            until(&mut c, &mut m, Some(now), "Titel nach dem Vorspulen", |c| {
+                ![NONE, first].contains(&current(c))
+            });
+            assert!(c.on_air());
+        }
+        if case.ends_with("weiter") {
             let first = current(&c);
             c.start_or_next();
             until(&mut c, &mut m, Some(now), "Titel nach Weiter", |c| {

@@ -342,6 +342,8 @@ struct EventRun {
     name: String,
     at: i64,
     hard: bool,
+    /// Ausgelöst: Es kommt als Nächstes. Vorher ist es nur eingeplant und hält nichts auf.
+    fired: bool,
     started: bool,
 }
 
@@ -1225,12 +1227,32 @@ impl Controller {
         x
     }
 
+    /// Hartes Event, das eingeplant ist, aber noch nicht ausgelöst hat: Die Playlist geht
+    /// daran vorbei, bis seine Zeit kommt.
+    fn event_planned(&self, uid: u32) -> bool {
+        self.event_runs
+            .get(&uid)
+            .is_some_and(|r| r.hard && !r.fired && !r.started)
+    }
+
+    /// Nächster Musiktitel nach `i`, ohne eingeplante Events.
+    fn next_title(&self, i: usize) -> Option<usize> {
+        let mut k = self.show.next_music(i)?;
+        while self.event_planned(self.show.playlist[k].uid) {
+            k = self.show.next_music(k)?;
+        }
+        Some(k)
+    }
+
     /// Titel, die als Nächstes infrage kommen, in Reihenfolge der Wahl (nur Musik, keine
     /// Voice-Tracks). `after`: erster Index der normalen Reihenfolge. `honor_one`: bei
     /// „Titel wiederholen“ kommt zuerst derselbe Titel (aus bei „Weiter“).
     fn candidates(&mut self, cur: Option<usize>, after: usize, honor_one: bool) -> Vec<usize> {
         let n = self.show.playlist.len();
-        let music = |s: &Self, i: usize| s.show.playlist[i].voice.is_none();
+        let music = |s: &Self, i: usize| {
+            let e = &s.show.playlist[i];
+            e.voice.is_none() && !s.event_planned(e.uid)
+        };
         let mut out = Vec::new();
         if honor_one
             && self.repeat == Repeat::One
@@ -1358,7 +1380,7 @@ impl Controller {
             }
             if !self.show.auto_next {
                 // Nichts bereitgelegt: den nächsten Titel holen und überblenden.
-                match self.current_index().and_then(|i| self.show.next_music(i)) {
+                match self.current_index().and_then(|i| self.next_title(i)) {
                     Some(t) => self.jump_to(t),
                     None => self.stop(),
                 }
@@ -1371,15 +1393,12 @@ impl Controller {
                 self.jump_to(i);
                 return;
             }
-            // Ein hartes Event liegt bereit und wartet auf seine Zeit: „Weiter“ blendete ins
-            // Leere. Den Titel dahinter nehmen, das Event kommt trotzdem pünktlich.
-            if let Some(i) = self
+            // Ein hartes Event ist in weniger als einer Sekunde dran: Es kommt von selbst,
+            // „Weiter“ blendete bis dahin in die Stille.
+            if self
                 .pending
-                .filter(|p| self.event_runs.get(p).is_some_and(|r| r.hard))
-                .and_then(|p| self.index_of(p))
-                && let Some(t) = self.candidates(Some(i), i + 1, false).into_iter().next()
+                .is_some_and(|p| self.event_runs.get(&p).is_some_and(|r| r.hard && r.fired))
             {
-                self.jump_to(t);
                 return;
             }
             // Ein früherer Sprung, der noch lädt, ist damit überholt.
@@ -1739,7 +1758,7 @@ impl Controller {
                     gain: db_to_gain(gain),
                     cues,
                     lead,
-                    hold: event.is_some_and(|r| r.hard),
+                    hold: event.is_some_and(|r| r.hard && r.fired),
                 });
                 self.pending = Some(uid);
                 self.pending_plays = self.status.plays.load(Ordering::Acquire);
@@ -2947,15 +2966,22 @@ impl Controller {
             // Ohne Auto-Weiter nichts bereitlegen: der nächste Titel wird Cue für „Play“.
             self.awaiting = None;
             if let Some(i) = cur_idx {
-                self.cue = self.show.next_music(i).map(|k| self.show.playlist[k].uid);
+                self.cue = self.next_title(i).map(|k| self.show.playlist[k].uid);
             }
             return;
         }
+        // Ein ausgelöstes Event geht vor, auch bei Zufall und nach jeder Änderung der Playlist.
+        let event = self
+            .event_runs
+            .iter()
+            .filter(|(u, r)| r.fired && !r.started && **u != cur && !self.failed.contains(u))
+            .find_map(|(u, _)| self.index_of(*u));
         // Eine gültige Zufallswahl bleibt stehen, bis ihre Datei gelesen ist.
-        let picked = self
-            .next_pick
-            .filter(|u| self.shuffle && !self.failed.contains(u))
-            .and_then(|u| self.index_of(u));
+        let picked = event.or_else(|| {
+            self.next_pick
+                .filter(|u| self.shuffle && !self.failed.contains(u))
+                .and_then(|u| self.index_of(u))
+        });
         let list = match picked {
             Some(i) => vec![i],
             None => self.candidates(cur_idx, after, true),
@@ -3448,6 +3474,7 @@ impl Controller {
                 name: ev.name,
                 at,
                 hard,
+                fired: false,
                 started: false,
             },
         );
@@ -3701,13 +3728,6 @@ impl Controller {
         if hard && self.event_uid(id, at).is_none() {
             let idx = self.hard_index(now, at);
             self.insert_event(id, at, true, idx);
-            if self
-                .pending
-                .and_then(|p| self.index_of(p))
-                .is_some_and(|i| i >= idx)
-            {
-                self.requeue();
-            }
             tracing::info!(event = %name, index = idx, "hard event planned");
         }
     }
@@ -3733,6 +3753,13 @@ impl Controller {
                 None => return,
             },
         };
+        if self.status.current.load(Ordering::Acquire) == uid {
+            // Von Hand schon vor seiner Zeit gestartet.
+            return;
+        }
+        if let Some(r) = self.event_runs.get_mut(&uid) {
+            r.fired = true;
+        }
         // Das Event muss das nächste sein: gleich hinter den laufenden Titel.
         if let Some(i) = self.index_of(uid)
             && i != slot
