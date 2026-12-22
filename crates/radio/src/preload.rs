@@ -18,6 +18,11 @@ const MAX_READY: usize = 3;
 /// (Thread hängt oder ist tot).
 const PENDING_MAX: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Liegt ein Auftrag so lange ohne Ergebnis, gilt der Thread als hängend oder tot: Ein neuer
+/// Auftrag ersetzt ihn (startet den Thread neu); beim zweiten Mal gilt die Datei als nicht
+/// lesbar, damit kein Deck für immer „lädt“ (Review 22.12.2026).
+const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Ein fertig dekodierter und gemessener Titel.
 pub struct Preloaded {
     pub stereo: Stereo,
@@ -28,7 +33,8 @@ pub struct Preloaded {
 }
 
 enum Slot {
-    Pending(Instant),
+    /// Seit wann, und wie oft schon angefordert.
+    Pending(Instant, u8),
     /// Nicht lesbar, mit Grund ([`Preloader::take_failed`]).
     Failed(String),
     Ready {
@@ -86,12 +92,25 @@ impl Preloader {
             let Ok(mut c) = self.cache.lock() else {
                 return;
             };
-            // Fertig oder in Arbeit: nichts tun. Ein alter Fehler wird neu versucht.
-            if matches!(
-                c.slots.get(path),
-                Some(Slot::Pending(_) | Slot::Ready { .. })
-            ) {
-                return;
+            // Fertig oder in Arbeit: nichts tun. Ein alter Fehler wird neu versucht, ein
+            // hängender Auftrag einmal neu gestellt.
+            let mut tries = 1u8;
+            match c.slots.get(path) {
+                Some(Slot::Ready { .. }) => return,
+                Some(Slot::Pending(t, _)) if t.elapsed() < STALE_AFTER => return,
+                Some(Slot::Pending(_, n)) if *n >= 2 => {
+                    c.slots.insert(
+                        path.to_path_buf(),
+                        Slot::Failed("Lesen abgebrochen (Datei zu groß oder beschädigt?)".into()),
+                    );
+                    return;
+                }
+                Some(Slot::Pending(_, n)) => {
+                    tries = n + 1;
+                    // Thread hängt oder ist tot: einen neuen starten.
+                    self.tx = None;
+                }
+                _ => {}
             }
             c.slots.remove(path);
             c.order.retain(|p| p != path);
@@ -102,7 +121,7 @@ impl Preloader {
                 c.slots.remove(&old);
             }
             c.slots
-                .insert(path.to_path_buf(), Slot::Pending(Instant::now()));
+                .insert(path.to_path_buf(), Slot::Pending(Instant::now(), tries));
             c.order.push(path.to_path_buf());
         }
         if self.tx.is_none() {
@@ -209,7 +228,7 @@ impl Preloader {
     /// der Aufrufer, statt selbst zu dekodieren und den Control-Thread zu blockieren.
     pub fn is_pending(&self, path: &Path) -> bool {
         self.cache.lock().is_ok_and(
-            |c| matches!(c.slots.get(path), Some(Slot::Pending(t)) if t.elapsed() < PENDING_MAX),
+            |c| matches!(c.slots.get(path), Some(Slot::Pending(t, _)) if t.elapsed() < PENDING_MAX),
         )
     }
 

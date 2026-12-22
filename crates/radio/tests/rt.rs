@@ -1006,3 +1006,30 @@ fn decks_load_in_the_background() {
     assert!(c.show().decks[2].is_none());
     assert!(c.take_message().is_some());
 }
+
+/// Review 22.12.2026: Ändert sich ein Deck von außen (radio.json), während WOA im Hintergrund
+/// lädt, darf das alte Deck nicht unter dem neuen Titel weiterspielen.
+#[test]
+fn deck_changed_outside_does_not_keep_the_old_buffer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.wav");
+    let b = tmp.path().join("b.wav");
+    write_tone(&a, 1.0, 0.0, 0.1);
+    write_tone(&b, 2.0, 0.0, 0.1);
+    let (mut c, _m) = Controller::new(RadioShow::default(), SR);
+    c.deck_load(0, a, woa_radio::Cues::default()).unwrap();
+    assert!(!c.deck_loading(0));
+    c.set_background_loading(true);
+    let mut show = c.show().clone();
+    show.decks[0] = Some(woa_radio::show::CartEntry::new(b));
+    c.replace_show(show);
+    assert!(c.deck_loading(0), "neue Datei lädt im Hintergrund");
+    c.deck_play(0);
+    // Das Deck ist leer, bis b geladen ist: nichts Altes läuft an.
+    let t0 = std::time::Instant::now();
+    while c.deck_loading(0) {
+        assert!(t0.elapsed().as_secs() < 20, "Deck nie geladen");
+        c.load_next_deck();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}

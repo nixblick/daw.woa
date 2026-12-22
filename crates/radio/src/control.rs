@@ -439,6 +439,11 @@ impl Controller {
     /// Nächstes Cart, das ein Hintergrund-Thread dekodieren soll (Platz, Pfad). Was im
     /// Zwischenspeicher liegt, wird gleich hier eingesetzt.
     pub fn take_cart_job(&mut self) -> Option<(usize, PathBuf)> {
+        // Einer nach dem anderen: Nach einem Satzwechsel kommen die Jingles des neuen Satzes
+        // als Nächste dran, statt hinter allen Aufträgen des alten zu warten.
+        if !self.cart_inflight.is_empty() {
+            return None;
+        }
         loop {
             // Kleinste Datei zuerst: Jingles sind gleich da, lange Musik kommt danach.
             let slot = self
@@ -622,6 +627,12 @@ impl Controller {
         for deck in 0..crate::DECKS {
             if old_decks.get(deck) != self.show.decks.get(deck) {
                 if defer && self.show.decks.get(deck).is_some_and(Option::is_some) {
+                    if self.background {
+                        // Das alte Deck nicht unter neuem Namen weiterspielen lassen.
+                        self.decks[deck] = None;
+                        self.send(Cmd::DeckEject(deck));
+                    }
+                    self.unloaded.retain(|u| *u != Unloaded::Deck(deck));
                     self.unloaded.push(Unloaded::Deck(deck));
                 } else {
                     self.load_deck(deck);

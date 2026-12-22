@@ -2427,7 +2427,9 @@ impl RadioDesk {
             }
             self.saved_at = now;
         }
-        if busy {
+        // Eigenes Schreiben läuft (auch eben erst gestartet): dann ist eine neue Uhrzeit
+        // der Datei unsere, nicht fremd.
+        if self.writer.as_ref().is_some_and(|w| w.busy) {
             return;
         }
         if check_now || now.duration_since(self.checked_at).as_secs() >= 2 {
@@ -2540,7 +2542,7 @@ impl RadioDesk {
         // Ein Schreiben im Hintergrund erst abschließen, sonst hielte es gleich die eigene
         // Datei für fremd.
         if self.writer.as_ref().is_some_and(|w| w.busy) {
-            self.poll_writer_for(Duration::from_secs(3));
+            self.poll_writer_for(Duration::from_secs(10));
         }
         let Some(st) = &self.station else { return };
         let show = st.show_synced(Duration::from_secs(1));

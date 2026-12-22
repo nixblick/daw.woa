@@ -216,6 +216,7 @@ impl CueEditor {
         AUTO_MARKERS
             .iter()
             .filter(|m| self.markers().contains(m))
+            .filter(|m| **m != Marker::Ramp || self.ramp_sure)
             .any(|m| m.get(&self.draft).is_none() && m.get(&self.auto).is_some())
     }
 
@@ -226,6 +227,8 @@ impl CueEditor {
         for m in AUTO_MARKERS
             .into_iter()
             .filter(|m| self.markers().contains(m))
+            // Eine unsichere Ramp nur über ihren eigenen Knopf, nicht im Paket.
+            .filter(|m| *m != Marker::Ramp || self.ramp_sure)
         {
             if m.get(&next).is_none() {
                 m.set(&mut next, m.get(&self.auto));
@@ -680,6 +683,35 @@ mod tests {
             w.write_sample((v * 32767.0) as i16).unwrap();
         }
         w.finalize().unwrap();
+    }
+
+    /// Eine unsichere Ramp setzt „Vorschlag einsetzen“ nicht mit (nur ihr eigener Knopf).
+    #[test]
+    fn unsure_ramp_is_not_filled_in_bulk() {
+        let mut ed = CueEditor::open(
+            0,
+            "/gibt/es/nicht.wav".into(),
+            "x".into(),
+            None,
+            Cues::default(),
+        );
+        let t0 = std::time::Instant::now();
+        while ed.loading.is_some() {
+            assert!(t0.elapsed().as_secs() < 30, "loading hangs");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            ed.poll();
+        }
+        ed.seconds = Some(60.0);
+        ed.auto = Cues {
+            ramp: Some(10.0),
+            ..Cues::default()
+        };
+        ed.ramp_sure = false;
+        assert!(!ed.can_fill_auto());
+        assert!(!ed.fill_auto());
+        ed.ramp_sure = true;
+        assert!(ed.fill_auto());
+        assert_eq!(ed.draft.ramp, Some(10.0));
     }
 
     #[test]
