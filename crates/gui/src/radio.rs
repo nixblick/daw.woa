@@ -2652,7 +2652,7 @@ impl RadioDesk {
     pub fn press(&mut self, t: Target) {
         match t {
             Target::Mic => self.toggle_mic(),
-            Target::StartNext => self.with(|c| c.start_or_next()),
+            Target::StartNext => self.with(|c| c.press_start_or_next()),
             Target::Stop => self.with(|c| c.stop_or_pause()),
             Target::Cart(slot) if slot < CARTS => self.with(move |c| c.trigger_cart(slot)),
             // Decks A–C (André 02.11.2026): wie die Tasten am Deck.
@@ -3852,7 +3852,9 @@ impl RadioDesk {
                 ui.set_width(ui.available_width());
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        let badge_text = if v.running {
+                        let badge_text = if v.start_waiting || v.holding {
+                            "LÄDT, STARTET GLEICH"
+                        } else if v.running {
                             "AKTUELL ON AIR"
                         } else {
                             "NÄCHSTER START (CUE)"
@@ -4015,17 +4017,28 @@ impl RadioDesk {
         // 44-px-Tasten, daneben Sprung- und Spieltasten als 32-px-Symboltasten (#563: eine Reihe).
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            let (go_icon, go_text) = if v.running {
+            let (go_icon, go_text) = if v.start_waiting {
+                (theme::icf::STOP, "Lädt …")
+            } else if v.running {
                 (theme::icf::PAUSE, "Pause")
             } else {
                 (theme::icf::PLAY, "Start")
             };
-            let r = console_key(ui, go_icon, go_text, theme::ok(), v.running, KEY_H)
-                .on_hover_text("Start / Pause (Leertaste)");
+            let r = console_key(ui, go_icon, go_text, theme::ok(), v.running, KEY_H).on_hover_text(
+                if v.start_waiting {
+                    "Der Titel lädt noch und startet dann von selbst. Klick: abbrechen"
+                } else {
+                    "Start / Pause (Leertaste)"
+                },
+            );
             r.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Play / Pause")
             });
-            if r.clicked() {
+            if r.clicked() && v.start_waiting {
+                self.with(|c| {
+                    c.cancel_start();
+                });
+            } else if r.clicked() {
                 for e in woa_radio::party::PartyState::default()
                     .apply(woa_radio::party::PartyCommand::PlayPause, v.running)
                 {
@@ -4075,7 +4088,7 @@ impl RadioDesk {
                 v.crossfade_seconds
             ));
             if r.clicked() {
-                self.with(|c| c.start_or_next());
+                self.with(|c| c.press_start_or_next());
             }
 
             let r = console_key(
@@ -6136,11 +6149,9 @@ impl RadioDesk {
 
     /// Legt eine Sprachdatei als Voice-Track bei `at` (sonst hinten) in die Playlist.
     pub fn add_voice_file(&self, path: PathBuf, at: Option<usize>) {
-        self.with(move |c| {
-            if let Err(e) = c.add_voice(&path, at) {
-                c.report(codes::MSG_VOICE_EDIT_FAILED, e);
-            }
-        });
+        if let Some(st) = &self.station {
+            st.add_voice(path, at);
+        }
     }
 
     /// Öffnet den Voice-Track-Editor für Eintrag `i` (falls es ein Voice-Track ist).
@@ -6674,7 +6685,9 @@ impl RadioDesk {
                     } else {
                         theme::led_off()
                     };
-                    let text = if d.loading {
+                    let text = if d.armed {
+                        "gleich".to_string()
+                    } else if d.loading {
                         "lädt".to_string()
                     } else if loaded {
                         clock(d.remaining)

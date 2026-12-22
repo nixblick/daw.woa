@@ -1424,8 +1424,8 @@
       "ansicht": "Radio",
       "titel": "Lange Datei aufs Deck: Pult bleibt bedienbar",
       "tun": "Playlist läuft. Eine lange Datei (z. B. 30 Minuten Hintergrundmusik) auf Deck A ziehen und sofort Carts drücken und die Playlist weiterschalten.",
-      "erwartet": "Deck A zeigt kurz „lädt“, dann die Restzeit. Carts, Playlist und Anzeige reagieren währenddessen ohne Hänger. Drückt man Deck A, solange es lädt, kommt „Deck A lädt noch …“.",
-      "version": "0.42.68"
+      "erwartet": "Deck A zeigt kurz „lädt“, dann die Restzeit. Carts, Playlist und Anzeige reagieren währenddessen ohne Hänger. Drückt man Deck A, solange es lädt, zeigt es „gleich“ und startet von selbst; ein zweiter Druck nimmt das zurück.",
+      "version": "0.42.69"
     },
     {
       "id": "vorhoeren-springen",
@@ -1434,6 +1434,14 @@
       "tun": "Schnitt-Editor einer langen Datei öffnen, Vorhören ab verschiedenen Stellen mehrmals hintereinander starten.",
       "erwartet": "Das erste Vorhören darf kurz dauern, jedes weitere startet sofort an der gewählten Stelle.",
       "version": "0.42.68"
+    },
+    {
+      "id": "start-lange-datei",
+      "ansicht": "Radio",
+      "titel": "Start mit langer Datei",
+      "tun": "Eine sehr lange Datei (z. B. eine Stunde) neu in die leere Playlist ziehen und sofort Start drücken.",
+      "erwartet": "WOA meldet „Titel lädt noch …“ und startet von selbst, sobald er bereit ist. Das Pult bleibt bedienbar, ein zweiter Druck auf Start bricht ab.",
+      "version": "0.42.69"
     }
   ]
 }

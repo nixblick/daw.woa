@@ -84,6 +84,8 @@ pub const PLAYLIST_MOVE: &str = "radio.playlist.move";
 pub const PLAYLIST_START: &str = "radio.playlist.start";
 pub const PLAYLIST_STOP: &str = "radio.playlist.stop";
 pub const PLAYLIST_END: &str = "radio.playlist.end";
+/// Sendung war still, weil der nächste Titel noch lud; Wert = Millisekunden.
+pub const PLAYLIST_HOLD: &str = "radio.playlist.hold";
 pub const VOICE_CONFIRMED: &str = "radio.voice.confirmed";
 /// Wert = 1.
 pub const VOICE_SKIPPED: &str = "radio.voice.skipped";
@@ -199,6 +201,7 @@ pub const ALL: &[&str] = &[
     PLAYLIST_START,
     PLAYLIST_STOP,
     PLAYLIST_END,
+    PLAYLIST_HOLD,
     VOICE_CONFIRMED,
     VOICE_SKIPPED,
     DECK_START,

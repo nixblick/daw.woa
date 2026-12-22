@@ -110,6 +110,7 @@ die Zweierpotenzen raus. Warnungen und Fehler sind zusätzlich auf 20 je Art und
 | `radio.playlist.move` | Anzahl | Eintrag verschoben |
 | `radio.playlist.start` | Anzahl | Playlist gestartet oder fortgesetzt |
 | `radio.playlist.stop` | Anzahl | Playlist gestoppt oder ausgeblendet (nicht Pause) |
+| `radio.playlist.hold` | Millisekunden | Sendung war still, weil der nächste Titel noch lud |
 | `radio.playlist.end` | Anzahl | Playlist von selbst zu Ende |
 | `radio.voice.confirmed` | Anzahl | Voice-Track bestätigt |
 | `radio.deck.start` | Deck (0 bis 2) | Deck gestartet |
@@ -138,7 +139,7 @@ Meldungen auf dem Schirm, `wert` = Anzahl:
 | `radio.msg.reconnect_failed`, `radio.msg.output_lost` | Audio-Ausgang |
 | `radio.msg.mic_back`, `radio.msg.mic_lost`, `radio.msg.mic_silent`, `radio.msg.mic_rate`, `radio.msg.mic_failed` | Mikrofon |
 | `radio.msg.cart_keys`, `radio.msg.key_taken`, `radio.msg.drop_failed` | Tasten und Ablage |
-| `radio.msg.still_loading` | Deck oder Cart gedrückt, die lange Datei lädt noch im Hintergrund |
+| `radio.msg.still_loading` | Start, Sprung, Deck oder Cart gedrückt oder nächster Titel fällig, die lange Datei lädt noch im Hintergrund |
 | `radio.msg.show_changed_outside`, `radio.msg.show_load_failed`, `radio.msg.save_failed` | radio.json |
 
 Zeilen der Meldungszeile, einmal je Erscheinen: `radio.notice.pult_lost`,

@@ -104,6 +104,8 @@ pub struct DeckView {
     pub vocal: Option<crate::show::VocalMark>,
     /// Belegt, die Datei lädt noch im Hintergrund (#655).
     pub loading: bool,
+    /// Startet von selbst, sobald die Datei gelesen ist.
+    pub armed: bool,
 }
 
 /// Schnappschuss für die Oberfläche.
@@ -118,6 +120,10 @@ pub struct View {
     pub current: Option<usize>,
     pub cue: usize,
     pub running: bool,
+    /// „Start“ gedrückt, der Titel lädt noch und startet dann von selbst.
+    pub start_waiting: bool,
+    /// Sendung läuft, ist aber still: Der nächste Titel lädt noch.
+    pub holding: bool,
     pub remaining_title: f64,
     /// Wiederholen: aus, Playlist, Titel.
     pub repeat: crate::control::Repeat,
@@ -291,6 +297,33 @@ impl Station {
         }
     }
 
+    /// Legt eine Sprachdatei als Voice-Track bei `at` (sonst hinten) in die Playlist. Gelesen
+    /// wird sie in einem eigenen Thread; verschiebt sich die Playlist solange, bleibt sie vor
+    /// demselben Eintrag.
+    pub fn add_voice(&self, path: PathBuf, at: Option<usize>) {
+        let (tx, rate) = (self.tx.clone(), self.rate);
+        self.with(move |c| {
+            let before = at.and_then(|i| c.show().playlist.get(i)).map(|e| e.uid);
+            let spawned = std::thread::Builder::new()
+                .name("woa-radio-voice".into())
+                .spawn(move || {
+                    let m = crate::preload::guarded(|| measure_file(&path, rate));
+                    let job: Job = Box::new(move |c: &mut Controller| {
+                        let at = before
+                            .and_then(|u| c.show().playlist.iter().position(|e| e.uid == u))
+                            .or(at);
+                        if let Err(e) = m.and_then(|m| c.add_voice_measured(&path, m, at)) {
+                            c.report(crate::codes::MSG_VOICE_EDIT_FAILED, e);
+                        }
+                    });
+                    let _ = tx.send(Msg::Job(job, Instant::now()));
+                });
+            if let Err(e) = spawned {
+                c.report(crate::codes::MSG_VOICE_EDIT_FAILED, e.to_string());
+            }
+        });
+    }
+
     /// Fügt Dateien hinzu und misst sie im Hintergrund (Ergebnis wird gecacht).
     #[tracing::instrument(level = "info", skip_all, name = "station_add_files")]
     pub fn add_files(&self, paths: Vec<PathBuf>) {
@@ -342,7 +375,7 @@ impl Station {
                         // Kurz Luft lassen: Beim Start misst WOA viele Titel nacheinander, und
                         // das Fenster soll dabei flüssig bleiben (Review 22.12.2026).
                         std::thread::sleep(std::time::Duration::from_millis(100));
-                        let r = measure_file(&p, rate);
+                        let r = crate::preload::guarded(|| measure_file(&p, rate));
                         if tx.send(Msg::Measured(p, r)).is_err() {
                             return;
                         }
@@ -402,6 +435,7 @@ fn deck_view(c: &Controller, k: usize) -> DeckView {
             cues: e.cues,
             back_to_playlist: c.deck_return(k),
             loading: true,
+            armed: c.deck_armed(k),
             ..DeckView::default()
         };
     }
@@ -426,6 +460,7 @@ fn deck_view(c: &Controller, k: usize) -> DeckView {
         back_to_playlist: c.deck_return(k),
         vocal: entry.and_then(|e| crate::show::vocal_mark(&e.cues, e.vocal)),
         loading: false,
+        armed: false,
     }
 }
 
@@ -437,9 +472,10 @@ fn cart_loader(tx: Sender<Msg>, rate: u32) -> Option<Sender<(usize, PathBuf)>> {
         .name("woa-radio-carts".into())
         .spawn(move || {
             for (slot, p) in qrx {
-                let r = crate::audio::load_stereo(&p, rate).map(|s| {
+                let r = crate::preload::guarded(|| {
+                    let s = crate::audio::load_stereo(&p, rate)?;
                     let v = crate::control::cart_vocal_start(&s, rate);
-                    (s, v)
+                    Ok((s, v))
                 });
                 if tx.send(Msg::CartDecoded(slot, p, r)).is_err() {
                     return;
@@ -574,6 +610,8 @@ fn run(
                 .unwrap_or_else(|| c.cue_index()),
             running: c.party_playing()
                 || (c.is_running() && st.current.load(Ordering::Acquire) != NONE),
+            start_waiting: c.start_waiting(),
+            holding: c.holding(),
             remaining_title: match &party {
                 Some(p) => (p.sides[p.live].end - p.sides[p.live].position).max(0.0),
                 None => c.remaining_title(),
