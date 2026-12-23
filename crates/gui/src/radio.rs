@@ -943,6 +943,9 @@ pub struct RadioDesk {
     air_toggled_at: Option<Instant>,
     stream_status: Option<StreamStatus>,
     stream_checked_at: Instant,
+    /// Startet woa-streamd neu, wenn er mitten in der Sendung endet.
+    streamd_watch: woa_stream::watch::StreamdWatch,
+    streamd: woa_stream::watch::OwnStreamd,
     /// Meldet gewachsene Zähler von woa-streamd ins Log (#651).
     stream_watch: StreamWatch,
     sent_title: String,
@@ -1046,7 +1049,7 @@ fn streamd_exe() -> Result<PathBuf, String> {
 /// Startet woa-streamd als eigenständigen Prozess: eigene Prozessgruppe, keine
 /// Standard-Ein-/Ausgabe. So beendet weder Strg+C im Terminal noch ein Absturz der
 /// Oberfläche die Sendung.
-pub fn spawn_streamd(data_dir: &Path) -> Result<(), String> {
+pub fn spawn_streamd(data_dir: &Path) -> Result<std::process::Child, String> {
     use std::process::{Command, Stdio};
     let exe = streamd_exe()?;
     let mut cmd = Command::new(exe);
@@ -1068,7 +1071,6 @@ pub fn spawn_streamd(data_dir: &Path) -> Result<(), String> {
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
     cmd.spawn()
-        .map(|_child| ())
         .map_err(|e| format!("woa-streamd startet nicht: {e}"))
 }
 
@@ -2039,6 +2041,8 @@ impl RadioDesk {
             air_toggled_at: None,
             stream_status: None,
             stream_checked_at: Instant::now(),
+            streamd_watch: woa_stream::watch::StreamdWatch::default(),
+            streamd: woa_stream::watch::OwnStreamd::default(),
             stream_watch: StreamWatch::default(),
             sent_title: String::new(),
             air_log,
@@ -2094,6 +2098,7 @@ impl RadioDesk {
             Ok(f) => {
                 self.with(move |c| c.set_stream_output(Some(producer)));
                 self.sent_title.clear();
+                self.streamd_watch.reset();
                 self.feeder = Some(f);
             }
             Err(e) => self.fail(codes::MSG_AIR_FAILED, format!("Sendung: {e}")),
@@ -2124,12 +2129,15 @@ impl RadioDesk {
             self.fail(codes::MSG_NO_STATION, "Keine Sendesteuerung".into());
             return;
         }
-        if !is_alive(&link_path(&self.data_dir))
-            && let Err(e) = spawn_streamd(&self.data_dir)
-        {
-            tracing::error!(error = %e, "streamd spawn failed");
-            self.fail(codes::MSG_STREAMD_FAILED, e);
-            return;
+        if !is_alive(&link_path(&self.data_dir)) {
+            match spawn_streamd(&self.data_dir) {
+                Ok(child) => self.streamd.set(child),
+                Err(e) => {
+                    tracing::error!(error = %e, "streamd spawn failed");
+                    self.fail(codes::MSG_STREAMD_FAILED, e);
+                    return;
+                }
+            }
         }
         tracing::info!("sendung start");
         self.attach_feeder();
@@ -2150,6 +2158,7 @@ impl RadioDesk {
                 woa_stream::link::stop_daemon(&link_path(&self.data_dir), self.rate);
             }
         }
+        self.streamd.finish(&link_path(&self.data_dir), self.rate);
     }
 
     /// Läuft woa-streamd gerade (frische Status-Datei)?
@@ -2199,8 +2208,19 @@ impl RadioDesk {
         // Server-Verbindung (dann hört niemand zu).
         let now = woa_stream::unix_now();
         let status = self.stream_status.as_ref().filter(|s| s.is_running(now));
+        let linked = self.feeder.as_ref().is_some_and(Feeder::is_connected);
+        let refused = self
+            .stream_status
+            .as_ref()
+            .is_some_and(|s| s.connection == "beendet" && s.last_error.is_some());
+        let daemon = self.streamd.state(status.is_some(), refused);
+        let restart =
+            self.feeder.is_some() && self.streamd_watch.step(linked, daemon, Instant::now());
         // Im Notfall (Stille) geht die Notfall-Playlist raus; die schreibt woa-streamd selbst mit.
-        let on_air = self.feeder.is_some() && status.is_none_or(|s| s.connected && !s.emergency);
+        // Ohne Sendeprozess ist nichts auf Sendung.
+        let on_air = self.feeder.is_some()
+            && daemon == woa_stream::watch::Daemon::Alive
+            && status.is_none_or(|s| s.connected && !s.emergency);
         let listeners = status.and_then(|s| s.listeners);
         self.air_log.tick(
             crate::sendeprotokoll::unix_now_f(),
@@ -2208,6 +2228,20 @@ impl RadioDesk {
             &self.view,
             listeners,
         );
+        if restart {
+            tracing::error!("streamd died on air, restarting");
+            let (code, text) = match spawn_streamd(&self.data_dir) {
+                Ok(child) => {
+                    self.streamd.set(child);
+                    (
+                        codes::MSG_STREAMD_RESTARTED,
+                        "Der Sendeprozess war beendet und startet neu".to_string(),
+                    )
+                }
+                Err(e) => (codes::MSG_STREAMD_FAILED, e),
+            };
+            self.fail(code, text);
+        }
     }
 
     /// Aussetzer der Radio-Ausgabe seit dem Öffnen.
@@ -5806,6 +5840,7 @@ impl RadioDesk {
                         seconds: v.cart_seconds.get(slot).copied().flatten(),
                         vocal_in: v.cart_vocal_in.get(slot).copied().flatten(),
                         loading: v.cart_loading.get(slot).copied().unwrap_or(false),
+                        armed: v.cart_armed.get(slot).copied().unwrap_or(false),
                         actions: usize::from(playing) + usize::from(show_pfl),
                     }
                     .ui(ui, egui::vec2(w, CART_PAD_HEIGHT));
@@ -7877,6 +7912,7 @@ mod tests {
                 seconds: Some(15.0),
                 vocal_in: None,
                 loading: false,
+                armed: false,
                 actions: 0,
             }
             .ui(ui, eframe::egui::vec2(200.0, 68.0));
@@ -7902,6 +7938,7 @@ mod tests {
                 seconds: Some(90.0),
                 vocal_in: None,
                 loading: false,
+                armed: false,
                 actions: 0,
             }
             .ui(ui, eframe::egui::vec2(200.0, 68.0));

@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use woa_guests::resample::StreamResampler;
-use woa_radio::audio::{Stereo, is_supported, load_stereo};
+use woa_radio::audio::{Stereo, is_supported};
+use woa_radio::preload::{Poll, Preloader};
 
 use crate::config::StreamConfig;
 use crate::jitter::LiveBuffer;
@@ -60,9 +61,14 @@ impl Inbox {
     }
 }
 
-/// Notfall-Playlist: Dateien der Reihe nach, endlos.
+/// So viele Sekunden vor dem Ende eines Notfall-Titels lädt der nächste.
+const NEXT_AHEAD_SECONDS: usize = 30;
+
+/// Notfall-Playlist: Dateien der Reihe nach, endlos. Gelesen wird in einem eigenen Thread: Eine
+/// lange Datei hielte sonst den Sende-Takt an und die Hörer bekämen gar nichts.
 pub struct Emergency {
     files: Vec<PathBuf>,
+    loader: Preloader,
     rate: u32,
     idx: usize,
     cur: Option<Stereo>,
@@ -106,10 +112,11 @@ impl Emergency {
     pub fn new(entries: &[PathBuf], rate: u32) -> Self {
         let files = expand(entries);
         if files.is_empty() {
-            tracing::warn!("notfall-playlist leer: bei Ausfall wird Stille gesendet");
+            tracing::warn!("notfall-playlist leer: bei Stille vom Pult wird Stille gesendet");
         }
-        Self {
-            files,
+        let mut e = Self {
+            files: Vec::new(),
+            loader: Preloader::plain(rate.max(1)),
             rate,
             idx: 0,
             cur: None,
@@ -119,6 +126,21 @@ impl Emergency {
             title: String::new(),
             failed_round: 0,
             pause_until: None,
+        };
+        e.set_files(files);
+        e
+    }
+
+    /// Andere Liste; der erste Titel lädt sofort, damit er im Notfall bereitliegt.
+    fn set_files(&mut self, files: Vec<PathBuf>) {
+        self.files = files;
+        self.idx = 0;
+        self.cur = None;
+        self.title.clear();
+        self.failed_round = 0;
+        self.pause_until = None;
+        if let Some(p) = self.files.first() {
+            self.loader.request(p);
         }
     }
 
@@ -152,9 +174,17 @@ impl Emergency {
             self.pause_until = None;
         }
         let path = self.files[self.idx % self.files.len()].clone();
+        let loaded = match self.loader.poll(&path) {
+            Poll::Pending => return,
+            Poll::Ready => self.loader.take(&path).map(|p| p.stereo),
+            Poll::Failed => {
+                self.loader.take_failed(&path);
+                None
+            }
+        };
         self.idx = (self.idx + 1) % self.files.len();
-        match load_stereo(&path, self.rate) {
-            Ok(s) if s.frames() > 0 => {
+        match loaded {
+            Some(s) if s.frames() > 0 => {
                 self.title = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
@@ -165,7 +195,7 @@ impl Emergency {
                 self.pos = 0;
                 self.failed_round = 0;
             }
-            Ok(_) | Err(_) => {
+            _ => {
                 tracing::warn!(file = %path.display(), "notfall: datei nicht spielbar");
                 self.failed_round += 1;
                 if self.failed_round >= self.files.len() {
@@ -177,6 +207,32 @@ impl Emergency {
         }
     }
 
+    /// Holt den ersten Titel fest in den Speicher, solange noch alles läuft: Fällt mit dem Ton
+    /// auch das Laufwerk aus, ist er trotzdem da.
+    fn prepare(&mut self) {
+        if self.cur.is_none() {
+            self.load_next();
+        }
+    }
+
+    /// Rechtzeitig vor dem Ende den nächsten Titel laden; ein unlesbarer wird gleich
+    /// übersprungen, nicht erst, wenn er dran ist.
+    fn look_ahead(&mut self) {
+        let near = self.cur.as_ref().is_some_and(|c| {
+            c.frames().saturating_sub(self.pos) < NEXT_AHEAD_SECONDS * self.rate as usize
+        });
+        if self.files.len() < 2 || !near || self.failed_round >= self.files.len() {
+            return;
+        }
+        let next = self.files[self.idx % self.files.len()].clone();
+        if !self.loader.is_ready(&next) && self.loader.poll(&next) == Poll::Failed {
+            self.loader.take_failed(&next);
+            tracing::warn!(file = %next.display(), "notfall: datei nicht spielbar");
+            self.idx = (self.idx + 1) % self.files.len();
+            self.failed_round += 1;
+        }
+    }
+
     /// Füllt `l`/`r` (Stille, wenn nichts spielbar ist).
     pub fn fill(&mut self, l: &mut [f32], r: &mut [f32]) {
         let n = l.len().min(r.len());
@@ -184,9 +240,20 @@ impl Emergency {
         let mut tries = 0;
         while i < n {
             let done = self.cur.as_ref().is_none_or(|c| self.pos >= c.frames());
-            if done {
-                self.cur = None;
+            if done && self.files.len() == 1 && self.cur.as_ref().is_some_and(|c| c.frames() > 0) {
+                // Eine einzige Datei: von vorn, ohne sie neu zu lesen.
+                self.pos = 0;
+                self.loads += 1;
+            } else if done {
+                let old = self.cur.take().filter(|c| c.frames() > 0);
                 self.load_next();
+                if self.cur.is_none() && old.is_some() {
+                    // Der nächste ist nicht da (lädt noch, Laufwerk weg): lieber denselben noch
+                    // einmal als Stille.
+                    self.cur = old;
+                    self.pos = 0;
+                    self.loads += 1;
+                }
                 if self.cur.is_none() {
                     tries += 1;
                     if tries > self.files.len().max(1) {
@@ -205,6 +272,46 @@ impl Emergency {
         }
         l[i..n].fill(0.0);
         r[i..n].fill(0.0);
+        self.look_ahead();
+    }
+}
+
+/// Titel der Sende-Playlist als Ersatz für eine leere Notfall-Playlist, beginnend nach `last`
+/// (dem zuletzt gesendeten Titel). Leer, wenn es keine lesbare Sendung gibt.
+pub fn files_from_show(data_dir: &Path, last: Option<&str>) -> Vec<PathBuf> {
+    let show = match woa_radio::RadioShow::load(&data_dir.join(woa_radio::RADIO_FILE)) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, "notfall: sendung nicht lesbar");
+            return Vec::new();
+        }
+    };
+    let mut music: Vec<_> = show.playlist.iter().filter(|e| e.voice.is_none()).collect();
+    if let Some(k) = last.and_then(|t| music.iter().position(|e| e.title() == t)) {
+        let n = music.len();
+        music.rotate_left((k + 1) % n);
+    }
+    let files: Vec<PathBuf> = music.iter().map(|e| e.path.clone()).collect();
+    expand(&files)
+}
+
+/// [`files_from_show`] in einem eigenen Thread: Der Sende-Takt wartet nicht auf die Platte.
+fn read_show(
+    data_dir: PathBuf,
+    last: Option<String>,
+) -> Option<std::sync::mpsc::Receiver<Vec<PathBuf>>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("woa-streamd-show".into())
+        .spawn(move || {
+            let _ = tx.send(files_from_show(&data_dir, last.as_deref()));
+        });
+    match spawned {
+        Ok(_) => Some(rx),
+        Err(e) => {
+            tracing::warn!(error = %e, "notfall: sendung nicht lesbar");
+            None
+        }
     }
 }
 
@@ -268,7 +375,16 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     let silence = Duration::from_secs_f64(cfg.silence_seconds.max(0.1));
     let (mut ll, mut lr) = (vec![0.0f32; block], vec![0.0f32; block]);
     let (mut el, mut er) = (vec![0.0f32; block], vec![0.0f32; block]);
-    let mut gain_live = 0.0f32;
+    // Voll auf: Mit 0 begann jede Sendung mit einer Sekunde aus der Notfall-Playlist.
+    let mut gain_live = 1.0f32;
+    // Eigene Notfall-Playlist leer: Bei Stille vom Pult bleibt es still (Absicht: Sprechpause,
+    // Playlist zu Ende). Nur wenn die Oberfläche weg ist, läuft die Sende-Playlist weiter, dann
+    // bis wieder Ton vom Pult kommt.
+    let own_list = !emergency.is_empty();
+    let mut from_show = false;
+    let mut show_files: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>> = None;
+    let mut last_title: Option<String> = None;
+    let mut ui_seen = false;
     let mut produced: u64 = 0;
     let mut sent_title = String::new();
     let mut next_status = Instant::now();
@@ -303,6 +419,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
                     .last_sound
                     .map_or(started.elapsed() < silence, |t| t.elapsed() < silence);
                 let connected = ib.ui_connected;
+                ui_seen |= connected;
                 match (connected, ui_gone_since) {
                     (true, _) => ui_gone_since = None,
                     (false, None) => ui_gone_since = Some(Instant::now()),
@@ -333,8 +450,37 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
                 (live_ok, ib.title.clone())
             };
             live_now = live_ok;
+            if own_list {
+                emergency.prepare();
+            } else if live_ok {
+                if let Some(t) = ui_title.as_ref().filter(|t| !t.is_empty()) {
+                    last_title = Some(t.clone());
+                }
+                if from_show && gain_live >= 1.0 {
+                    // Beim nächsten Ausfall neu lesen, ab dem Titel, der dann lief.
+                    from_show = false;
+                    show_files = None;
+                    emergency.set_files(Vec::new());
+                }
+            } else if !from_show
+                && cfg.emergency_enabled
+                && ui_seen
+                && ui_gone_since.is_some_and(|t| t.elapsed() >= silence)
+            {
+                from_show = true;
+                show_files = read_show(data_dir.to_path_buf(), last_title.clone());
+            }
+            if let Some(files) = show_files.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                tracing::warn!(
+                    files = files.len(),
+                    "notfall-playlist leer, nehme die sende-playlist"
+                );
+                show_files = None;
+                emergency.set_files(files);
+            }
+            let stay_silent = !own_list && !from_show;
             let target = if live_ok { 1.0 } else { 0.0 };
-            if gain_live < 1.0 || !live_ok {
+            if (gain_live < 1.0 || !live_ok) && !stay_silent {
                 emergency.fill(&mut el, &mut er);
             } else {
                 el.fill(0.0);
@@ -344,7 +490,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             if let Some(log) = air_log.as_mut() {
                 log.step(
                     crate::unix_now() as i64,
-                    emergency.current().filter(|_| !live_ok),
+                    emergency.current().filter(|_| !live_ok && !stay_silent),
                     block as f64 / f64::from(rate),
                 );
             }
@@ -366,7 +512,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
 
             let title = if live_ok {
                 ui_title.unwrap_or_else(|| cfg.name.clone())
-            } else if emergency.title().is_empty() {
+            } else if stay_silent || emergency.title().is_empty() {
                 cfg.name.clone()
             } else {
                 emergency.title().to_string()
@@ -381,7 +527,12 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             cfg.emergency_enabled,
             cfg.emergency_max_minutes,
             ui_gone_since.map(|t| t.elapsed()),
-            silence,
+            // Am Anfang braucht die Oberfläche einen Moment, bis sie verbunden ist.
+            if ui_seen {
+                silence
+            } else {
+                silence.max(Duration::from_secs(5))
+            },
         ) {
             tracing::warn!(
                 enabled = cfg.emergency_enabled,
@@ -409,7 +560,11 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             s.live_underruns = live_underruns;
             s.live_trims = live_trims;
             s.stalls = stalls;
-            s.emergency_files = emergency_files;
+            s.emergency_files = if from_show {
+                emergency.len() as u32
+            } else {
+                emergency_files
+            };
             if emergency_on {
                 let secs = emergency_since.elapsed().as_secs();
                 s.emergency_seconds = secs;
@@ -750,6 +905,113 @@ mod tests {
         assert!(out.abs_diff(want) <= 1, "out {out} want {want}");
     }
 
+    fn write_tone(p: &Path, seconds: u32) {
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 44_100,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(p, spec).unwrap();
+        for _ in 0..44_100 * 2 * seconds {
+            w.write_sample(0.25f32).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    /// Wartet, bis der Hintergrund-Thread den nächsten Titel gelesen hat.
+    fn wait_ready(e: &mut Emergency) {
+        let next = e.files[e.idx].clone();
+        let t0 = Instant::now();
+        while e.loader.poll(&next) == Poll::Pending {
+            assert!(t0.elapsed().as_secs() < 60, "nie geladen");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Solange ein Titel lädt, kommt Stille, und zwar sofort: Der Sende-Takt liest nie selbst.
+    #[test]
+    fn a_loading_title_never_holds_the_clock() {
+        let tmp = tempfile::tempdir().unwrap();
+        for n in ["a.wav", "b.wav"] {
+            write_tone(&tmp.path().join(n), 2);
+        }
+        let before = woa_radio::audio::loads_on_this_thread();
+        let mut e = Emergency::new(&[tmp.path().to_path_buf()], 44_100);
+        let (mut a, mut b) = (vec![0.0; 882], vec![0.0; 882]);
+        for want in ["a", "b", "a"] {
+            wait_ready(&mut e);
+            while e.title() != want || e.cur.is_none() {
+                e.fill(&mut a, &mut b);
+            }
+        }
+        assert_eq!(woa_radio::audio::loads_on_this_thread(), before);
+    }
+
+    /// Notfall-Dateien auf einem Stick, der mit dem Ton ausfällt: Der erste Titel liegt schon im
+    /// Speicher.
+    #[test]
+    fn the_first_title_plays_even_if_the_drive_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("a.wav");
+        write_tone(&p, 2);
+        let mut e = Emergency::new(std::slice::from_ref(&p), 44_100);
+        let t0 = Instant::now();
+        while e.cur.is_none() {
+            assert!(t0.elapsed().as_secs() < 60, "nie geladen");
+            e.prepare();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::fs::remove_file(&p).unwrap();
+        e.files.push(tmp.path().join("auch-weg.wav"));
+        let (mut l, mut r) = (vec![0.0; 882], vec![0.0; 882]);
+        // Länger als die 2 s des Titels: Er läuft weiter, es wird nie still.
+        for _ in 0..250 {
+            e.fill(&mut l, &mut r);
+            assert!(l.iter().all(|v| *v > 0.2));
+        }
+    }
+
+    /// Der übernächste Titel lädt schon während des laufenden, wenn der nächste kaputt ist.
+    #[test]
+    fn a_broken_next_title_is_skipped_ahead_of_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_tone(&tmp.path().join("a.wav"), 25);
+        std::fs::write(tmp.path().join("b.wav"), b"kaputt").unwrap();
+        write_tone(&tmp.path().join("c.wav"), 2);
+        let mut e = Emergency::new(&[tmp.path().to_path_buf()], 44_100);
+        let c = tmp.path().join("c.wav");
+        let (mut l, mut r) = (vec![0.0; 8], vec![0.0; 8]);
+        let t0 = Instant::now();
+        while !e.loader.is_ready(&c) {
+            assert!(t0.elapsed().as_secs() < 60, "nie vorgeladen");
+            e.fill(&mut l, &mut r);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(e.title(), "a");
+    }
+
+    #[test]
+    fn an_empty_list_falls_back_to_the_show_after_the_last_title() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut show = woa_radio::RadioShow::default();
+        for n in ["eins.mp3", "zwei.mp3", "drei.mp3"] {
+            let p = tmp.path().join(n);
+            std::fs::write(&p, b"x").unwrap();
+            show.playlist.push(woa_radio::PlaylistEntry::new(&p));
+        }
+        show.save(&tmp.path().join(woa_radio::RADIO_FILE)).unwrap();
+        let names = |last| -> Vec<String> {
+            files_from_show(tmp.path(), last)
+                .iter()
+                .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(names(Some("eins")), ["zwei", "drei", "eins"]);
+        assert_eq!(names(None), ["eins", "zwei", "drei"]);
+        assert!(files_from_show(&tmp.path().join("fehlt"), None).is_empty());
+    }
+
     #[test]
     fn emergency_loops_and_survives_empty() {
         let tmp = tempfile::tempdir().unwrap();
@@ -770,10 +1032,11 @@ mod tests {
         let mut e = Emergency::new(&[tmp.path().to_path_buf()], 44_100);
         assert_eq!(e.len(), 1);
         let (mut l, mut r) = (vec![0.0; 2500], vec![0.0; 2500]);
+        wait_ready(&mut e);
         e.fill(&mut l, &mut r);
         assert!(l.iter().all(|x| (*x - 0.5).abs() < 1e-6), "loops endlessly");
         assert_eq!(e.title(), "a");
-        // 2500 Frames aus einer 1000-Frame-Datei: dreimal geladen.
+        // 2500 Frames aus einer 1000-Frame-Datei: dreimal begonnen.
         assert_eq!(e.current(), Some((3, p.as_path())));
         let mut none = Emergency::new(&[], 44_100);
         assert_eq!(none.current(), None);

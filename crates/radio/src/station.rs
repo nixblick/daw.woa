@@ -185,6 +185,8 @@ pub struct View {
     pub cart_seconds: Vec<Option<f64>>,
     /// Cart belegt, aber noch nicht geladen (lädt im Hintergrund).
     pub cart_loading: Vec<bool>,
+    /// Gedrückt, startet von selbst, sobald die Datei da ist.
+    pub cart_armed: Vec<bool>,
     /// Namen der Cart-Wall-Sätze und der aktive (#292).
     pub cart_sets: Vec<String>,
     pub cart_set: usize,
@@ -280,9 +282,12 @@ impl Station {
         let measuring = Arc::new(AtomicUsize::new(0));
         let (v, s, m) = (Arc::clone(&view), Arc::clone(&show), Arc::clone(&measuring));
         let loader = cart_loader(tx.clone(), rate);
+        // Eigener Thread für Carts, die jemand gerade gedrückt hat: Der andere sitzt nach einem
+        // Satzwechsel vielleicht sekundenlang an einer langen Datei.
+        let urgent = cart_loader(tx.clone(), rate);
         let thread = std::thread::Builder::new()
             .name("woa-radio-control".into())
-            .spawn(move || run(controller, rx, v, s, m, loader))
+            .spawn(move || run(controller, rx, v, s, m, loader, urgent))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             tx,
@@ -529,6 +534,7 @@ fn run(
     show_out: Arc<Mutex<RadioShow>>,
     measuring: Arc<AtomicUsize>,
     mut loader: Option<Sender<(usize, PathBuf)>>,
+    urgent: Option<Sender<(usize, PathBuf)>>,
 ) {
     let mut revision = 0u64;
     let mut last_show = c.show().clone();
@@ -567,7 +573,11 @@ fn run(
             Some(q) => {
                 c.load_next_deck();
                 c.pfl_poll();
-                while let Some((slot, p)) = c.take_cart_job() {
+                while let Some((q, (slot, p))) = c
+                    .take_urgent_cart_job()
+                    .map(|j| (urgent.as_ref().unwrap_or(q), j))
+                    .or_else(|| c.take_cart_job().map(|j| (q, j)))
+                {
                     if q.send((slot, p)).is_err() {
                         // Lader-Thread beendet (z. B. Panik an einer kaputten Datei): ab jetzt
                         // lädt der Control-Thread selbst, offene Aufträge werden frei.
@@ -686,6 +696,7 @@ fn run(
             cart_remaining: (0..CARTS).map(|i| c.cart_remaining(i)).collect(),
             cart_seconds: (0..CARTS).map(|i| c.cart_seconds(i)).collect(),
             cart_loading: (0..CARTS).map(|i| c.cart_loading(i)).collect(),
+            cart_armed: (0..CARTS).map(|i| c.cart_armed(i)).collect(),
             cart_vocal_in: (0..CARTS).map(|i| c.cart_vocal_in(i)).collect(),
             cart_sets: c.show().cart_set_names(),
             cart_set: c.show().cart_set,

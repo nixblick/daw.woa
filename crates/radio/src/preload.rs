@@ -3,7 +3,7 @@
 //! Puffer, statt beim Drücken von „Start“ selbst zu dekodieren und alle anderen Befehle
 //! (Deck, Carts, Stopp) so lange warten zu lassen.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -49,6 +49,8 @@ struct Cache {
     slots: HashMap<PathBuf, Slot>,
     /// Reihenfolge der Anforderung, älteste vorn.
     order: Vec<PathBuf>,
+    /// Wartet auf den Thread, vorn zuerst ([`Preloader::hurry`] stellt nach vorn).
+    queue: VecDeque<PathBuf>,
 }
 
 /// Cache plus Thread. Der Thread startet erst bei der ersten Anforderung und endet, wenn
@@ -58,8 +60,11 @@ pub struct Preloader {
     /// Lautheit, Cues und Gesang messen (Sendeablauf); aus fürs Vorhören.
     measure: bool,
     cache: Arc<Mutex<Cache>>,
-    tx: Option<Sender<PathBuf>>,
+    /// Weckt den Thread einmal je Auftrag; welcher drankommt, sagt `Cache::queue`.
+    tx: Option<Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Zweiter Thread für eine Datei, auf die jemand wartet ([`Self::hurry`]).
+    rush: Option<std::thread::JoinHandle<()>>,
     /// Zählt die gestarteten Threads: Aufträge eines beendeten Threads sind verloren.
     generation: u32,
     /// Höchstens so viele Einträge (fertig oder in Arbeit).
@@ -96,9 +101,11 @@ impl Preloader {
             cache: Arc::new(Mutex::new(Cache {
                 slots: HashMap::new(),
                 order: Vec::new(),
+                queue: VecDeque::new(),
             })),
             tx: None,
             thread: None,
+            rush: None,
             generation: 0,
             capacity: MAX_READY,
         }
@@ -196,72 +203,67 @@ impl Preloader {
                 Slot::Pending(self.generation, tries + 1),
             );
             c.order.push(path.to_path_buf());
+            c.queue.retain(|p| p != path);
+            c.queue.push_back(path.to_path_buf());
         }
         // Scheitert das Senden, ist der Thread beendet: der nächste Aufruf startet ihn neu.
-        let _ = tx.send(path.to_path_buf());
+        let _ = tx.send(());
+    }
+
+    /// Auf `path` wartet jemand (Taste gedrückt): sofort lesen. Sitzt der Thread gerade an einer
+    /// anderen, vielleicht stundenlangen Datei, übernimmt ein zweiter. Ist auch der beschäftigt,
+    /// kommt `path` als Nächstes dran. Jeden Takt aufrufbar, solange jemand wartet.
+    pub fn hurry(&mut self, path: &Path) {
+        {
+            let Ok(mut c) = self.cache.lock() else {
+                return;
+            };
+            // Nicht in der Schlange: fertig, schon in Arbeit oder nie angefordert.
+            let Some(k) = c.queue.iter().position(|p| p == path) else {
+                return;
+            };
+            c.queue.remove(k);
+            if self.rush.as_ref().is_some_and(|t| !t.is_finished()) {
+                c.queue.push_front(path.to_path_buf());
+                return;
+            }
+        }
+        let (cache, rate, with_measure) = (Arc::clone(&self.cache), self.rate, self.measure);
+        let p = path.to_path_buf();
+        let spawned = std::thread::Builder::new()
+            .name("woa-radio-rush".into())
+            .spawn(move || decode_into(&cache, &p, rate, with_measure));
+        match spawned {
+            Ok(t) => self.rush = Some(t),
+            Err(e) => {
+                tracing::warn!(art = "radio.preload_failed", error = %e, "rush thread failed");
+                if let Ok(mut c) = self.cache.lock() {
+                    c.queue.push_front(path.to_path_buf());
+                }
+            }
+        }
     }
 
     fn spawn(&mut self) {
-        let (tx, rx) = channel::<PathBuf>();
+        let (tx, rx) = channel::<()>();
+        // Reste eines beendeten Threads: Wer sie noch braucht, fordert sie neu an.
+        if let Ok(mut c) = self.cache.lock() {
+            c.queue.clear();
+        }
         let (cache, rate, with_measure) = (Arc::clone(&self.cache), self.rate, self.measure);
         let spawned = std::thread::Builder::new()
             .name("woa-radio-preload".into())
             .spawn(move || {
-                for p in rx {
+                for () in rx {
                     // Schon verdrängt: nicht mehr dekodieren.
-                    let wanted = cache.lock().is_ok_and(|c| c.slots.contains_key(&p));
-                    if !wanted {
+                    let next = cache.lock().ok().and_then(|mut c| {
+                        let p = c.queue.pop_front()?;
+                        c.slots.contains_key(&p).then_some(p)
+                    });
+                    let Some(p) = next else {
                         continue;
-                    }
-                    let stamp = file_stamp(&p);
-                    let t0 = Instant::now();
-                    let loaded = guarded(|| load_stereo(&p, rate));
-                    let decode_ms = t0.elapsed().as_millis() as u64;
-                    let Ok(mut c) = cache.lock() else {
-                        return;
                     };
-                    match loaded {
-                        Ok(stereo) => {
-                            drop(c);
-                            let t1 = Instant::now();
-                            let plain = Measured {
-                                lufs: None,
-                                peak_db: None,
-                                seconds: stereo.frames() as f64 / f64::from(rate.max(1)),
-                                auto_cues: crate::cues::Cues::default(),
-                                vocal: None,
-                                vocal_skip: None,
-                            };
-                            let measured = if with_measure {
-                                guarded(|| Ok(measure(&stereo, rate))).unwrap_or(plain)
-                            } else {
-                                plain
-                            };
-                            let measure_ms = t1.elapsed().as_millis() as u64;
-                            let Ok(mut c) = cache.lock() else {
-                                return;
-                            };
-                            if let Some(slot) = c.slots.get_mut(&p) {
-                                *slot = Slot::Ready {
-                                    stamp,
-                                    item: Box::new(Preloaded {
-                                        stereo,
-                                        measured,
-                                        decode_ms,
-                                        measure_ms,
-                                    }),
-                                };
-                            }
-                        }
-                        Err(e) => {
-                            // Der Fehler wird beim echten Laden gemeldet; Decks und Vorhören
-                            // holen ihn mit `take_failed`, statt endlos neu anzufordern.
-                            tracing::debug!(error = %e, "preload failed");
-                            if let Some(slot) = c.slots.get_mut(&p) {
-                                *slot = Slot::Failed(e);
-                            }
-                        }
-                    }
+                    decode_into(&cache, &p, rate, with_measure);
                 }
             });
         match spawned {
@@ -318,6 +320,59 @@ impl Preloader {
         self.cache
             .lock()
             .is_ok_and(|c| matches!(c.slots.get(path), Some(Slot::Ready { .. })))
+    }
+}
+
+/// Liest (und misst) `p` und legt das Ergebnis in seinen Platz, falls es ihn noch gibt.
+fn decode_into(cache: &Mutex<Cache>, p: &Path, rate: u32, with_measure: bool) {
+    let stamp = file_stamp(p);
+    let t0 = Instant::now();
+    let loaded = guarded(|| load_stereo(p, rate));
+    let decode_ms = t0.elapsed().as_millis() as u64;
+    let Ok(mut c) = cache.lock() else {
+        return;
+    };
+    match loaded {
+        Ok(stereo) => {
+            drop(c);
+            let t1 = Instant::now();
+            let plain = Measured {
+                lufs: None,
+                peak_db: None,
+                seconds: stereo.frames() as f64 / f64::from(rate.max(1)),
+                auto_cues: crate::cues::Cues::default(),
+                vocal: None,
+                vocal_skip: None,
+            };
+            let measured = if with_measure {
+                guarded(|| Ok(measure(&stereo, rate))).unwrap_or(plain)
+            } else {
+                plain
+            };
+            let measure_ms = t1.elapsed().as_millis() as u64;
+            let Ok(mut c) = cache.lock() else {
+                return;
+            };
+            if let Some(slot) = c.slots.get_mut(p) {
+                *slot = Slot::Ready {
+                    stamp,
+                    item: Box::new(Preloaded {
+                        stereo,
+                        measured,
+                        decode_ms,
+                        measure_ms,
+                    }),
+                };
+            }
+        }
+        Err(e) => {
+            // Der Fehler wird beim echten Laden gemeldet; Decks und Vorhören
+            // holen ihn mit `take_failed`, statt endlos neu anzufordern.
+            tracing::debug!(error = %e, "preload failed");
+            if let Some(slot) = c.slots.get_mut(p) {
+                *slot = Slot::Failed(e);
+            }
+        }
     }
 }
 
@@ -381,6 +436,41 @@ mod tests {
             assert_eq!(p.generation != before, want, "Versuch {tries}");
         }
         assert_eq!(p.poll(path), Poll::Failed);
+    }
+
+    /// Der Thread sitzt an einer langen Datei: Der gedrückte Titel wartet nicht darauf. Ist auch
+    /// der zweite Thread beschäftigt, steht er wenigstens vorn.
+    #[test]
+    fn a_hurried_file_does_not_wait_for_the_one_being_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = |n: &str| {
+            let p = dir.path().join(n);
+            std::fs::write(&p, b"kein wav").unwrap();
+            p
+        };
+        let (a, b, c) = (bad("a.wav"), bad("b.wav"), bad("c.wav"));
+        let mut p = Preloader::new(48_000);
+        // Aufträge ohne Thread, der sie abholt: wie hinter einer langen Datei.
+        {
+            let mut s = p.cache.lock().unwrap();
+            for f in [&a, &b, &c] {
+                s.slots.insert(f.clone(), Slot::Pending(0, 1));
+                s.queue.push_back(f.clone());
+            }
+        }
+        p.hurry(&b);
+        p.rush.take().unwrap().join().unwrap();
+        assert!(matches!(
+            p.cache.lock().unwrap().slots.get(&b),
+            Some(Slot::Failed(_))
+        ));
+        let (tx, rx) = channel::<()>();
+        p.rush = Some(std::thread::spawn(move || {
+            let _ = rx.recv();
+        }));
+        p.hurry(&c);
+        assert_eq!(p.cache.lock().unwrap().queue, [c, a]);
+        drop(tx);
     }
 
     #[test]

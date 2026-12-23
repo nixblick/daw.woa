@@ -50,6 +50,8 @@ pub const MSG_PULT_MIC: &str = "radio.msg.pult_mic";
 pub const MSG_AIR_FAILED: &str = "radio.msg.air_failed";
 pub const MSG_NO_STATION: &str = "radio.msg.no_station";
 pub const MSG_STREAMD_FAILED: &str = "radio.msg.streamd_failed";
+/// woa-streamd endete mitten in der Sendung, die Oberfläche startet ihn neu.
+pub const MSG_STREAMD_RESTARTED: &str = "radio.msg.streamd_restarted";
 pub const MSG_RECONNECT_FAILED: &str = "radio.msg.reconnect_failed";
 pub const MSG_CART_KEYS: &str = "radio.msg.cart_keys";
 pub const MSG_OUTPUT_LOST: &str = "radio.msg.output_lost";
@@ -111,6 +113,13 @@ pub const CART_SET_SWITCH_MS: &str = "radio.cart_set.switch_ms";
 /// Cart gestartet oder von Hand gestoppt, Wert = Satz mal 100 plus Platz ([`cart_number`]).
 pub const CART_START: &str = "radio.cart.start";
 pub const CART_STOP: &str = "radio.cart.stop";
+
+/// Taste gedrückt, die Datei lud noch: Millisekunden bis zum Start.
+pub const PLAYLIST_WAIT_MS: &str = "radio.playlist.start_wait_ms";
+pub const DECK_WAIT_MS: &str = "radio.deck.start_wait_ms";
+pub const CART_WAIT_MS: &str = "radio.cart.start_wait_ms";
+/// Ein Befehl wartete auf den Control-Thread (ab 150 ms), Wert = Millisekunden.
+pub const COMMAND_WAIT_MS: &str = "radio.command.wait_ms";
 
 /// Satz und Platz eines Carts in einer Zahl: 206 = Satz 2, Cart 6.
 pub fn cart_number(set: usize, slot: usize) -> i64 {
@@ -181,6 +190,7 @@ pub const ALL: &[&str] = &[
     MSG_AIR_FAILED,
     MSG_NO_STATION,
     MSG_STREAMD_FAILED,
+    MSG_STREAMD_RESTARTED,
     MSG_RECONNECT_FAILED,
     MSG_CART_KEYS,
     MSG_OUTPUT_LOST,
@@ -231,6 +241,10 @@ pub const ALL: &[&str] = &[
     CART_SET_SWITCH_MS,
     CART_START,
     CART_STOP,
+    PLAYLIST_WAIT_MS,
+    DECK_WAIT_MS,
+    CART_WAIT_MS,
+    COMMAND_WAIT_MS,
 ];
 
 /// Bis hierher geht jedes Auftreten raus, danach nur noch bei Zweierpotenzen: eine Meldung,

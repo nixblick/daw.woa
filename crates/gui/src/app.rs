@@ -3916,11 +3916,18 @@ mod nacharbeit_tests {
     /// #441/#408: Esc in „Projekt speichern?“ beim Beenden heißt Abbrechen, in jeder Ansicht.
     #[test]
     fn escape_cancels_exit_question_in_every_view() {
-        for mode in [Mode::Produzent, Mode::Radio, Mode::Party] {
+        let modes = [Mode::Produzent, Mode::Radio, Mode::Party];
+        for (mode, dirty) in modes.into_iter().flat_map(|m| [(m, true), (m, false)]) {
             let mut rig = Rig::new(mode);
+            if dirty {
+                rig.app.state.add_track();
+            }
+            assert_eq!(rig.app.state.session().is_dirty(), dirty);
+            // Ohne Änderung fragt WOA nur wegen einer laufenden Sendung.
             assert!(!rig.app.exit.request(crate::exit::ExitReason::Quit, true));
             rig.step(Vec::new());
-            assert!(rig.any(|l| l == "Nicht speichern"), "{mode:?}: Frage fehlt");
+            assert_eq!(rig.any(|l| l == "Nicht speichern"), dirty, "{mode:?}");
+            assert_eq!(rig.any(|l| l == "Trotzdem beenden"), !dirty, "{mode:?}");
             rig.step(vec![esc()]);
             assert!(
                 rig.app.exit.asking().is_none(),

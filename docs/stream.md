@@ -45,8 +45,8 @@ DNAS; das gehört zum Server (bretteins.infra).
 
 **Wiederverbinden:**
 
-- Backoff von 1 s bis 30 s.
-- Nach abgelehntem Kennwort wird erst nach 60 s wieder versucht.
+- Backoff von 1 s bis 4 s.
+- Nach abgelehntem Kennwort wird erst nach 60 s wieder versucht. Hat es in dieser Sendung schon gegolten, gilt der normale Backoff.
 - In der Zwischenzeit werden höchstens 5 s MP3 gepuffert, Älteres fällt weg.
 
 **Kodierung:** MP3 CBR 128 kbit/s mit LAME, 44,1 kHz (oder 48 kHz).
@@ -107,7 +107,8 @@ Skripte mit `password_file` hat, kann den Eintrag weiter setzen; er gewinnt dann
 Die Kommandozeile (`stream-test`, `broadcast-test`) nimmt weiter den Quell-Port (8001) und `--pass-file`.
 
 `emergency` nimmt Dateien oder Ordner (WAV, MP3, FLAC …). Sie laufen der Reihe nach und endlos. Ist
-die Liste leer, sendet woa-streamd bei Ausfall Stille.
+die Liste leer, bleibt es bei Stille vom Pult still. Stürzt die Oberfläche ab, spielt woa-streamd
+dann die Titel der Sende-Playlist weiter, ab dem Titel nach dem letzten.
 
 ## Bedienen
 
@@ -115,6 +116,7 @@ Im Radio-Modus gibt es den Knopf **„Auf Sendung“**:
 
 - Er startet woa-streamd abgelöst, in einer eigenen Prozessgruppe, und hängt den Sendemix an.
 - Daneben zeigt eine Zeile den Zustand: verbunden, verbinde neu oder Notfall-Playlist, dazu Hörer, Bitrate und Dauer.
+- Endet woa-streamd mitten in der Sendung, startet ihn die Oberfläche sofort neu (weitere Versuche nach 5, 10 und je 20 s). Hat sie ihn nicht selbst gestartet, merkt sie es nach etwa 7 s an der alten Status-Datei. Endet er schon beim Start mit einem Grund (kein Server, kein Kennwort), bleibt es bei der Meldung.
 - **„Sendung beenden“** meldet ab und beendet woa-streamd.
 - Schließt man nur das Fenster oder stürzt WOA ab, läuft die Sendung weiter. Beim nächsten Start hängt sich WOA wieder an.
 
@@ -182,7 +184,7 @@ den Benutzer wäre besser, ist aber mit `std` allein nicht sauber zu bauen und d
 | Anzeige / Log | Ursache | Abhilfe |
 |---|---|---|
 | „Kennwort abgelehnt“ | falsches Kennwort oder falsche Stream-ID | Kennwort-Datei prüfen; nächster Versuch nach 60 s |
-| „verbinde neu“ mit Connect-Fehler | Server weg, Port zu, kein Netz | wartet selbst, Backoff bis 30 s |
+| „verbinde neu“ mit Connect-Fehler | Server weg, Port zu, kein Netz | wartet selbst, Backoff bis 4 s |
 | „Kennwortdatei … nicht lesbar“ | Datei fehlt | Datei anlegen (siehe oben) |
 | „woa-streamd läuft schon“ | zweiter Start | nichts tun, WOA hängt sich an den laufenden an |
 | Notfall-Playlist, obwohl WOA läuft | kein Ton im Sendemix (Stille unter −80 dBFS) oder Feeder getrennt | Wiedergabe prüfen; Status `ui_connected` |

@@ -687,3 +687,204 @@ fn two_events_at_the_same_time_both_play_and_the_show_goes_on() {
         }
     }
 }
+
+/// Eine gewöhnliche MP3 (unter 8 MiB, wie fast jeder Titel).
+fn mp3(dir: &Path, name: &str, seconds: f64) -> PathBuf {
+    let path = dir.join(name);
+    let l: Vec<f32> = (0..(seconds * f64::from(SR)) as usize)
+        .map(|i| 0.25 * (i as f32 * 440.0 * std::f32::consts::TAU / SR as f32).sin())
+        .collect();
+    woa_engine::export::export_stereo(&path, &l, &l, SR).unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() < 8 << 20);
+    path
+}
+
+fn own_loads() -> u64 {
+    woa_radio::audio::loads_on_this_thread()
+}
+
+/// Taktet auch den Cart-Lader (in der Station ein eigener Thread) und wartet auf `done`.
+fn until_with_carts(
+    c: &mut Controller,
+    m: &mut Mixer,
+    what: &str,
+    mut done: impl FnMut(&mut Controller) -> bool,
+) {
+    let t0 = Instant::now();
+    while !done(c) {
+        assert!(t0.elapsed().as_secs() < 90, "{what}: kam nie");
+        while let Some((slot, p)) = c.take_urgent_cart_job().or_else(|| c.take_cart_job()) {
+            let q = p.clone();
+            let r = std::thread::spawn(move || {
+                woa_radio::audio::load_stereo(&q, SR).map(|s| (s, None))
+            })
+            .join()
+            .unwrap();
+            c.cart_decoded(slot, &p, r);
+        }
+        step(c, m, None);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Moderator 22.12.2026: Titel starteten mit 1 bis 2 Sekunden Versatz, wenn Carts liefen. Der
+/// Control-Thread las gewöhnliche MP3 beim Drücken selbst, solange standen alle Tasten.
+#[test]
+fn pressing_start_deck_or_cart_never_decodes_on_the_control_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<PathBuf> = (0..5)
+        .map(|i| mp3(dir.path(), &format!("t{i}.mp3"), 45.0))
+        .collect();
+    let mut show = RadioShow {
+        crossfade_seconds: 0.0,
+        bus_processing: false,
+        mic_processing: false,
+        playlist: files[..2]
+            .iter()
+            .map(|f| PlaylistEntry::new(f.as_path()))
+            .collect(),
+        ..RadioShow::default()
+    };
+    show.carts[0] = Some(woa_radio::CartEntry::new(files[2].clone()));
+    show.carts[1] = Some(woa_radio::CartEntry::new(files[3].clone()));
+    let (mut c, mut m) = Controller::new_deferred(show, SR);
+    c.set_background_loading(true);
+    let before = own_loads();
+    c.trigger_cart(0);
+    c.trigger_cart(1);
+    c.start();
+    c.deck_load(0, files[4].clone(), Cues::default()).unwrap();
+    c.deck_play(0);
+    // Jedes für sich: Auf einem langsamen Rechner ist das erste schon zu Ende, bevor das letzte
+    // geladen ist.
+    let (mut carts, mut deck, mut title, mut jump) = ([false; 2], false, false, false);
+    until_with_carts(&mut c, &mut m, "alles lief", |c| {
+        for (i, seen) in carts.iter_mut().enumerate() {
+            *seen |= c.carts_playing(0) & (1 << i) != 0;
+            // Länger als 3 s geladen: WOA bittet um einen neuen Druck.
+            if !*seen && !c.cart_loading(i) {
+                c.trigger_cart(i);
+            }
+        }
+        deck |= c.status().deck_state[0].load(Ordering::Acquire) == DECK_PLAYING;
+        if !title && current(c) != NONE {
+            title = true;
+            c.start_or_next();
+        }
+        jump |= c.current_index() == Some(1);
+        carts == [true; 2] && deck && title && jump
+    });
+    assert_eq!(own_loads(), before, "der Control-Thread hat selbst gelesen");
+}
+
+/// Zwei Sätze, in Satz 1 auf Platz 1 eine gewöhnliche MP3.
+fn cart_wall(dir: &Path) -> (Controller, Mixer) {
+    let mut show = RadioShow {
+        crossfade_seconds: 0.0,
+        bus_processing: false,
+        mic_processing: false,
+        ..RadioShow::default()
+    };
+    show.carts[0] = Some(woa_radio::CartEntry::new(mp3(dir, "cart.mp3", 45.0)));
+    let (mut c, m) = Controller::new_deferred(show, SR);
+    c.set_background_loading(true);
+    (c, m)
+}
+
+/// Fertiger Ton, wie ihn der Cart-Thread der Station liefert. Nicht hier dekodiert: Auf einem
+/// langsamen Rechner dauerte das länger als die 3 s, die ein gedrücktes Cart wartet.
+fn deliver(c: &mut Controller, job: (usize, PathBuf)) {
+    let one = vec![0.2f32; SR as usize];
+    let s = woa_radio::audio::Stereo {
+        left: one.clone(),
+        right: one,
+    };
+    c.cart_decoded(job.0, &job.1, Ok((s, None)));
+}
+
+#[test]
+fn pressed_cart_plays_even_if_the_set_changes_before_it_is_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut c, mut m) = cart_wall(dir.path());
+    c.trigger_cart(0);
+    let job = c.take_urgent_cart_job().expect("gedrückt: sofort lesen");
+    assert!(c.take_urgent_cart_job().is_none(), "nur einmal");
+    c.select_cart_set(1).unwrap();
+    deliver(&mut c, job);
+    step(&mut c, &mut m, None);
+    assert_eq!((c.carts_playing(0), c.carts_playing(1)), (1, 0));
+}
+
+#[test]
+fn pressed_cart_is_taken_back_by_a_new_file_and_fade_all_not_by_a_second_press() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = tone(dir.path(), "anders.wav", 1.0);
+    type Undo = Box<dyn Fn(&mut Controller)>;
+    let undos: [Undo; 3] = [
+        // Ungeduld: Der zweite Druck bricht nicht ab.
+        Box::new(|c| c.trigger_cart(0)),
+        Box::new(move |c| c.assign_cart(0, Some(other.clone())).unwrap()),
+        Box::new(Controller::fade_all),
+    ];
+    for (k, undo) in undos.into_iter().enumerate() {
+        let (mut c, mut m) = cart_wall(dir.path());
+        c.trigger_cart(0);
+        let job = c.take_urgent_cart_job().unwrap();
+        assert!(c.cart_armed(0));
+        undo(&mut c);
+        deliver(&mut c, job);
+        step(&mut c, &mut m, None);
+        assert_eq!(c.carts_playing(0), u32::from(k == 0), "Fall {k}");
+    }
+}
+
+/// Eilige Carts warten nicht, bis der Lader mit einem anderen fertig ist.
+#[test]
+fn pressed_cart_overtakes_the_one_being_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut c, _m) = cart_wall(dir.path());
+    let b = mp3(dir.path(), "zwei.mp3", 50.0);
+    c.assign_cart(1, Some(b.clone())).unwrap();
+    assert_eq!(c.take_cart_job().unwrap().0, 0, "der kleinere zuerst");
+    c.trigger_cart(1);
+    assert!(c.take_cart_job().is_none(), "einer nach dem anderen");
+    assert_eq!(c.take_urgent_cart_job(), Some((1, b)));
+}
+
+/// Der Cue-Titel wandert auf ein Deck: Die Playlist lädt ihn gleich wieder.
+#[test]
+fn cue_title_put_on_a_deck_is_loaded_again_for_the_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = mp3(dir.path(), "a.mp3", 45.0);
+    let (mut c, mut m) = live(&[&a]);
+    until(&mut c, &mut m, None, "Vorab-Laden", |c| c.is_preloaded(0));
+    c.deck_load(0, a, Cues::default()).unwrap();
+    until(&mut c, &mut m, None, "Deck geladen", |c| !c.deck_loading(0));
+    until(&mut c, &mut m, None, "wieder da", |c| c.is_preloaded(0));
+}
+
+/// „Playlist ablösen“ auf einem Deck, das noch lädt: Die Playlist läuft weiter und wird
+/// abgelöst, sobald das Deck bereit ist.
+#[test]
+fn deck_takes_over_as_soon_as_it_is_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = tone(dir.path(), "a.wav", 20.0);
+    let (mut c, mut m) = live(&[&a]);
+    c.start();
+    until(&mut c, &mut m, None, "Playlist", |c| current(c) != NONE);
+    c.deck_load(0, mp3(dir.path(), "deck.mp3", 45.0), Cues::default())
+        .unwrap();
+    c.deck_take_over(0, false).unwrap();
+    assert!(c.deck_armed(0) && c.is_running());
+    // Ohne Mixer-Takt laden: Sonst wäre die Playlist auf einem langsamen Rechner vorher zu Ende.
+    let t0 = Instant::now();
+    while c.deck_armed(0) {
+        assert!(t0.elapsed().as_secs() < 90, "nie geladen");
+        c.load_next_deck();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    until(&mut c, &mut m, None, "abgelöst", |c| {
+        c.status().deck_state[0].load(Ordering::Acquire) == DECK_PLAYING
+    });
+    assert!(!c.is_running() && c.is_paused());
+}

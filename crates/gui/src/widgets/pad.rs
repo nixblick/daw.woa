@@ -90,6 +90,8 @@ pub struct CartPad<'a> {
     pub vocal_in: Option<f64>,
     /// Belegt, aber noch nicht geladen: statt der Dauer steht „lädt …“ (#655).
     pub loading: bool,
+    /// Gedrückt: startet von selbst, sobald die Datei da ist.
+    pub armed: bool,
     /// Zahl der Symbole (je 24 px), die der Aufrufer oben rechts über das Pad legt
     /// (Fade, Vorhören). Die Ecke bleibt dann frei: keine Taste, keine LED, Titel kürzer (#388).
     pub actions: usize,
@@ -170,7 +172,14 @@ impl CartPad<'_> {
             .filter(|_| state == PadState::Playing)
             .map(countdown);
         let total = if self.loading && state == PadState::Ready {
-            Some("lädt …".to_string())
+            Some(
+                if self.armed {
+                    "gleich …"
+                } else {
+                    "lädt …"
+                }
+                .to_string(),
+            )
         } else {
             self.seconds
                 .filter(|_| state == PadState::Ready)
@@ -330,6 +339,7 @@ mod tests {
                         seconds: Some(15.0),
                         vocal_in: None,
                         loading: false,
+                        armed: false,
                         actions,
                     }
                     .ui(ui, size);
