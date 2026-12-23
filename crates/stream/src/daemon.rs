@@ -174,13 +174,15 @@ impl Emergency {
             self.pause_until = None;
         }
         let path = self.files[self.idx % self.files.len()].clone();
-        let loaded = match self.loader.poll(&path) {
-            Poll::Pending => return,
-            Poll::Ready => self.loader.take(&path).map(|p| p.stereo),
-            Poll::Failed => {
-                self.loader.take_failed(&path);
-                None
-            }
+        let loaded = match self.loader.take_loaded(&path) {
+            Some(p) => Some(p.stereo),
+            None => match self.loader.poll(&path) {
+                Poll::Failed => {
+                    self.loader.take_failed(&path);
+                    None
+                }
+                Poll::Pending | Poll::Ready => return,
+            },
         };
         self.idx = (self.idx + 1) % self.files.len();
         match loaded {
@@ -295,6 +297,80 @@ pub fn files_from_show(data_dir: &Path, last: Option<&str>) -> Vec<PathBuf> {
     expand(&files)
 }
 
+/// Was auf die Platte geht.
+enum Paper {
+    Status(Box<StreamStatus>),
+    /// Schritt im Notfall-Protokoll (siehe `EmergencyLog::step`).
+    Play {
+        now: i64,
+        file: Option<(u64, PathBuf)>,
+        seconds: f64,
+    },
+}
+
+/// Schreibt Status und Notfall-Protokoll in einem eigenen Thread. Bis 0.42.70 tat das der
+/// Sende-Takt selbst, viermal je Sekunde: Stockte die Platte, stand der Ton.
+struct Clerk {
+    tx: Option<std::sync::mpsc::Sender<Paper>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Clerk {
+    fn spawn(data_dir: &Path, air_log: bool) -> Result<Self, String> {
+        let (tx, rx) = std::sync::mpsc::channel::<Paper>();
+        let path = status::status_path(data_dir);
+        let mut log = air_log.then(|| woa_radio::airlog::EmergencyLog::new(data_dir));
+        let thread = std::thread::Builder::new()
+            .name("woa-streamd-disk".into())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    // Nach einem Hänger zählt nur der neueste Stand.
+                    let mut newest = None;
+                    for p in std::iter::once(first).chain(rx.try_iter()) {
+                        match p {
+                            Paper::Status(s) => newest = Some(s),
+                            Paper::Play { now, file, seconds } => {
+                                if let Some(log) = log.as_mut() {
+                                    let file = file.as_ref().map(|(n, p)| (*n, p.as_path()));
+                                    log.step(now, file, seconds);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(s) = newest
+                        && let Err(e) = status::write(&path, &s)
+                    {
+                        tracing::warn!(error = %e, "status not written");
+                    }
+                }
+                if let Some(log) = log.as_mut() {
+                    log.close();
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            tx: Some(tx),
+            thread: Some(thread),
+        })
+    }
+
+    fn send(&self, p: Paper) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(p);
+        }
+    }
+}
+
+impl Drop for Clerk {
+    /// Schreibt den Rest und schließt das Protokoll ab.
+    fn drop(&mut self) {
+        self.tx = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 /// [`files_from_show`] in einem eigenen Thread: Der Sende-Takt wartet nicht auf die Platte.
 fn read_show(
     data_dir: PathBuf,
@@ -361,9 +437,8 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     let mut enc = Mp3Encoder::new(rate, cfg.bitrate_kbps).map_err(fail)?;
     let uplink = Uplink::spawn(cfg.clone(), kw).map_err(fail)?;
     let mut emergency = Emergency::new(&cfg.emergency, rate);
-    let mut air_log = cfg
-        .air_log
-        .then(|| woa_radio::airlog::EmergencyLog::new(data_dir));
+    let clerk = Clerk::spawn(data_dir, cfg.air_log).map_err(fail)?;
+    let mut logged_play = false;
     tracing::info!(
         server = %cfg.label(),
         emergency_files = emergency.len(),
@@ -402,11 +477,17 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
 
     while !stop.load(Ordering::Relaxed) {
         let due = (started.elapsed().as_secs_f64() * f64::from(rate)) as u64;
-        let (caught, skipped) = catch_up(produced, due, u64::from(rate), block as u64);
+        let (caught, skipped) = catch_up(
+            produced,
+            due,
+            lock(&inbox).live.catch_up_frames(rate),
+            block as u64,
+        );
         if skipped > 0 {
             tracing::warn!(blocks = skipped, "stream stalled, skipping backlog");
             stalls = stalls.saturating_add(1);
             produced = caught;
+            lock(&inbox).live.cut_to_target();
         }
         while produced + block as u64 <= due {
             // Sendemix holen.
@@ -487,12 +568,14 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
                 er.fill(0.0);
             }
             // Sendeprotokoll (#633): was aus der Notfall-Playlist auf Sendung geht.
-            if let Some(log) = air_log.as_mut() {
-                log.step(
-                    crate::unix_now() as i64,
-                    emergency.current().filter(|_| !live_ok && !stay_silent),
-                    block as f64 / f64::from(rate),
-                );
+            let play = emergency.current().filter(|_| !live_ok && !stay_silent);
+            if cfg.air_log && (play.is_some() || logged_play) {
+                logged_play = play.is_some();
+                clerk.send(Paper::Play {
+                    now: crate::unix_now() as i64,
+                    file: play.map(|(n, p)| (n, p.to_path_buf())),
+                    seconds: block as f64 / f64::from(rate),
+                });
             }
             for i in 0..block {
                 if gain_live < target {
@@ -570,16 +653,11 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
                 s.emergency_seconds = secs;
                 s.emergency_reason = format!("{emergency_reason} seit {secs} s");
             }
-            if let Err(e) = status::write(&status_path, &s) {
-                tracing::warn!(error = %e, "status not written");
-            }
+            clerk.send(Paper::Status(Box::new(s)));
         }
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    if let Some(log) = air_log.as_mut() {
-        log.close();
-    }
     if let Ok(bytes) = enc.flush() {
         uplink.send(bytes);
     }
@@ -587,7 +665,17 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     s.live_underruns = live_underruns;
     s.live_trims = live_trims;
     s.stalls = stalls;
+    if logged_play {
+        // Laufenden Notfall-Titel jetzt abschließen: Das Abmelden kann bei gestörter Leitung so
+        // lange dauern, dass die Oberfläche den Prozess vorher beendet.
+        clerk.send(Paper::Play {
+            now: crate::unix_now() as i64,
+            file: None,
+            seconds: 0.0,
+        });
+    }
     drop(uplink);
+    drop(clerk);
     // Nur die eigenen Dateien löschen, nie die eines Nachfolgers (#367). Socket zuerst:
     // Wer auf das Verschwinden der Link-Datei wartet, startet danach gleich neu.
     if LinkInfo::read(&link).is_none_or(|i| i.token == info.token) {

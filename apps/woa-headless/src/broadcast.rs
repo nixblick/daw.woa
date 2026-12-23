@@ -343,6 +343,10 @@ pub struct Report {
     /// So oft war die Sendung still, weil der nächste Titel noch lud.
     pub holds: u64,
     pub live_underruns: u64,
+    /// So oft stand der Sendeprozess selbst länger als 3 s und übersprang Ton.
+    pub stalls: u64,
+    /// So oft lief sein Puffer über und wurde gekürzt.
+    pub live_trims: u64,
     pub reconnects: u32,
     pub bytes_sent: u64,
     pub ui_killed: bool,
@@ -536,13 +540,15 @@ pub fn cmd_broadcast_test(plan: &TestPlan) -> Result<Report, String> {
             next_line += Duration::from_secs(60);
             let c = counts.lock().map(|g| *g).unwrap_or_default();
             println!(
-                "broadcast-test: {} von {} · {} · zu spät {} · verloren {} · Puffer leer {} · neu verbunden {}",
+                "broadcast-test: {} von {} · {} · zu spät {} · verloren {} · Puffer leer {} · gestanden {} · gekürzt {} · neu verbunden {}",
                 woa_stream::status::clock(start.elapsed().as_secs()),
                 woa_stream::status::clock(plan.seconds as u64),
                 s.source,
                 c.late,
                 c.dropped,
                 s.live_underruns,
+                s.stalls,
+                s.live_trims,
                 s.reconnects
             );
         }
@@ -573,6 +579,16 @@ pub fn cmd_broadcast_test(plan: &TestPlan) -> Result<Report, String> {
             .push(format!("{}-mal still, nächster Titel lud noch", c.holds));
     }
     report.live_underruns = u64::from(s.live_underruns);
+    // Der letzte Stand nach dem Ende: Hing die Platte, war der vorige veraltet.
+    let last = read_status();
+    report.stalls = u64::from(last.stalls);
+    report.live_trims = u64::from(last.live_trims);
+    if report.stalls + report.live_trims > 0 {
+        report.problems.push(format!(
+            "Sendeprozess stand {}-mal, Puffer {}-mal gekürzt",
+            report.stalls, report.live_trims
+        ));
+    }
     report.reconnects = s
         .reconnects
         .max(peak_reconnects.load(Ordering::Relaxed) as u32);

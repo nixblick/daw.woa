@@ -495,3 +495,49 @@ fn empty_emergency_list_uses_the_show_only_when_the_ui_is_gone() {
     stop.store(true, Ordering::Relaxed);
     assert!(daemon.join().unwrap().is_ok());
 }
+
+/// Die Platte hängt (hier: eine Status-Datei, deren Öffnen nie zurückkommt). Der Ton geht
+/// trotzdem weiter zum Server.
+#[cfg(unix)]
+#[test]
+fn a_hanging_disk_does_not_stop_the_sound() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    // Eine Pipe ohne Leser: Jedes Öffnen zum Schreiben wartet.
+    let pipe = status::status_path(&data).with_extension("json.tmp");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let kw_file = tmp.path().join("source.pass");
+    std::fs::write(&kw_file, format!("{KW}\n")).unwrap();
+    let fake = start(KW);
+    let cfg = StreamConfig {
+        host: "127.0.0.1".into(),
+        port: fake.port - 1,
+        sample_rate: SR,
+        password_file: kw_file,
+        ..StreamConfig::default()
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let daemon = {
+        let (data, stop) = (data.clone(), Arc::clone(&stop));
+        std::thread::spawn(move || daemon::run(cfg, &data, stop))
+    };
+    // Rund 3 s Ton bei 128 kbit/s; vorher kam nach dem ersten Status nichts mehr.
+    let more = wait_for(Duration::from_secs(30), || {
+        fake.seen.bytes.lock().unwrap().len() > 48_000
+    });
+    // Platte wieder da: Der wartende Schreiber kommt frei, die Sendung endet sauber.
+    // Eigener Thread: Hat niemand die Pipe geöffnet, wartete auch das Lesen für immer.
+    let reader = std::thread::spawn(move || std::fs::read(&pipe));
+    assert!(wait_for(Duration::from_secs(30), || reader.is_finished()));
+    stop.store(true, Ordering::Relaxed);
+    assert!(daemon.join().unwrap().is_ok());
+    assert!(more, "kein Ton, solange die Platte hing");
+    assert_eq!(status_of(&data).connection, "beendet");
+}

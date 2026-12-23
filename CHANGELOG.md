@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.42.71 — 2026-12-23
+
+Enthält alles aus 0.42.70, das nicht veröffentlicht wurde: Titel, Decks und Carts starten ohne Stocken, der Sendeprozess startet nach einem Absturz neu, Rückfrage beim Schließen während der Sendung.
+
+- **Eine hängende Festplatte hält den Stream nicht mehr an (Nachttest 23.12.2026):** Der Sendeprozess schrieb viermal je Sekunde seinen Zustand auf die Platte, und zwar im Takt der Sendung. Stockte sie (Virenscanner, volle Auslastung), fehlte so lange der Ton. Jetzt schreibt ein eigener Thread.
+- **Kurze Hänger des Sendeprozesses:** Liegt der Ton noch im Puffer, holt er bis zu 3 Sekunden auf, statt ihn wegzuwerfen (bisher 1 Sekunde).
+- **Notfall-Titel aus dem Speicher** spielen auch dann, wenn ihr Laufwerk inzwischen fehlt.
+- **Dauertest** meldet jetzt auch, wie oft der Sendeprozess stand und wie oft sein Puffer gekürzt wurde. Bisher zeigte er in dem Fall „verloren 0“.
+
 ## 0.42.70 — 2026-12-23
 
 - **Titel und Decks starten ohne Stocken, auch wenn Carts laufen (Meldung eines Moderators):** Drückte man Start, ein Deck oder ein Cart, dessen MP3 noch nicht geladen war, las WOA sie im Steuer-Thread selbst; solange standen alle anderen Tasten, je nach Rechner 1 bis 2 Sekunden. Jetzt lädt sie im Hintergrund und startet von selbst, sobald sie da ist. Ein gedrückter Titel wartet auch nicht mehr, bis ein langer Mix gelesen ist. Carts, Decks und Playlist halten einander in der Radio-Ansicht nicht mehr auf.
