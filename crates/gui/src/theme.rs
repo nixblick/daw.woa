@@ -801,7 +801,8 @@ pub fn led_meter_vertical(painter: &egui::Painter, rect: Rect, level: f32) {
     }
 }
 
-/// Farbstufe eines Sende-Meters (#216): Rot über -6 dBFS, Gelb bis -6, Grün darunter.
+/// Farbstufe eines Sende-Meters (#216): Grün bis -6 dBFS, Gelb bis -1 (Decke des Begrenzers),
+/// Rot darüber. Bis 0.42.72 lag Rot bei -6, da leuchtete es bei jeder normal lauten Musik.
 /// Fassung 8: nur grün, gelb, rot; das frühere Blau („zu leise“) ist entfallen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BusZone {
@@ -811,9 +812,10 @@ pub enum BusZone {
 }
 
 pub fn bus_zone(db: f32) -> BusZone {
-    if db > -6.0 {
+    // Etwas Luft über -1,0: Der Begrenzer trifft seine Decke nur auf Rundung genau.
+    if db > -0.95 {
         BusZone::Red
-    } else if db > -18.0 {
+    } else if db > -6.0 {
         BusZone::Yellow
     } else {
         BusZone::Green
@@ -837,13 +839,12 @@ pub fn bus_meter(painter: &egui::Painter, rect: Rect, level: f32, hold: f32) {
         return;
     }
     let frac = |v: f32| ((20.0 * v.max(1e-6).log10() + 60.0) / 60.0).clamp(0.0, 1.0);
-    let (lit, held) = (frac(level), frac(hold));
+    let lit = frac(level);
     // Kräftige Einzel-LEDs (#287): weniger, dickere Segmente mit sichtbarer Fuge; leuchtende
     // bekommen einen hellen Kern und einen weichen Schein, aus bleiben dunkel getönt.
     let (segments, gap) = bus_segments(inner.height());
     let seg_h = (inner.height() - gap * (segments as f32 - 1.0)) / segments as f32;
-    let lit_count = (lit * segments as f32).ceil() as usize;
-    let hold_seg = (held * segments as f32).ceil() as usize;
+    let (lit_count, hold_seg) = (bus_lit(level, segments), bus_lit(hold, segments));
     for i in 0..segments {
         let base = bus_color(bus_zone((i + 1) as f32 / segments as f32 * 60.0 - 60.0));
         let on = (i < lit_count && lit > 0.005) || (hold_seg > 0 && i + 1 == hold_seg);
@@ -857,6 +858,18 @@ pub fn bus_meter(painter: &egui::Painter, rect: Rect, level: f32, hold: f32) {
         } else {
             painter.rect_filled(seg, 1.5, mix(base, lcd_bg(), 0.84));
         }
+    }
+}
+
+/// Wie viele LEDs bei `level` (linear) leuchten. Die oberste ist rot und umfasst mehrere dB,
+/// sie leuchtet deshalb nur bei [`BusZone::Red`], nicht schon beim erlaubten Pegel.
+pub fn bus_lit(level: f32, segments: usize) -> usize {
+    let db = 20.0 * level.max(1e-6).log10();
+    let n = (((db + 60.0) / 60.0).clamp(0.0, 1.0) * segments as f32).ceil() as usize;
+    if bus_zone(db) == BusZone::Red {
+        segments
+    } else {
+        n.min(segments.saturating_sub(1))
     }
 }
 

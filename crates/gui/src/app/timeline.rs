@@ -1939,6 +1939,7 @@ impl WoaApp {
             S::Crossfade
             | S::Ducking
             | S::CartDuck
+            | S::CartsDuckCarts
             | S::StopFade
             | S::FadeLength
             | S::DuckTimes
@@ -1949,6 +1950,7 @@ impl WoaApp {
                     S::Crossfade => Rack::Crossfade,
                     S::Ducking => Rack::Ducking,
                     S::CartDuck => Rack::CartDuck,
+                    S::CartsDuckCarts => Rack::CartsDuckCarts,
                     S::StopFade => Rack::StopFade,
                     S::FadeLength => Rack::FadeLength,
                     S::DuckTimes => Rack::DuckTimes,

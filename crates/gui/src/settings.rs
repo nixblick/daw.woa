@@ -125,6 +125,7 @@ pub enum SettingId {
     Ducking,
     DuckTimes,
     CartDuck,
+    CartsDuckCarts,
     /// Ducking im Pult-Modus (#596): Auslöser im Fenster Audio-Geräte.
     PultDuck,
     StopFade,
@@ -419,6 +420,14 @@ pub const REGISTRY: &[Entry] = &[
         "Ducking auch bei Carts",
         "Musik leiser, solange ein Cart spielt",
         "ducking cart jingle",
+    ),
+    row(
+        S::CartsDuckCarts,
+        A::Radio,
+        "Ducking",
+        "Carts senken andere Carts ab",
+        "Startest du einen Cart über einem laufenden (Jingle über Hintergrundmusik), wird der frühere leiser und kommt danach zurück",
+        "ducking cart jingle hintergrundmusik bett zwei carts gleichzeitig leiser",
     ),
     row(
         S::PultDuck,

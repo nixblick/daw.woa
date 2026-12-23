@@ -39,7 +39,8 @@ const UNMEASURED_SECONDS: f64 = 180.0;
 pub const RECORD_FILE_SECONDS: u64 = 3600;
 
 /// Wiederholen nach Art von Apple Music: aus, ganze Playlist, ein Titel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Repeat {
     #[default]
     Off,
@@ -381,6 +382,15 @@ struct EventRun {
     started: bool,
 }
 
+/// Linearer Gain eines Reglers; ganz unten = aus.
+fn level_gain(db: f64) -> f32 {
+    if db <= crate::mixer::LEVEL_MIN_DB {
+        0.0
+    } else {
+        10f64.powf(db / 20.0) as f32
+    }
+}
+
 impl Controller {
     /// Zuletzt geladener Titel und Dauer des Dekodierens.
     pub fn last_load(&self) -> Option<&(PathBuf, std::time::Duration)> {
@@ -501,7 +511,11 @@ impl Controller {
             dj: dj::DjCtl::default(),
             unloaded: Vec::new(),
         };
+        // Vor dem Übernehmen: Danach wird schon der erste Titel gewählt.
+        c.repeat = show.repeat;
+        c.shuffle = show.shuffle;
         c.adopt_show(show, true);
+        c.apply_levels();
         (c, mixer)
     }
 
@@ -806,7 +820,11 @@ impl Controller {
 
     /// Ersetzt Playlist, Carts und Einstellungen (etwa nach Laden von radio.json).
     /// Was gerade läuft, läuft weiter, wenn es noch in der Playlist steht.
-    pub fn replace_show(&mut self, show: RadioShow) {
+    /// Regler der Quellen, Wiederholen und Zufall bleiben, wie sie am laufenden Pult stehen.
+    pub fn replace_show(&mut self, mut show: RadioShow) {
+        show.levels = self.show.levels;
+        show.repeat = self.repeat;
+        show.shuffle = self.shuffle;
         self.adopt_show(show, false);
     }
 
@@ -881,6 +899,7 @@ impl Controller {
         self.send(Cmd::SetStopFade(stop));
         self.send(Cmd::SetDuck(db_to_gain(self.show.duck_db)));
         self.send(Cmd::SetCartDuck(self.show.cart_duck));
+        self.send(Cmd::SetCartsDuckCarts(self.show.carts_duck_carts));
         let r = f64::from(self.rate);
         self.send(Cmd::SetDuckTimes {
             hold: (self.show.duck_hold_seconds * r) as usize,
@@ -1208,6 +1227,12 @@ impl Controller {
         self.apply_settings();
     }
 
+    /// Ein neu gestarteter Cart senkt laufende Carts ab, gespeichert in der Sendung.
+    pub fn set_carts_duck_carts(&mut self, on: bool) {
+        self.show.carts_duck_carts = on;
+        self.apply_settings();
+    }
+
     /// Ducking-Zeiten (Sekunden): Stille bis zur Rückkehr der Musik und ihre Einblendung.
     pub fn set_duck_times(&mut self, hold: f64, release: f64) {
         self.show.duck_hold_seconds = hold;
@@ -1282,12 +1307,34 @@ impl Controller {
     /// −60 dB und weniger = aus, höchstens +6 dB.
     pub fn set_level(&mut self, bus: crate::mixer::LevelBus, db: f64) {
         let db = db.clamp(crate::mixer::LEVEL_MIN_DB, crate::mixer::LEVEL_MAX_DB);
-        let gain = if db <= crate::mixer::LEVEL_MIN_DB {
-            0.0
-        } else {
-            10f64.powf(db / 20.0) as f32
-        };
-        self.send(Cmd::SetLevel { bus, gain });
+        let l = &mut self.show.levels;
+        match bus {
+            crate::mixer::LevelBus::Music => l.music = db,
+            crate::mixer::LevelBus::Carts => l.carts = db,
+            crate::mixer::LevelBus::Decks => l.decks = db,
+            crate::mixer::LevelBus::Mic => l.mic = db,
+            // Die Ausgänge haben ihren eigenen Platz ([`Self::set_output`]).
+            crate::mixer::LevelBus::Monitor | crate::mixer::LevelBus::Stream => {}
+        }
+        self.send(Cmd::SetLevel {
+            bus,
+            gain: level_gain(db),
+        });
+    }
+
+    /// Gibt die gespeicherten Regler der Quellen an den Mixer (beim Öffnen).
+    fn apply_levels(&mut self) {
+        use crate::mixer::LevelBus;
+        let l = self.show.levels;
+        for (bus, db) in [
+            (LevelBus::Music, l.music),
+            (LevelBus::Carts, l.carts),
+            (LevelBus::Decks, l.decks),
+            (LevelBus::Mic, l.mic),
+        ] {
+            self.set_level(bus, db);
+        }
+        self.set_phone_level(l.phone);
     }
 
     // ---- Transport -------------------------------------------------------------------
@@ -1300,6 +1347,7 @@ impl Controller {
     pub fn set_repeat(&mut self, r: Repeat) {
         if self.repeat != r {
             self.repeat = r;
+            self.show.repeat = r;
             self.requeue_choice();
         }
     }
@@ -1317,6 +1365,7 @@ impl Controller {
     pub fn set_shuffle(&mut self, on: bool) {
         if self.shuffle != on {
             self.shuffle = on;
+            self.show.shuffle = on;
             self.played.clear();
             if on && let Some(i) = self.current_index() {
                 // Was gerade läuft, zählt als gespielt.
@@ -2938,12 +2987,8 @@ impl Controller {
     /// Fader des Telefon-Kanals im Pult (dB, [`crate::mixer::LEVEL_MIN_DB`] = aus).
     pub fn set_phone_level(&mut self, db: f64) {
         let db = db.clamp(crate::mixer::LEVEL_MIN_DB, crate::mixer::LEVEL_MAX_DB);
-        let gain = if db <= crate::mixer::LEVEL_MIN_DB {
-            0.0
-        } else {
-            10f64.powf(db / 20.0) as f32
-        };
-        self.send(Cmd::PhoneLevel(gain));
+        self.show.levels.phone = db;
+        self.send(Cmd::PhoneLevel(level_gain(db)));
     }
 
     pub fn set_mic_monitor(&mut self, on: bool) {

@@ -146,6 +146,8 @@ pub enum Cmd {
     SetDuck(f32),
     /// Musik auch absenken, solange ein Cart spielt (#149).
     SetCartDuck(bool),
+    /// Ein neu gestarteter Cart senkt die schon laufenden Carts ab.
+    SetCartsDuckCarts(bool),
     /// Ducking-Zeiten in Frames: so lange Stille im Mikro, bevor die Musik zurückkommt, und
     /// wie lange sie dann (linear) einblendet.
     SetDuckTimes { hold: usize, release: usize },
@@ -719,6 +721,12 @@ struct Voice {
     gain: f32,
     /// Fade-Taste: verbleibende und gesamte Frames der Ausblendung.
     fading: Option<(usize, usize)>,
+    /// Laufende Nummer des Starts: Ein später gestarteter Cart senkt diesen ab.
+    seq: u64,
+    /// Absenkung durch spätere Carts, je Stimme eine eigene Hüllkurve.
+    duck: DuckEnv,
+    /// Beim letzten Blockanfang lief ein später gestarteter, hörbarer Cart.
+    ducked: bool,
 }
 
 impl Voice {
@@ -826,6 +834,10 @@ pub struct Mixer {
     duck_lin: f32,
     /// Carts senken die Musik ab (#149).
     cart_duck: bool,
+    /// Ein neu gestarteter Cart senkt die schon laufenden Carts ab.
+    carts_duck_carts: bool,
+    /// Nummer des zuletzt gestarteten Carts.
+    cart_seq: u64,
     /// Beim letzten Blockanfang spielte mindestens ein Cart.
     carts_on: bool,
     /// Beim letzten Blockanfang war mindestens ein Gast auf Sendung (nicht im Vorgespräch):
@@ -840,6 +852,9 @@ pub struct Mixer {
     mic_backlog: usize,
     rec: Option<Owned<rtrb::Producer<f32>>>,
     stream: Option<Owned<rtrb::Producer<f32>>>,
+    /// Begrenzer hinter dem Regler „Stream senden“: Der reicht bis +6 dB, ohne ihn übersteuert
+    /// der Stream (gemessen 23.12.2026: +4,8 dBFS).
+    stream_limit: crate::dynamics::Limiter,
     clock: u64,
     bus: BusProcessor,
     bus_on: bool,
@@ -945,6 +960,8 @@ impl Mixer {
             duck_now: 1.0,
             duck_lin: 0.25,
             cart_duck: true,
+            carts_duck_carts: true,
+            cart_seq: 0,
             carts_on: false,
             guests_on_air: false,
             duck: DuckEnv::new(DUCK_TAU, r),
@@ -954,6 +971,7 @@ impl Mixer {
             mic_backlog: (MIC_BACKLOG * r) as usize * 2,
             rec: None,
             stream: None,
+            stream_limit: crate::dynamics::Limiter::new(crate::dynamics::CEILING_DB, 0.08, r),
             clock: 0,
             bus: BusProcessor::new(crate::level::TARGET_LUFS, rate),
             bus_on: true,
@@ -1056,10 +1074,14 @@ impl Mixer {
                 Cmd::SetCartDuck(on) => {
                     self.cart_duck = on;
                 }
+                Cmd::SetCartsDuckCarts(on) => self.carts_duck_carts = on,
                 Cmd::SetDuckTimes { hold, release } => {
                     self.voice_hold = hold;
                     self.duck.release = release.max(1);
                     self.cart_duck_env.release = release.max(1);
+                    for v in self.carts.iter_mut().flatten() {
+                        v.duck.release = release.max(1);
+                    }
                 }
                 Cmd::MicOpen(on) => {
                     self.mic_open = on;
@@ -1106,6 +1128,9 @@ impl Mixer {
                 } => {
                     if let Some(v) = self.carts.get_mut(slot) {
                         let end = end.min(buf.frames());
+                        self.cart_seq += 1;
+                        let mut duck = self.cart_duck_env;
+                        duck.gain = 1.0;
                         *v = Some(Voice {
                             buf,
                             pos: start.min(end),
@@ -1113,6 +1138,9 @@ impl Mixer {
                             duck_end: duck_end.min(end),
                             gain,
                             fading: None,
+                            seq: self.cart_seq,
+                            duck,
+                            ducked: false,
                         });
                     }
                 }
@@ -1470,6 +1498,19 @@ impl Mixer {
         if carts_on != self.carts_on {
             self.carts_on = carts_on;
         }
+        // Der zuletzt gestartete hörbare Cart bleibt laut, alle früheren gehen runter (Moderator
+        // 23.12.2026: Jingle über Hintergrundmusik). Ein ausblendender Cart hält nichts unten.
+        let newest = self
+            .carts
+            .iter()
+            .flatten()
+            .filter(|c| c.pos < c.duck_end && c.fading.is_none())
+            .map(|c| c.seq)
+            .max()
+            .unwrap_or(0);
+        for v in self.carts.iter_mut().flatten() {
+            v.ducked = self.carts_duck_carts && v.seq < newest;
+        }
         self.guests.begin_block();
         self.guests_on_air = self.guests.any_on_air();
         let mut peak = 0.0f32;
@@ -1607,9 +1648,13 @@ impl Mixer {
 
             // Carts.
             let (mut cl, mut cr) = (0.0f32, 0.0f32);
+            // Spricht gleichzeitig jemand, senkt `cart_duck_env` alle Carts schon ab: Es gilt die
+            // tiefere der beiden Absenkungen, nicht beide übereinander.
+            let voice_duck = self.cart_duck_env.gain.max(1e-6);
             for slot in self.carts.iter_mut().take(self.carts_used) {
                 if let Some(v) = slot {
-                    let mut g = v.gain;
+                    let mut g =
+                        v.gain * (v.duck.tick(v.ducked, self.duck_lin) / voice_duck).min(1.0);
                     let mut gone = v.pos >= v.end;
                     if let Some((n, total)) = v.fading {
                         g *= n as f32 / total.max(1) as f32;
@@ -1835,12 +1880,16 @@ impl Mixer {
             }
             // Stream-Pegel nur, wenn ein Encoder angeschlossen ist: sonst geht nichts hinaus.
             if let Some(p) = self.stream.as_mut() {
-                out_peaks[1] = out_peaks[1]
-                    .max((sl * out_stream).abs())
-                    .max((sr * out_stream).abs());
+                let (mut xl, mut xr) = (sl * out_stream, sr * out_stream);
+                // Gleiche Decke wie der Sendebus: Bei 0 dB und Processing an ändert er nichts.
+                let g = self.stream_limit.gain(xl.abs().max(xr.abs()));
+                let c = self.stream_limit.ceiling();
+                xl = (xl * g).clamp(-c, c);
+                xr = (xr * g).clamp(-c, c);
+                out_peaks[1] = out_peaks[1].max(xl.abs()).max(xr.abs());
                 if p.slots() >= 2 {
-                    let _ = p.push(sl * out_stream);
-                    let _ = p.push(sr * out_stream);
+                    let _ = p.push(xl);
+                    let _ = p.push(xr);
                 } else {
                     self.status.stream_dropped.fetch_add(2, Ordering::Relaxed);
                 }

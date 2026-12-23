@@ -1113,3 +1113,48 @@ fn deck_changed_outside_does_not_keep_the_old_buffer() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
+
+/// Eine radio.json von 0.42.72 (vor dem Update) behält ihre Werte; was es noch nicht gab, kommt
+/// mit der Vorgabe dazu.
+#[test]
+fn show_from_before_the_update_keeps_its_settings() {
+    let old = RadioShow::from_json(
+        r#"{"version":1,"duck_db":-9.0,"cart_duck":false,"target_lufs":-14.0,
+            "crossfade_seconds":4.5,"duck_hold_seconds":0.8,
+            "out_monitor":{"db":2.0,"mute":false},"out_stream":{"db":-1.5,"mute":false}}"#,
+    )
+    .unwrap();
+    assert_eq!((old.duck_db, old.target_lufs), (-9.0, -14.0));
+    assert_eq!((old.crossfade_seconds, old.duck_hold_seconds), (4.5, 0.8));
+    assert_eq!((old.out_monitor.db, old.out_stream.db), (2.0, -1.5));
+    assert!(!old.cart_duck);
+    assert!(old.carts_duck_carts);
+    assert_eq!(old.levels, woa_radio::show::SourceLevels::default());
+}
+
+/// Gespeicherte Regler wirken ab dem ersten Ton, nicht nur in der Anzeige. Neuladen der Sendung
+/// von außen verstellt das laufende Pult nicht.
+#[test]
+fn stored_source_faders_reach_the_mixer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("musik.wav");
+    write_tone(&a, 4.0, 0.0, 0.2);
+    let play = |db: f64| {
+        let mut show = show_of(std::slice::from_ref(&a), 3.0);
+        show.levels.music = db;
+        let outside = show_of(std::slice::from_ref(&a), 3.0);
+        let (mut c, mut m) = Controller::new(show, SR);
+        c.start();
+        let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+        for _ in 0..60 {
+            block(&mut c, &mut m, &mut l, &mut r);
+        }
+        c.replace_show(outside);
+        for _ in 0..60 {
+            block(&mut c, &mut m, &mut l, &mut r);
+        }
+        l[BLOCK - 1]
+    };
+    let ratio = play(-6.0206) / play(0.0);
+    assert!((ratio - 0.5).abs() < 0.01, "Musik bei -6 dB: {ratio}");
+}
