@@ -274,3 +274,62 @@ fn end_of_playlist_with_repeat_all_starts_over_at_the_first() {
         "nach dem letzten der erste: {order:?}"
     );
 }
+
+/// Bei Zufall wechselt die Party durch alle Titel, statt die ersten zwei im Kreis zu spielen.
+#[test]
+fn shuffle_plays_more_than_two_titles() {
+    let dir = tempfile::tempdir().unwrap();
+    let playlist = (0..6)
+        .map(|k| {
+            let p = dir.path().join(format!("t{k}.wav"));
+            write_dc(&p, 3.0, 0.3);
+            PlaylistEntry::new(&p)
+        })
+        .collect();
+    let show = RadioShow {
+        crossfade_seconds: 1.0,
+        party_auto: true,
+        playlist,
+        ..RadioShow::default()
+    };
+    let (mut c, mut m) = Controller::new(show, SR);
+    c.toggle_shuffle();
+    c.party_enter();
+    c.party_toggle();
+    let mut heard = std::collections::BTreeSet::new();
+    for _ in 0..90 {
+        run(&mut c, &mut m, 0.1);
+        for s in 0..2 {
+            if playing(&c, s) {
+                heard.extend(index(&c, s));
+            }
+        }
+    }
+    assert!(heard.len() >= 3, "in 9 s nur {heard:?}");
+}
+
+/// Ein Titel, der nur doppelt so lang ist wie die Überblendung: Danach kommt der nächste, nicht
+/// noch einmal der alte.
+#[test]
+fn short_titles_do_not_bounce_back_to_the_previous_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let playlist = (0..4)
+        .map(|k| {
+            let p = dir.path().join(format!("t{k}.wav"));
+            write_dc(&p, 2.0, 0.3);
+            PlaylistEntry::new(&p)
+        })
+        .collect();
+    let show = RadioShow {
+        crossfade_seconds: 1.0,
+        party_auto: true,
+        playlist,
+        ..RadioShow::default()
+    };
+    let (mut c, mut m) = Controller::new(show, SR);
+    c.party_enter();
+    c.party_toggle();
+    run(&mut c, &mut m, 2.5);
+    assert!(playing(&c, 0));
+    assert_eq!(index(&c, 0), Some(2));
+}

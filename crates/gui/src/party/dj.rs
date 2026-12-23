@@ -592,7 +592,7 @@ impl PartyView {
                     self.dj.cue_held[side] = false;
                     desk.dj(DjCommand::CueUp { side });
                 }
-                (KeyAction::PlayPause, true) => desk.dj(if d.playing {
+                (KeyAction::PlayPause, true) => desk.dj(if d.playing || d.armed {
                     DjCommand::Pause { side }
                 } else {
                     DjCommand::Play { side }
@@ -852,7 +852,11 @@ impl PartyView {
                     .dj()
                     .filled()
                     .show(ui);
-                    let badge = deck_state_badge(d.playing, d.index.is_some(), col);
+                    let badge = if d.loading {
+                        StateChip::new("LÄDT …", ChipTone::Busy).icon(theme::ic::CIRCLE_NOTCH)
+                    } else {
+                        deck_state_badge(d.playing, d.index.is_some(), col)
+                    };
                     badge.dj().filled().show(ui);
                     let result = self.waves[side].get().map(|i| i.bpm);
                     match analysis_state(d.index.is_some(), result) {
@@ -1216,7 +1220,13 @@ impl PartyView {
                 self.dj.cue_held[side] = false;
                 desk.dj(DjCommand::CueUp { side });
             }
-            let (icon, word) = if d.playing { (theme::ic::PAUSE, "PAUSE") } else { (theme::ic::PLAY, "PLAY") };
+            let (icon, word) = if d.playing {
+                (theme::ic::PAUSE, "PAUSE")
+            } else if d.armed {
+                (theme::ic::CIRCLE_NOTCH, "GLEICH")
+            } else {
+                (theme::ic::PLAY, "PLAY")
+            };
             let r = crate::widgets::Key::new(&format!("{icon}  {word}"), egui::vec2(kw * 1.3, key_h))
                 .font(theme::label_font(17.0))
                 .radius(theme::RADIUS_PARTY)
@@ -1227,7 +1237,7 @@ impl PartyView {
                 .on_hover_text(format!("Play/Pause dieses Decks{}", key_hint(side, KeyAction::PlayPause)));
             dj_learn_menu(&r, woa_io::controller::Target::DjPlay(side));
             if r.clicked() {
-                desk.dj(if d.playing { DjCommand::Pause { side } } else { DjCommand::Play { side } });
+                desk.dj(if d.playing || d.armed { DjCommand::Pause { side } } else { DjCommand::Play { side } });
             }
             let r = crate::widgets::Key::new("SYNC", egui::vec2(kw * 0.85, key_h))
                 .font(theme::label_font(17.0))

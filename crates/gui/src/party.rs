@@ -596,7 +596,11 @@ impl PartyView {
                         .on_hover_text("Der Plattenteller dreht sich, solange dieses Deck spielt");
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                        let (badge, col) = deck_badge(live, s.playing, entry.is_some(), l);
+                        let (badge, col) = if s.loading {
+                            ("LÄDT …", theme::Badge::Neutral)
+                        } else {
+                            deck_badge(live, s.playing, entry.is_some(), l)
+                        };
                         ui.horizontal(|ui| {
                             ui.label(
                                 theme::panel_label(if side == Side::Left {
@@ -642,6 +646,8 @@ impl PartyView {
                             }
                             let (icon, word) = if s.playing {
                                 (theme::ic::PAUSE, "Pause")
+                            } else if s.armed {
+                                (theme::ic::CIRCLE_NOTCH, "gleich …")
                             } else {
                                 (theme::ic::PLAY, "Play")
                             };
@@ -659,7 +665,7 @@ impl PartyView {
                                 )
                                 .clicked()
                             {
-                                desk.party_side(k, !s.playing);
+                                desk.party_side(k, !(s.playing || s.armed));
                             }
                         });
                     });

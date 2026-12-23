@@ -21,6 +21,7 @@ use woa_dsp::analysis::track::{camelot_compatible, camelot_of_name};
 use woa_dsp::dj::Curve;
 
 use super::Controller;
+use super::duo::Loaded;
 use crate::PARTY_SIDES;
 use crate::djmix::DjCmd;
 use crate::level::db_to_gain;
@@ -261,6 +262,10 @@ impl Default for DjCtl {
 pub struct DjDeckView {
     pub index: Option<usize>,
     pub playing: bool,
+    /// Der Titel wird noch gelesen.
+    pub loading: bool,
+    /// Er startet von selbst, sobald er gelesen ist.
+    pub armed: bool,
     /// Stelle und Ende in Sekunden.
     pub position: f64,
     pub end: f64,
@@ -372,11 +377,8 @@ impl Controller {
                 if self.party_side_playing_pub(side) {
                     return Err("Das Deck spielt gerade; erst anhalten".into());
                 }
-                if !self.party_load_side(side, index) {
-                    return Err(self
-                        .message
-                        .clone()
-                        .unwrap_or_else(|| "Laden ging nicht".into()));
+                if self.party_load_side(side, index) == Loaded::Failed {
+                    return Err(self.dj_load_error());
                 }
                 Ok(())
             }
@@ -408,6 +410,9 @@ impl Controller {
             DjCommand::Sync { side, on } => {
                 side_ok(side)?;
                 if on {
+                    if self.party_loading(side) || self.party_loading(1 - side) {
+                        return Err(DJ_LOADING.into());
+                    }
                     self.dj_sync(side)
                 } else {
                     self.dj.decks[side].sync = false;
@@ -579,6 +584,8 @@ impl Controller {
             DjDeckView {
                 index: pv.sides[s].index,
                 playing: pv.sides[s].playing,
+                loading: pv.sides[s].loading,
+                armed: pv.sides[s].armed,
                 position: pos,
                 end: pv.sides[s].end,
                 bpm,
@@ -689,9 +696,29 @@ impl Controller {
         self.dj.decks[side].cue_point.unwrap_or(0.0)
     }
 
+    /// Hinweis, warum auf dem Deck nichts zu machen ist.
+    fn dj_not_loaded(&self, side: usize) -> String {
+        if self.party_loading(side) {
+            DJ_LOADING.into()
+        } else {
+            "Auf dem Deck liegt kein Titel".into()
+        }
+    }
+
+    fn dj_load_error(&self) -> String {
+        self.message
+            .clone()
+            .unwrap_or_else(|| "Laden ging nicht".into())
+    }
+
+    /// „Weiter“ läuft: Deck `from` hält an, sobald der Fader drüben ist.
+    pub(super) fn dj_handover_from(&mut self, from: usize) {
+        self.dj.handover = Some(from);
+    }
+
     fn dj_cue_down(&mut self, side: usize) -> Result<(), String> {
         if !self.party_loaded_pub(side) {
-            return Err("Auf dem Deck liegt kein Titel".into());
+            return Err(self.dj_not_loaded(side));
         }
         if self.party_side_playing_pub(side) && !self.dj.decks[side].cue_held {
             // Läuft: zurück zum Cue und anhalten.
@@ -762,29 +789,30 @@ impl Controller {
     }
 
     fn dj_transition(&mut self) -> Result<(), String> {
-        if !(0..PARTY_SIDES).any(|s| self.party_loaded_pub(s)) {
+        if !(0..PARTY_SIDES).any(|s| self.party_loaded_pub(s) || self.party_loading(s)) {
             return Err("Auf den Decks liegt kein Titel".into());
         }
         if !self.party_playing() {
-            self.party_toggle();
+            self.party_start();
             return Ok(());
         }
         let l = self.party_live_side();
         let o = 1 - l;
-        if !self.party_loaded_pub(o) {
+        if !self.party_loaded_pub(o) && !self.party_loading(o) {
             let Some(i) = self.party_next_after(l) else {
                 return Err("Nach diesem Titel kommt keiner mehr".into());
             };
-            if !self.party_load_side(o, i) {
-                return Err(self
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "Laden ging nicht".into()));
+            if self.party_load_side(o, i) == Loaded::Failed {
+                return Err(self.dj_load_error());
             }
+        }
+        if self.party_loading(o) {
+            self.party_blend_when_ready(o);
+            return Ok(());
         }
         let xf = self.crossfade_frames().max(1);
         self.party_transition(l, o, xf);
-        self.dj.handover = Some(l);
+        self.dj_handover_from(l);
         Ok(())
     }
 
@@ -862,7 +890,7 @@ impl Controller {
 
     fn dj_hot_cue(&mut self, side: usize, slot: usize, clear: bool) -> Result<(), String> {
         if !self.party_loaded_pub(side) {
-            return Err("Auf dem Deck liegt kein Titel".into());
+            return Err(self.dj_not_loaded(side));
         }
         let pos = self.dj_pos(side);
         let Some(info) = self.dj_info_mut(side) else {
@@ -922,17 +950,26 @@ impl Controller {
         Ok(())
     }
 
-    /// Ein neuer Titel liegt auf dem Deck: Cue an den Anfang, Schleife und Sync aus.
-    pub(super) fn dj_on_load(&mut self, side: usize, start_frames: usize) {
+    /// Das Deck bekommt einen neuen Titel: Schleife, Sync und die Angaben zum alten gehen. Schon
+    /// beim Anfordern, denn die Oberfläche schickt die neuen Angaben oft, bevor er gelesen ist.
+    pub(super) fn dj_on_load(&mut self, side: usize) {
         let d = &mut self.dj.decks[side];
-        d.cue_point = Some(start_frames as f64 / f64::from(self.rate));
+        d.cue_point = None;
         d.cue_held = false;
         d.sync = false;
         d.loop_beats = None;
         d.info = None;
         self.send(Cmd::Dj(DjCmd::Loop { side, frames: None }));
     }
+
+    /// Der neue Titel ist eingelegt: Cue an seinen Anfang.
+    pub(super) fn dj_cue_at(&mut self, side: usize, start_frames: usize) {
+        self.dj.decks[side].cue_point = Some(start_frames as f64 / f64::from(self.rate));
+    }
 }
+
+/// Hinweis, solange der Titel noch gelesen wird.
+const DJ_LOADING: &str = "Der Titel lädt noch";
 
 /// Hinweis an den gesperrten Cue-Tasten.
 pub const DJ_NO_CUE: &str = "Kopfhörer-Cue braucht einen Vorhör-Ausgang (Einstellungen → \

@@ -1490,6 +1490,22 @@
       "tun": "Mit bereitliegendem Update auf Sendung gehen und „Jetzt installieren“ klicken.",
       "erwartet": "WOA sagt, dass zuerst die Sendung beendet werden muss. Nach „Abbrechen“ ist der Knopf wieder da.",
       "version": "0.42.70"
+    },
+    {
+      "id": "party-decks-laden-im-hintergrund",
+      "ansicht": "Party Einfach",
+      "titel": "Party: Decks laden im Hintergrund",
+      "tun": "In der Radio-Ansicht einen Titel starten, dann in die Party wechseln. Dort Titel laufen lassen, „Weiter“ und „Zurück“ drücken und gleich danach andere Tasten benutzen. In der DJ-Ansicht einen langen Titel auf ein Deck legen und sofort Play drücken.",
+      "erwartet": "Der laufende Titel spielt beim Wechsel ohne Lücke weiter. Keine Taste hängt. Ein ladendes Deck zeigt „LÄDT …“, nach dem Druck auf Play „gleich …“, und startet dann von selbst. Noch ein Druck nimmt den Start zurück.",
+      "version": "0.42.72"
+    },
+    {
+      "id": "party-zufall-alle-titel",
+      "ansicht": "Party Einfach",
+      "titel": "Party: Zufall spielt alle Titel",
+      "tun": "In der Party mit mindestens fünf Titeln Zufall und Auto-Übergang einschalten und mehrere Übergänge abwarten (mit dem Springen kurz vor das Ende geht es schneller).",
+      "erwartet": "Es kommen immer neue Titel, nicht zwei im Wechsel.",
+      "version": "0.42.72"
     }
   ]
 }

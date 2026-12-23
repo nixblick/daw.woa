@@ -2756,7 +2756,7 @@ impl RadioDesk {
                 let Some(d) = self.dj_deck(side) else {
                     return;
                 };
-                self.dj(if d.playing {
+                self.dj(if d.playing || d.armed {
                     DjCommand::Pause { side }
                 } else {
                     DjCommand::Play { side }
@@ -2813,11 +2813,7 @@ impl RadioDesk {
         match e {
             Effect::StartOrNext => self.with(|c| c.party_next()),
             Effect::Stop | Effect::Pause => self.with(|c| c.party_pause_all()),
-            Effect::Play => self.with(|c| {
-                if !c.party_playing() {
-                    c.party_toggle();
-                }
-            }),
+            Effect::Play => self.with(|c| c.party_start()),
             Effect::Previous => self.with(|c| c.party_previous()),
             Effect::Restart => self.with(|c| c.party_restart()),
             Effect::Seek(s) => self.with(move |c| c.party_seek(s)),

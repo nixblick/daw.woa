@@ -274,6 +274,9 @@ pub struct Controller {
     /// Zuletzt bereitgelegter Titel (Pfad, Dateistand, Puffer): neu bereitlegen (Cues geändert,
     /// Titel wiederholen) liest nicht noch einmal.
     last_queued: Option<(PathBuf, Option<String>, Shared<Stereo>)>,
+    /// Puffer des laufenden und des bereitgelegten Titels (uid). Der Mixer hält sie ohnehin; so
+    /// übernimmt die Party den laufenden Titel, ohne ihn neu zu lesen.
+    queued_bufs: Vec<(u32, Shared<Stereo>)>,
     /// Seit wann [`Self::wanted`] und die vorgemerkten Decks warten (Protokoll).
     wanted_since: std::time::Instant,
     deck_armed_since: [std::time::Instant; crate::DECKS],
@@ -480,6 +483,7 @@ impl Controller {
             hold_since: None,
             holds: 0,
             last_queued: None,
+            queued_bufs: Vec::new(),
             wanted_since: std::time::Instant::now(),
             deck_armed_since: [std::time::Instant::now(); crate::DECKS],
             slow_logged: None,
@@ -1907,6 +1911,8 @@ impl Controller {
                 // Ein hartes Event wartet nur, solange seine Zeit noch kommt. Danach (zwei Events
                 // zur selben Zeit) ist es ein gewöhnlicher nächster Titel.
                 let start = self.event_start(uid);
+                self.queued_bufs.retain(|(u, _)| *u != uid);
+                self.queued_bufs.push((uid, buf.clone()));
                 self.send(Cmd::Queue {
                     uid,
                     buf,
@@ -3073,11 +3079,28 @@ impl Controller {
         self.deck_return_tick();
         self.party_tick();
         self.dj_tick();
+        self.drop_played_bufs();
+    }
+
+    /// Hält nur die Puffer fest, die der Mixer noch braucht (läuft, liegt bereit, pausiert).
+    fn drop_played_bufs(&mut self) {
+        if self.queued_bufs.is_empty() {
+            return;
+        }
+        let current = self.status.current.load(Ordering::Acquire);
+        let (pending, paused) = (self.pending, self.paused.map(|(u, _, _)| u));
+        self.queued_bufs
+            .retain(|(u, _)| *u == current || Some(*u) == pending || Some(*u) == paused);
     }
 
     /// Fordert Cue-Titel und (bei laufender Sendung) den nächsten Titel zum Vorab-Dekodieren
     /// an, sobald sie feststehen. Läuft jeden Takt, rechnet aber nur bei Änderung (#595).
     fn preload_tick(&mut self) {
+        // In der Party spielen die zwei Decks, sie fordern selbst an. Der Cue und sein Nächster
+        // wären hier zwei Titel umsonst: Rechenzeit und je Titel rund 90 MB.
+        if self.duo.is_some() {
+            return;
+        }
         let mut want: Vec<usize> = Vec::new();
         if let Some(i) = self.show.first_music_from(self.cue_index()) {
             want.push(i);
