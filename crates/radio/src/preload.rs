@@ -148,6 +148,15 @@ impl Preloader {
         Poll::Pending
     }
 
+    /// Verwirft alles außer `paths`. Was gerade gelesen wird, landet danach nirgends.
+    pub(crate) fn keep_only(&self, paths: &[PathBuf]) {
+        if let Ok(mut c) = self.cache.lock() {
+            c.slots.retain(|p, _| paths.contains(p));
+            c.order.retain(|p| paths.contains(p));
+            c.queue.retain(|p| paths.contains(p));
+        }
+    }
+
     fn forget(&self, path: &Path) {
         if let Ok(mut c) = self.cache.lock() {
             c.slots.remove(path);

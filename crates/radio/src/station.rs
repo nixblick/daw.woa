@@ -624,6 +624,8 @@ fn run(
                 .and_then(|p| p.sides[p.live].index)
                 .unwrap_or_else(|| c.cue_index()),
             running: c.party_playing()
+                // Startet gleich: Die große Taste nimmt das zurück.
+                || c.party_armed()
                 || (c.is_running() && st.current.load(Ordering::Acquire) != NONE),
             start_waiting: c.start_waiting(),
             holding: c.holding(),
