@@ -7,7 +7,8 @@ Enthält alles aus 0.42.70 und 0.42.71, die nicht veröffentlicht wurden.
 - **Party- und DJ-Decks laden im Hintergrund:** Bisher las WOA ihre Titel im Steuer-Thread, so lange standen alle Tasten. Beim Wechsel in die Party war das im Test eine gute halbe Sekunde, jetzt nichts Messbares mehr. Der laufende Titel wird ohne neues Lesen übernommen.
 - **Tasten warten auf den Titel:** Wer Play, „Weiter“ oder „Zurück“ drückt, solange ein Deck lädt, muss nicht noch einmal drücken. Das Deck zeigt „LÄDT …“ und „gleich …“ und startet von selbst, Pause nimmt es zurück. Ist der nächste Titel beim Ende des laufenden noch nicht da, übernimmt er gleich danach. Eine unlesbare Datei wird übersprungen.
 - **Weniger Arbeitsspeicher in der Party:** Die Playlist lädt dort keine Titel mehr auf Vorrat, die niemand spielt. Im Test sank der Höchststand von 443 auf 301 MB.
-- **Zufall in der Party spielt alle Titel:** Bisher liefen mit Auto-Übergang nur die ersten zwei Titel im Kreis. Dasselbe geschah bei Titeln, die höchstens doppelt so lang sind wie die Überblendung.
+- **Zufall in der Party spielt jeden Titel einmal je Runde:** Bisher liefen mit Auto-Übergang nur die ersten zwei Titel im Kreis. Dasselbe geschah bei Titeln, die höchstens doppelt so lang sind wie die Überblendung.
+- **Keine Stille mehr nach „Weiter“ und „Zurück“ in der Party (Code-Review 23.12.2026):** Nach „Weiter“ lief der alte Titel unhörbar mit, und endete der neue vor ihm, blieb es still. Jetzt hält er an, sobald der Übergang fertig ist. Nach „Zurück“ konnte die Automatik den gerade gestarteten Titel wieder austauschen. „Weiter“ während eines Übergangs führt jetzt zum nächsten Titel statt zurück zum alten.
 
 ## 0.42.71 — 2026-12-23
 

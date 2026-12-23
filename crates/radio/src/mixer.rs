@@ -336,6 +336,9 @@ pub struct Status {
     pub party_pos: [AtomicU64; PARTY_SIDES],
     pub party_end: [AtomicU64; PARTY_SIDES],
     pub party_done: [AtomicU32; PARTY_SIDES],
+    /// So viele [`Cmd::PartyPlay`] hat der Mixer je Seite ausgeführt. Der Controller sieht daran,
+    /// ob der Zustand oben seinen letzten Start schon enthält.
+    pub party_plays: [AtomicU32; PARTY_SIDES],
     /// Stellung des Party-Crossfaders, wie der Mixer sie gerade fährt (f32-Bits).
     pub party_fader: AtomicU32,
     /// DJ-Ansicht: wirksames Tempo je Seite (f64-Bits), Spitze je Kanal nach dem Fader,
@@ -389,6 +392,7 @@ impl Default for Status {
             party_pos: std::array::from_fn(|_| AtomicU64::new(0)),
             party_end: std::array::from_fn(|_| AtomicU64::new(0)),
             party_done: std::array::from_fn(|_| AtomicU32::new(0)),
+            party_plays: std::array::from_fn(|_| AtomicU32::new(0)),
             party_fader: AtomicU32::new(0),
             dj_speed: std::array::from_fn(|_| AtomicU64::new(1.0f64.to_bits())),
             dj_peak: std::array::from_fn(|_| AtomicU32::new(0)),
@@ -784,6 +788,8 @@ pub struct Mixer {
     /// Party: zwei eigene Seiten über den Crossfader, im Musikzweig.
     party: [Option<DeckPlay>; PARTY_SIDES],
     party_fader: Fader,
+    /// Ausgeführte Starts je Party-Seite ([`Status::party_plays`]).
+    party_plays: [u32; PARTY_SIDES],
     /// DJ-Ansicht der Party (Leser, EQ, Filter, Fader, Kopfhörer-Bus).
     dj: crate::djmix::DjMix,
     voice_pending: Option<VoicePending>,
@@ -909,6 +915,7 @@ impl Mixer {
             decks: std::array::from_fn(|_| None),
             party: std::array::from_fn(|_| None),
             party_fader: Fader::new(0.0, r),
+            party_plays: [0; PARTY_SIDES],
             dj: crate::djmix::DjMix::new(r),
             voice_pending: None,
             voice: None,
@@ -1201,6 +1208,9 @@ impl Mixer {
                     }
                 }
                 Cmd::PartyPlay(side) => {
+                    if let Some(n) = self.party_plays.get_mut(side) {
+                        *n = n.wrapping_add(1);
+                    }
                     if let Some(Some(d)) = self.party.get_mut(side) {
                         if let Some(f) = self
                             .dj
@@ -1946,6 +1956,8 @@ impl Mixer {
             s.party_state[k].store(state, Ordering::Release);
             s.party_pos[k].store(pos, Ordering::Release);
             s.party_end[k].store(end, Ordering::Release);
+            // Zuletzt: Wer den Zähler sieht, sieht auch den Zustand dazu.
+            s.party_plays[k].store(self.party_plays[k], Ordering::Release);
         }
         s.party_fader
             .store(self.party_fader.pos().to_bits(), Ordering::Release);

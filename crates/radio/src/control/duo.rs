@@ -86,6 +86,16 @@ pub(super) struct Duo {
     /// Der Titel auf der Seite ist gespielt (zu Ende oder abgelöst): Er darf nicht noch einmal
     /// der „nächste“ sein, sonst liefen zwei Titel im Kreis.
     played: [bool; PARTY_SIDES],
+    /// Gesendete Starts je Seite und wann der letzte: Bis der Mixer ihn meldet
+    /// ([`Status::party_plays`](crate::mixer::Status::party_plays)), gilt die Seite als spielend.
+    plays: [u32; PARTY_SIDES],
+    play_sent: [Option<std::time::Instant>; PARTY_SIDES],
+    /// Diese Seite wird gerade abgelöst: Sie hält an, sobald der Fader drüben ist.
+    handover: Option<usize>,
+    /// „Weiter“ noch einmal gedrückt, während der Fader fuhr: gleich danach der nächste.
+    again: bool,
+    /// Eine Seite hat ihren Titel gewechselt: der Lader hält vielleicht einen, den niemand will.
+    trim: bool,
     /// Die hörbare Seite (0 links, 1 rechts).
     live: usize,
 }
@@ -125,8 +135,9 @@ impl Controller {
             return;
         }
         let mut duo = Duo::default();
-        for (s, seen) in duo.done_seen.iter_mut().enumerate() {
-            *seen = self.status.party_done[s].load(Ordering::Acquire);
+        for s in 0..PARTY_SIDES {
+            duo.done_seen[s] = self.status.party_done[s].load(Ordering::Acquire);
+            duo.plays[s] = self.status.party_plays[s].load(Ordering::Acquire);
         }
         self.duo = Some(duo);
         // Wartet die Playlist noch auf eine Datei, darf der Titel nicht unter den Party-Decks
@@ -159,7 +170,7 @@ impl Controller {
                     if now > pos {
                         self.send(Cmd::PartySeek(0, (now - pos) as i64));
                     }
-                    self.send(Cmd::PartyPlay(0));
+                    self.party_play(0);
                 }
             }
             None => {
@@ -187,13 +198,31 @@ impl Controller {
         };
         // Der Lader gehört wieder der Playlist.
         self.preload_key.clear();
-        let l = duo.live;
-        let playing = self.status.party_state[l].load(Ordering::Acquire) == DECK_PLAYING;
-        let pos = self.status.party_pos[l].load(Ordering::Acquire) as usize;
-        let index = duo.uid[l].and_then(|u| self.index_of(u));
         for s in 0..PARTY_SIDES {
             self.send(Cmd::PartyStop(s));
         }
+        let l = duo.live;
+        // Nichts zu hören, aber gleich käme ein Titel (er lädt noch, oder sein Start ist eben erst
+        // hinaus): Die Playlist beginnt mit ihm, sonst würde es still.
+        let sounds = |s: usize| self.status.party_state[s].load(Ordering::Acquire) == DECK_PLAYING;
+        if !sounds(l) {
+            let coming = (0..PARTY_SIDES).find(|&s| {
+                duo.loading[s].is_some_and(|w| matches!(w.then, Then::Play | Then::Blend))
+                    || self.party_start_pending(&duo, s)
+            });
+            if let Some(i) = coming
+                .and_then(|s| duo.uid[s])
+                .and_then(|u| self.index_of(u))
+            {
+                self.set_cue(i);
+                self.start();
+                return;
+            }
+        }
+        self.preload.keep_only(&[]);
+        let playing = self.status.party_state[l].load(Ordering::Acquire) == DECK_PLAYING;
+        let pos = self.status.party_pos[l].load(Ordering::Acquire) as usize;
+        let index = duo.uid[l].and_then(|u| self.index_of(u));
         let Some(i) = index else {
             return;
         };
@@ -242,6 +271,11 @@ impl Controller {
     /// Crossfader von Hand (0 links, 1 rechts). Ersetzt eine laufende Automatik-Fahrt.
     pub fn party_fader(&mut self, pos: f32) {
         if self.duo.is_some() && pos.is_finite() {
+            // Die Hand ersetzt die Fahrt, dann laufen beide weiter, bis sie jemand anhält.
+            if let Some(d) = self.duo.as_mut() {
+                d.handover = None;
+                d.again = false;
+            }
             self.send(Cmd::PartyFader {
                 to: pos.clamp(0.0, 1.0),
                 frames: 0,
@@ -258,7 +292,7 @@ impl Controller {
             if let Some(d) = self.duo.as_mut() {
                 d.stopping[side] = false;
             }
-            self.send(Cmd::PartyPlay(side));
+            self.party_send_play(side);
         } else {
             self.party_arm(side, Then::Play);
         }
@@ -292,7 +326,7 @@ impl Controller {
         }
     }
 
-    /// Startet eine Seite von selbst, sobald ihr Titel gelesen ist?
+    /// Kommt gleich Ton, sobald ein Titel gelesen ist?
     pub fn party_armed(&self) -> bool {
         (0..PARTY_SIDES).any(|s| self.party_side_armed(s))
     }
@@ -313,7 +347,14 @@ impl Controller {
         if self.duo.is_none() || self.party_playing() || self.party_armed() {
             return;
         }
-        let l = self.party_live();
+        // Nach dem letzten Titel beginnt bei Zufall eine neue Runde.
+        if self.shuffle && self.duo.as_ref().is_some_and(|d| d.uid.contains(&None)) {
+            self.played.clear();
+        }
+        // „Zurück“ gedrückt, der vorige Titel lädt noch: Er soll spielen, nicht der alte.
+        let l = (0..PARTY_SIDES)
+            .find(|&s| self.party_then(s) == Some(Then::Back))
+            .unwrap_or_else(|| self.party_live());
         // Der hörbare Titel zählt, auch wenn er noch lädt. Nur eine leere Seite überlässt der
         // anderen den Start.
         let side = if self.party_loaded(l) || self.party_loading(l) {
@@ -348,6 +389,13 @@ impl Controller {
         }
         if !self.party_playing() {
             self.party_start();
+            return;
+        }
+        // Der Fader fährt noch: nicht zum alten Titel zurück, sondern danach weiter.
+        if let Some(d) = self.duo.as_mut()
+            && d.handover.is_some()
+        {
+            d.again = true;
             return;
         }
         let l = self.party_live();
@@ -486,6 +534,29 @@ impl Controller {
 
     fn party_side_playing(&self, s: usize) -> bool {
         self.status.party_state[s].load(Ordering::Acquire) == DECK_PLAYING
+            || self
+                .duo
+                .as_ref()
+                .is_some_and(|d| self.party_start_pending(d, s))
+    }
+
+    /// Ist ein Start von Seite `s` hinaus, den der Mixer noch nicht gemeldet hat? Nach einer
+    /// Sekunde (Warteschlange voll, Ausgabe steht) zählt wieder nur, was er meldet.
+    fn party_start_pending(&self, d: &Duo, s: usize) -> bool {
+        d.plays[s] != self.status.party_plays[s].load(Ordering::Acquire)
+            && d.play_sent[s].is_some_and(|t| t.elapsed().as_secs() < 1)
+    }
+
+    fn party_send_play(&mut self, s: usize) {
+        if let Some(d) = self.duo.as_mut() {
+            // Vom gemeldeten Stand aus, falls früher ein Befehl verloren ging.
+            if d.play_sent[s].is_none_or(|t| t.elapsed().as_secs() >= 1) {
+                d.plays[s] = self.status.party_plays[s].load(Ordering::Acquire);
+            }
+            d.plays[s] = d.plays[s].wrapping_add(1);
+            d.play_sent[s] = Some(std::time::Instant::now());
+        }
+        self.send(Cmd::PartyPlay(s));
     }
 
     fn party_loaded(&self, s: usize) -> bool {
@@ -497,7 +568,18 @@ impl Controller {
         Some(self.duo.as_ref()?.loading[s]?.then)
     }
 
+    /// Startet Seite `s` von selbst, sobald ihr Titel gelesen ist? „Zurück“ im Stand tut das
+    /// nicht.
     fn party_side_armed(&self, s: usize) -> bool {
+        match self.party_then(s) {
+            Some(Then::Play | Then::Blend) => true,
+            Some(Then::Back) => self.party_playing(),
+            Some(Then::Stand) | None => false,
+        }
+    }
+
+    /// Wartet jemand auf den Titel dieser Seite?
+    fn party_side_wanted(&self, s: usize) -> bool {
         self.party_then(s).is_some_and(|t| t != Then::Stand)
     }
 
@@ -530,6 +612,7 @@ impl Controller {
     fn party_disarm(&mut self, s: usize) {
         if let Some(d) = self.duo.as_mut() {
             d.carry = false;
+            d.again = false;
             if let Some(w) = d.loading[s].as_mut() {
                 w.then = Then::Stand;
             }
@@ -541,7 +624,7 @@ impl Controller {
         // Steht die alte Seite schon, liegt dort vielleicht der übernächste Titel: Er hat noch
         // nicht übergeben.
         let was_playing = self.party_side_playing(from);
-        self.send(Cmd::PartyPlay(to));
+        self.party_send_play(to);
         self.send(Cmd::PartyFader {
             to: to as f32,
             frames,
@@ -552,6 +635,9 @@ impl Controller {
             d.fired[to] = false;
             d.stopping[to] = false;
             d.live = to;
+            // Die DJ-Ansicht hält das alte Deck selbst an (`dj_handover_tick`).
+            d.handover = (was_playing && !self.dj.view).then_some(from);
+            d.again = false;
         }
         tracing::info!(from, to, frames, "party: transition");
     }
@@ -581,6 +667,11 @@ impl Controller {
             return Loaded::Failed;
         };
         let (uid, path) = (e.uid, e.path.clone());
+        if let Some(d) = self.duo.as_mut() {
+            d.trim = true;
+            // Der Titel, der hier abgelöst wurde, ist weg.
+            d.handover = d.handover.filter(|&s| s != side);
+        }
         if let Some(buf) = self.party_buffer_of(&path) {
             self.dj_on_load(side);
             self.party_place(side, index, buf, from);
@@ -650,6 +741,10 @@ impl Controller {
     fn party_load_failed(&mut self, uid: u32, err: String) {
         tracing::warn!(art = "radio.party_load_failed", error = %err, "party: load failed");
         self.failed.push(uid);
+        if self.shuffle {
+            // Sonst würfelt der Zufall ihn wieder.
+            self.played.push(uid);
+        }
         self.say(codes::MSG_PARTY_LOAD_FAILED, err);
     }
 
@@ -719,7 +814,11 @@ impl Controller {
             if done == Loaded::Failed {
                 // Der Übergang gilt weiter, mit dem nächsten lesbaren Titel.
                 if let Some(d) = self.duo.as_mut() {
-                    d.carry |= w.then == Then::Blend && !self.dj.view;
+                    d.carry |= matches!(w.then, Then::Play | Then::Blend) && !self.dj.view;
+                }
+                // Play galt dem Abend, nicht der kaputten Datei: dann eben die andere Seite.
+                if w.then == Then::Play && !self.dj.view {
+                    self.party_start();
                 }
                 continue;
             }
@@ -769,7 +868,7 @@ impl Controller {
         let (l, uid_l, uid_o) = (d.live, d.uid[d.live], d.uid[1 - d.live]);
         let o = 1 - l;
         // Auf die Seite wartet schon jemand (z. B. „Zurück“): nicht austauschen.
-        if self.party_side_playing(o) || self.party_side_armed(o) {
+        if self.party_side_playing(o) || self.party_side_wanted(o) {
             return;
         }
         let carry = self
@@ -808,6 +907,12 @@ impl Controller {
                 }
                 _ => {}
             },
+            // Zufall traf eine unlesbare Datei: im nächsten Takt neu würfeln.
+            None if carry && self.shuffle && !self.party_playing() => {
+                if let Some(d) = self.duo.as_mut() {
+                    d.carry = true;
+                }
+            }
             None if uid_o.is_some() => {
                 // Nichts folgt (Ende der Playlist ohne Wiederholen, #434) oder der Titel ist
                 // weg: die Seite leeren. Sonst bliebe der vorletzte, schon gespielte Titel
@@ -821,6 +926,15 @@ impl Controller {
     /// Takt der Party-Decks (aus [`Controller::pump`]).
     pub(super) fn party_tick(&mut self) {
         self.party_loading_tick();
+        self.party_handover_tick();
+        // Ein Start, den der Mixer noch nicht gemeldet hat, zählt als spielend. Sonst hielte
+        // dieser Takt die neue Seite für frei und lüde ihr einen anderen Titel unter.
+        let playing: [bool; PARTY_SIDES] = std::array::from_fn(|s| self.party_side_playing(s));
+        let starting: [bool; PARTY_SIDES] = std::array::from_fn(|s| {
+            self.duo
+                .as_ref()
+                .is_some_and(|d| self.party_start_pending(d, s))
+        });
         let Some(d) = self.duo.as_mut() else {
             return;
         };
@@ -832,9 +946,6 @@ impl Controller {
             d.played[s] |= *e;
         }
         // Hörbar: von den spielenden Seiten die, auf die der Fader zeigt.
-        let playing: [bool; PARTY_SIDES] = std::array::from_fn(|s| {
-            self.status.party_state[s].load(Ordering::Acquire) == DECK_PLAYING
-        });
         let x = f32::from_bits(self.status.party_fader.load(Ordering::Acquire));
         let live = match playing {
             [true, false] => 0,
@@ -855,7 +966,8 @@ impl Controller {
             let rest = self.party_rest(live);
             let xf = self.crossfade_frames();
             // Auch am Ende selbst: Kam der Takt erst danach dran, bliebe es sonst still.
-            let due = ended[live] || (xf > 0 && playing[live] && rest <= xf);
+            // Die Restzeit gilt erst, wenn der Mixer den Start gemeldet hat.
+            let due = !starting[live] && (ended[live] || (xf > 0 && playing[live] && rest <= xf));
             if due && !fired && !playing[o] {
                 if here && !played {
                     self.party_transition(live, o, rest.max(1));
@@ -875,15 +987,81 @@ impl Controller {
         // von selbst), die fertige lädt danach den Titel hinter ihr vor.
         if let Some(d) = self.duo.as_mut() {
             let l = d.live;
-            if ended[l]
-                && !d.carry
-                && self.status.party_state[l].load(Ordering::Acquire) != DECK_PLAYING
-                && d.uid[1 - l].is_some()
-                && self.status.party_state[1 - l].load(Ordering::Acquire) != DECK_PLAYING
-            {
+            if ended[l] && !d.carry && !playing[l] && d.uid[1 - l].is_some() && !playing[1 - l] {
                 d.live = 1 - l;
             }
         }
+        self.party_mark_played();
         self.party_sync_idle();
+        self.party_trim();
+    }
+
+    /// Die alte Seite `from` eines laufenden Übergangs hält hinterher an (Wechsel der Ansicht).
+    pub(super) fn party_handover_from(&mut self, from: usize) {
+        if let Some(d) = self.duo.as_mut() {
+            d.handover = Some(from);
+        }
+    }
+
+    /// Nach einem Übergang hält die alte Seite an, sobald der Fader drüben ist. Liefe sie
+    /// unhörbar weiter, wäre am Ende des neuen Titels keine Seite für den nächsten frei.
+    fn party_handover_tick(&mut self) {
+        let Some(from) = self.duo.as_ref().and_then(|d| d.handover) else {
+            return;
+        };
+        let to = 1 - from;
+        // Der Fader meldet erst nach dem Start der neuen Seite, wo er wirklich steht.
+        if self
+            .duo
+            .as_ref()
+            .is_some_and(|d| self.party_start_pending(d, to))
+        {
+            return;
+        }
+        let x = f32::from_bits(self.status.party_fader.load(Ordering::Acquire));
+        if (x - to as f32).abs() > 1e-3 {
+            return;
+        }
+        let again = self.duo.as_ref().is_some_and(|d| d.again);
+        if self.party_side_playing(from) {
+            self.party_pause(from);
+        }
+        if let Some(d) = self.duo.as_mut() {
+            d.handover = None;
+            d.again = false;
+            // „Weiter“ kam währenddessen noch einmal.
+            d.carry |= again;
+        }
+    }
+
+    /// Zufall: Was hörbar lief, kommt in dieser Runde nicht noch einmal.
+    fn party_mark_played(&mut self) {
+        if !self.shuffle {
+            return;
+        }
+        let l = self.party_live();
+        if self.party_side_playing(l)
+            && let Some(uid) = self.duo.as_ref().and_then(|d| d.uid[l])
+            && !self.played.contains(&uid)
+        {
+            self.played.push(uid);
+        }
+    }
+
+    /// Der Lader behält nur, worauf eine Seite wartet: Ein langer Mix, der doch nicht gewünscht
+    /// war, läge sonst den ganzen Abend im Speicher.
+    fn party_trim(&mut self) {
+        let Some(d) = self.duo.as_mut() else {
+            return;
+        };
+        if !std::mem::take(&mut d.trim) {
+            return;
+        }
+        let waiting: Vec<_> = (0..PARTY_SIDES)
+            .filter(|&s| self.party_loading(s))
+            .filter_map(|s| self.show.playlist.get(self.party_view_index(s)?))
+            .map(|e| e.path.clone())
+            .collect();
+        self.preload.keep_only(&waiting);
     }
 }

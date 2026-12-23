@@ -836,7 +836,9 @@ impl Controller {
     /// Sync hält das Tempo am anderen Deck (dessen Fader kann sich bewegen).
     pub(super) fn dj_tick(&mut self) {
         if !self.dj.view {
-            self.dj.handover = None;
+            if let Some(from) = self.dj.handover.take() {
+                self.party_handover_from(from);
+            }
             return;
         }
         self.dj_handover_tick();
@@ -917,6 +919,9 @@ impl Controller {
     }
 
     fn dj_loop(&mut self, side: usize, beats: Option<u32>) -> Result<(), String> {
+        if self.party_loading(side) {
+            return Err(DJ_LOADING.into());
+        }
         let r = f64::from(self.rate);
         let Some(n) = beats else {
             self.dj.decks[side].loop_beats = None;

@@ -297,3 +297,136 @@ fn dj_transition_waits_for_the_loading_deck() {
         !side(c, 0).playing && side(c, 0).index == Some(2) && !side(c, 0).loading
     });
 }
+
+/// „Zurück“ auf einen Titel, der erst gelesen werden muss: Er spielt und bleibt liegen, die
+/// Automatik schiebt der Seite keinen anderen unter.
+#[test]
+fn back_to_a_title_that_must_be_read_keeps_playing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut c, mut m) = party(dir.path(), &[60.0, 60.0, 60.0, 60.0]);
+    c.set_cue(2);
+    c.party_enter();
+    c.party_start();
+    until(
+        &mut c,
+        &mut m,
+        "dritter läuft, vierter liegt bereit",
+        |c| side(c, 0).playing && side(c, 0).index == Some(2) && both_ready(c),
+    );
+    c.party_previous();
+    until(&mut c, &mut m, "der zweite läuft", |c| side(c, 1).playing);
+    for _ in 0..400 {
+        c.pump();
+        assert!(side(&c, 1).playing);
+        assert_eq!(side(&c, 1).index, Some(1));
+        sound(&mut m, 1);
+    }
+    assert!(sound(&mut m, 4) > 0.1, "und ist zu hören");
+}
+
+/// „Weiter“ früh im Titel: Der alte hält danach an und macht seine Seite frei, also geht es am
+/// Ende des neuen weiter. Ein zweiter Druck während der Fahrt führt weiter, nicht zurück.
+#[test]
+fn next_early_in_a_long_title_does_not_end_in_silence() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut c, mut m) = party(dir.path(), &[120.0, 4.0, 4.0, 60.0]);
+    c.party_enter();
+    c.party_start();
+    until(&mut c, &mut m, "läuft", |c| {
+        side(c, 0).playing && both_ready(c)
+    });
+    c.party_next();
+    until(&mut c, &mut m, "der dritte kommt von selbst", |c| {
+        side(c, 0).playing && side(c, 0).index == Some(2)
+    });
+    until(&mut c, &mut m, "der vierte", |c| {
+        side(c, 1).playing && side(c, 1).index == Some(3)
+    });
+}
+
+#[test]
+fn next_twice_goes_two_titles_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut c, mut m) = party(dir.path(), &[60.0, 60.0, 60.0]);
+    c.party_enter();
+    c.party_start();
+    until(&mut c, &mut m, "läuft", |c| {
+        side(c, 0).playing && both_ready(c)
+    });
+    c.party_next();
+    c.pump();
+    sound(&mut m, 2);
+    c.party_next();
+    until(&mut c, &mut m, "der dritte", |c| {
+        c.party_live_index() == Some(2) && side(c, 0).playing
+    });
+}
+
+/// Im Stand „Zurück“, dann gleich Play: Der vorige Titel spielt, sobald er da ist.
+#[test]
+fn back_then_play_while_standing_plays_the_previous_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut c, mut m) = party(dir.path(), &[3.0, 3.0, 3.0, 3.0]);
+    c.set_cue(2);
+    c.party_enter();
+    until(&mut c, &mut m, "geladen", both_ready);
+    c.party_previous();
+    c.party_start();
+    until(&mut c, &mut m, "der zweite läuft", |c| {
+        c.party_playing() && c.party_live_index() == Some(1)
+    });
+}
+
+/// Der erste Titel ist nicht lesbar, Play war schon gedrückt: Dann spielt der nächste lesbare.
+#[test]
+fn play_on_an_unreadable_first_title_starts_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut c, mut m) = party(dir.path(), &[0.0, 0.0, 3.0]);
+    c.party_enter();
+    c.party_start();
+    until(&mut c, &mut m, "der dritte läuft", |c| {
+        c.party_playing() && c.party_live_index() == Some(2)
+    });
+}
+
+/// Wer die Party verlässt, während der gestartete Titel noch lädt, hört ihn in der Playlist.
+#[test]
+fn leaving_while_the_started_title_loads_starts_the_playlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut c, mut m) = party(dir.path(), &[3.0, 3.0]);
+    c.party_enter();
+    c.party_start();
+    c.party_leave();
+    until(&mut c, &mut m, "die Playlist spielt", |c| {
+        c.is_running() && c.current_index() == Some(0)
+    });
+    assert!(sound(&mut m, 8) > 0.1);
+}
+
+/// Zufall ohne Wiederholen: jeder Titel genau einmal, dann ist Schluss.
+#[test]
+fn shuffle_plays_every_title_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut c, mut m) = party(dir.path(), &[2.5, 2.5, 0.0, 2.5, 2.5, 2.5]);
+    c.toggle_shuffle();
+    c.party_enter();
+    c.party_start();
+    until(&mut c, &mut m, "läuft", |c| c.party_playing());
+    // Starts je Seite: Beim Überblenden sind kurz zwei Titel zugleich an.
+    let heard = std::cell::RefCell::new(Vec::new());
+    let on = std::cell::RefCell::new([None; 2]);
+    until(&mut c, &mut m, "Ende", |c| {
+        for s in 0..2 {
+            let v = side(c, s);
+            let now = v.index.filter(|_| v.playing);
+            if now != on.borrow()[s] {
+                on.borrow_mut()[s] = now;
+                heard.borrow_mut().extend(now);
+            }
+        }
+        !c.party_playing() && !c.party_armed() && heard.borrow().len() >= 5
+    });
+    let mut h = heard.into_inner();
+    h.sort_unstable();
+    assert_eq!(h, [0, 1, 3, 4, 5]);
+}
