@@ -1506,6 +1506,38 @@
       "tun": "In der Party mit mindestens fünf Titeln Zufall und Auto-Übergang einschalten und mehrere Übergänge abwarten (mit dem Springen kurz vor das Ende geht es schneller).",
       "erwartet": "Es kommen immer neue Titel, nicht zwei im Wechsel.",
       "version": "0.42.72"
+    },
+    {
+      "id": "cart-senkt-cart",
+      "ansicht": "Radio",
+      "titel": "Jingle über Hintergrundmusik",
+      "tun": "Einen Cart mit Hintergrundmusik starten, dann einen Jingle auf einem anderen Platz. Danach dasselbe mit ausgeschaltetem Schalter „Carts senken andere Carts ab“ (Einstellungen › Radio › Ducking).",
+      "erwartet": "Die Hintergrundmusik wird beim Jingle leiser und kommt danach weich zurück. Mit Schalter aus bleiben beide gleich laut.",
+      "version": "0.42.73"
+    },
+    {
+      "id": "stream-regler-begrenzer",
+      "ansicht": "Radio",
+      "titel": "Stream-Regler übersteuert nicht",
+      "tun": "Auf Sendung laute Musik spielen und den Regler „Stream“ ganz nach oben ziehen, dann Doppelklick auf den Regler (0 dB).",
+      "erwartet": "Die LED-Kette „Stream“ wird nicht rot, der Stream verzerrt nicht. Bei 0 dB klingt es wie vorher.",
+      "version": "0.42.73"
+    },
+    {
+      "id": "pegel-farben-neu",
+      "ansicht": "Radio",
+      "titel": "Pegel: Rot heißt zu laut",
+      "tun": "Normal laute Musik spielen und die Karte „Pegel“ ansehen.",
+      "erwartet": "Master und Stream zeigen Grün und Gelb, kein Rot. Der Hinweis an der Kette nennt Grün bis -6, Gelb bis -1, Rot darüber.",
+      "version": "0.42.73"
+    },
+    {
+      "id": "quellen-regler-bleiben",
+      "ansicht": "Radio",
+      "titel": "Regler bleiben nach Neustart",
+      "tun": "Playlist, Carts, Decks und Mikro auf verschiedene Werte stellen, Carts dabei nicht ganz zu. WOA schließen und neu starten.",
+      "erwartet": "Alle Regler stehen wie vorher. Ein ganz zugezogener Regler steht wieder auf 0 dB.",
+      "version": "0.42.73"
     }
   ]
 }

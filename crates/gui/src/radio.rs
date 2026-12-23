@@ -267,6 +267,7 @@ pub enum Rack {
     Ducking,
     DuckTimes,
     CartDuck,
+    CartsDuckCarts,
     StopFade,
     FadeLength,
     BusProcessing,
@@ -831,6 +832,8 @@ struct Parts {
     underruns: Arc<AtomicU64>,
     pfl_output: Option<woa_engine::device::ManagedOutput>,
     pfl_note: Option<String>,
+    /// Gespeicherte Regler der Quellen.
+    levels: woa_radio::show::SourceLevels,
 }
 
 /// Die laufende Sendung samt Gerät.
@@ -956,7 +959,7 @@ pub struct RadioDesk {
     xruns: XrunLog,
     buffer_frames: Option<u32>,
     device: String,
-    /// Pegel Musik, Carts, Mikro in dB (Paket 14); nicht gespeichert, Start bei 0 dB.
+    /// Pegel Musik, Carts, Mikro in dB (Paket 14), gespeichert in der Sendung.
     levels_db: [f64; 4],
     /// „MIDI lernen“ per Rechtsklick gewählt; die App holt es ab.
     pub learn: Option<Target>,
@@ -1120,7 +1123,7 @@ fn meter_strip(ui: &mut egui::Ui, m: MeterHold, name: &str, size: egui::Vec2) {
     let label = format!("Pegelanzeige {name}");
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, true, &label));
     r.on_hover_text(format!(
-        "{name}: Spitze {} dBFS. Grün bis -18, Gelb bis -6, Rot darüber.",
+        "{name}: Spitze {} dBFS. Grün bis -6, Gelb bis -1, Rot darüber: zu laut.",
         crate::widgets::vu::fmt_db(20.0 * m.hold.max(1e-6).log10())
     ));
 }
@@ -1615,10 +1618,9 @@ impl RadioDesk {
         output_map: &woa_radio::routing::OutputMap,
         pult_cfg: &woa_radio::routing::Pult,
     ) -> Self {
-        let (show, mut error) = match RadioShow::load(&radio_path) {
-            Ok(s) => (s, None),
-            Err(e) => (RadioShow::default(), Some(e)),
-        };
+        let (mut show, mut error) = RadioShow::load_or_restore(&radio_path);
+        show.levels = show.levels.reopened();
+        let levels = show.levels;
         // Ausgänge je Gerät: Das Gerät der Playlist taktet den Mixer. Vorhören auf Kanal 3/4
         // belegt Paar 1 des Hauptgeräts.
         let reserved: &[usize] = if matches!(pfl, PflOutput::Kanal34) {
@@ -1754,6 +1756,7 @@ impl RadioDesk {
             underruns,
             pfl_output,
             pfl_note,
+            levels,
         })
         .with_pult(pult_stream, pult_faults, pult_in, pult_watch)
         .reattach()
@@ -1917,7 +1920,15 @@ impl RadioDesk {
     /// (der Mixer rechnet zehn Sekunden lang in einen Puffer, der nirgends hingeht).
     #[cfg(test)]
     pub(crate) fn headless(dir: &std::path::Path) -> Self {
-        let (controller, mut mixer) = Controller::new(RadioShow::default(), 48_000);
+        Self::headless_with(dir, RadioShow::default())
+    }
+
+    /// Wie [`Self::headless`], mit einer Sendung wie nach dem Laden.
+    #[cfg(test)]
+    fn headless_with(dir: &std::path::Path, mut stored: RadioShow) -> Self {
+        stored.levels = stored.levels.reopened();
+        let levels = stored.levels;
+        let (controller, mut mixer) = Controller::new(stored, 48_000);
         std::thread::spawn(move || {
             let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
             let end = Instant::now() + Duration::from_secs(10);
@@ -1944,6 +1955,7 @@ impl RadioDesk {
             underruns: Arc::new(AtomicU64::new(0)),
             pfl_output: None,
             pfl_note: None,
+            levels,
         })
     }
 
@@ -1962,6 +1974,7 @@ impl RadioDesk {
             underruns,
             pfl_output,
             pfl_note,
+            levels,
         } = p;
         let known_mtime = mtime(&radio_path);
         let air_log = crate::sendeprotokoll::Recorder::new(&data_dir);
@@ -1988,7 +2001,7 @@ impl RadioDesk {
             phone_stats: None,
             phone_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             phone_level: 0.0,
-            phone_db: 0.0,
+            phone_db: levels.phone as f32,
             phone_meter: MeterHold::default(),
             pult: None,
             pult_level: 0.0,
@@ -2050,7 +2063,8 @@ impl RadioDesk {
             xruns: XrunLog::new(Instant::now()),
             buffer_frames,
             device,
-            levels_db: [0.0; 4],
+            // Reihenfolge wie [`bus_index`].
+            levels_db: [levels.music, levels.carts, levels.mic, levels.decks],
             learn: None,
             fades: Default::default(),
             playlist_rect: egui::Rect::NOTHING,
@@ -4478,6 +4492,19 @@ impl RadioDesk {
                 {
                     self.view.cart_duck = on;
                     self.with(move |c| c.set_cart_duck(on));
+                }
+            }
+            Rack::CartsDuckCarts => {
+                let mut on = v.carts_duck_carts;
+                if toggle(ui, &mut on, "Carts senken andere Carts ab")
+                    .on_hover_text(
+                        "Startest du einen Cart, während ein anderer läuft (Jingle über \
+                         Hintergrundmusik), wird der frühere leiser und kommt danach zurück",
+                    )
+                    .changed()
+                {
+                    self.view.carts_duck_carts = on;
+                    self.with(move |c| c.set_carts_duck_carts(on));
                 }
             }
             Rack::StopFade => {
@@ -7865,11 +7892,18 @@ mod tests {
     #[test]
     fn led_meter_colour_steps() {
         use crate::theme::{BusZone, bus_zone};
-        assert_eq!(bus_zone(-1.0), BusZone::Red);
-        assert_eq!(bus_zone(-5.9), BusZone::Red);
-        assert_eq!(bus_zone(-6.0), BusZone::Yellow);
-        assert_eq!(bus_zone(-12.0), BusZone::Yellow);
-        assert_eq!(bus_zone(-18.0), BusZone::Green);
+        // Die rote LED leuchtet bei keiner Kettenlänge schon an der Decke des Begrenzers.
+        let ceiling = woa_dsp::dynamics::db_to_gain(woa_radio::dynamics::CEILING_DB);
+        for n in 8..=24 {
+            assert_eq!(crate::theme::bus_lit(ceiling, n), n - 1);
+            assert_eq!(crate::theme::bus_lit(1.0, n), n);
+        }
+        // Der Begrenzer hält -1 dBFS: Das ist noch Gelb, Rot heißt wirklich zu laut.
+        assert_eq!(bus_zone(0.0), BusZone::Red);
+        assert_eq!(bus_zone(-0.9), BusZone::Red);
+        assert_eq!(bus_zone(-1.0), BusZone::Yellow);
+        assert_eq!(bus_zone(-5.9), BusZone::Yellow);
+        assert_eq!(bus_zone(-6.0), BusZone::Green);
         assert_eq!(bus_zone(-30.0), BusZone::Green);
         assert_eq!(
             bus_zone(-50.0),
@@ -9018,11 +9052,46 @@ mod save_380 {
         let desk = RadioDesk::headless(dir.path());
         desk.with(|c| c.set_stop_fade(true, 0.5));
         desk.with(|c| c.set_cart_duck(false));
+        desk.with(|c| c.set_carts_duck_carts(false));
         drop(desk);
         let s = RadioShow::load(&dir.path().join("radio.json")).unwrap();
         assert!(s.stop_fade, "Stopp blendet aus nicht gespeichert");
         assert!((s.stop_fade_seconds - 0.5).abs() < 1e-9);
         assert!(!s.cart_duck, "Ducking bei Carts nicht gespeichert");
+        assert!(!s.carts_duck_carts, "Carts gegen Carts nicht gespeichert");
+    }
+
+    /// Probesendung 23.12.2026: Der Moderator verlässt sich darauf, dass das eingestellte Pult
+    /// nach Neustart und Update gleich steht. Die Regler der Quellen waren vorher wieder auf 0 dB.
+    #[test]
+    fn source_faders_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        desk.set_level(Bus::Music, 3.0);
+        desk.set_level(Bus::Carts, 4.5);
+        desk.set_level(Bus::Decks, -2.0);
+        // Am Ende der Sendung zugezogen: kommt offen zurück, nicht stumm.
+        desk.set_level(Bus::Mic, woa_radio::mixer::LEVEL_MIN_DB);
+        desk.with(|c| c.set_phone_level(-6.0));
+        desk.with(|c| c.set_shuffle(true));
+        desk.with(|c| c.set_repeat(woa_radio::control::Repeat::All));
+        drop(desk);
+        let show = RadioShow::load(&dir.path().join("radio.json")).unwrap();
+        let desk = RadioDesk::headless_with(dir.path(), show);
+        assert_eq!(desk.level_db(Bus::Music), 3.0);
+        assert_eq!(desk.level_db(Bus::Carts), 4.5);
+        assert_eq!(desk.level_db(Bus::Decks), -2.0);
+        assert_eq!(desk.level_db(Bus::Mic), 0.0);
+        assert_eq!(desk.phone_db, -6.0);
+        // Der Control-Thread meldet seinen Stand erst nach dem ersten Takt.
+        let station = desk.station.as_ref().unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while !station.view().shuffle && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let view = station.view();
+        assert!(view.shuffle, "Zufall vergessen");
+        assert_eq!(view.repeat, woa_radio::control::Repeat::All);
     }
 
     /// Nur die Uhrzeit der Datei ändert sich (Windows, Virenscanner), der Inhalt ist unserer:

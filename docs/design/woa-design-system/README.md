@@ -19,7 +19,7 @@ WOA – Wir on Air ist eine DAW mit eingebautem Sendestudio und Party-Player. Ei
 - `accent` markiert nur: Playhead, aktiven Modus, eingerastete Taste, Auswahl, laufendes Cart-Pad. Auf gefülltem `accent` steht `on-accent`.
 - Statusfarben sind in allen Modi gleich und tragen immer ein Wort oder Symbol: `on-air` (Sendung, Aufnahme, offenes Mikro, Clip), `ok` (läuft, verbunden), `cue` (Vorhören, nächster Titel, MIDI), `warn` (Warnung).
 - Im Radio-Modus ist `accent` ebenfalls Rot. Unterscheide dort: `accent` = Uhr/Restzeit/Anzeige, `on-air` = live. Live-Zustände tragen immer zusätzlich „ON AIR“, „REC“ oder „MIKRO OFFEN“.
-- LED-Ketten: grün bis −12 dB (`led-green`), gelb bis −3 dB (`led-yellow`), rot darüber (`led-red`).
+- LED-Ketten: grün bis −12 dB (`led-green`), gelb bis −3 dB (`led-yellow`), rot darüber (`led-red`). Karte „Pegel“ im Radio (André 23.12.2026): grün bis −6 dB, gelb bis −1 dB (Decke des Begrenzers), rot darüber; die oberste LED leuchtet nur bei Rot.
 - Spurfarben `track-1` … `track-6` für Spurstreifen, Clips, Cart-Pad-Balken und Scribble-Strips – nie für Status.
 - Kontrast: `text` und `text-dim` erreichen 4.5:1 auf `bg`, `panel` und `panel-header` in allen sechs Themen; `accent` als Text 4.5:1 auf `panel` und `bg`; Marken (Status, `accent-2`, `border-strong`, `focus`) 3:1. `border` liegt bewusst darunter und trägt nie allein eine Bedeutung.
 

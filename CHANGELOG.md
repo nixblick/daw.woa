@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.42.73 — 2026-12-23
+
+- **Jingle über Hintergrundmusik (Wunsch eines Moderators):** Läuft ein Cart und startet man einen zweiten, wird der erste leiser und kommt nach dem zweiten weich zurück. Der zuletzt gestartete Cart bleibt immer laut. Tiefe und Einblendung sind die vom Musik-Ducking. Spricht gleichzeitig jemand, wird nicht doppelt abgesenkt. Abschaltbar unter „Carts senken andere Carts ab“, ab Werk an.
+- **Der Stream übersteuert nicht mehr, wenn der Regler „Stream“ über 0 dB steht:** Der Regler sitzt hinter dem Begrenzer des Sendebusses und reicht bis +6 dB; in einer Probesendung kamen so Spitzen von +4,8 dBFS auf den Stream. Dahinter sitzt jetzt ein eigener Begrenzer bei -1 dBFS, auch bei ausgeschaltetem Sendebus-Processing.
+- **Alle Einstellungen des Pults bleiben:** Die Regler Playlist, Carts, Decks, Mikro und Telefon standen nach jedem Start wieder auf 0 dB. Jetzt merkt WOA sie sich wie die übrigen Einstellungen, auch über ein Update. Ein ganz zugezogener Regler kommt mit 0 dB zurück, damit die nächste Sendung nicht stumm beginnt.
+- **Wiederholen und Zufall** bleiben jetzt ebenfalls über den Neustart eingestellt.
+- **Sicherung der Sendung:** Bei jedem Start legt WOA eine Kopie von Carts, Playlisten und Einstellungen an (`radio.json.sicherung`). Ist die Datei einmal beschädigt, holt WOA diesen Stand von selbst zurück und sagt es. Vorher begann es dann leer und überschrieb alles.
+- **Rot in der Pegelkarte heißt jetzt „zu laut“:** Grün bis -6 dBFS, Gelb bis -1, Rot darüber. Bisher begann Rot bei -6 und leuchtete bei jeder normal lauten Musik.
+
 ## 0.42.72 — 2026-12-23
 
 Enthält alles aus 0.42.70 und 0.42.71, die nicht veröffentlicht wurden.
