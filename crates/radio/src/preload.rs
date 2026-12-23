@@ -294,6 +294,21 @@ impl Preloader {
         }
     }
 
+    /// Wie [`Self::take`], ohne nachzusehen, ob die Datei noch da und unverändert ist: Der
+    /// Aufrufer darf nicht auf die Platte warten (Sende-Takt), und ein Titel im Speicher spielt
+    /// auch ohne Laufwerk.
+    pub fn take_loaded(&mut self, path: &Path) -> Option<Preloaded> {
+        let mut c = self.cache.lock().ok()?;
+        if !matches!(c.slots.get(path), Some(Slot::Ready { .. })) {
+            return None;
+        }
+        c.order.retain(|p| p != path);
+        match c.slots.remove(path) {
+            Some(Slot::Ready { item, .. }) => Some(*item),
+            _ => None,
+        }
+    }
+
     /// Wird `path` gerade vorab geladen? Dann wartet der Aufrufer, statt selbst zu dekodieren
     /// und den Control-Thread zu blockieren.
     pub fn is_pending(&self, path: &Path) -> bool {

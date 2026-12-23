@@ -164,7 +164,7 @@ Ohne laufende Oberfläche kommt nichts an.
 | `radio.stream.reconnects` | Verbindung zum Sendeserver verloren oder Verbindungsversuch gescheitert (jeder Versuch zählt) | Leitung oder Server |
 | `radio.stream.bytes_dropped` | verworfene Bytes, weil sie nicht rausgingen | Leitung oder Server |
 | `radio.stream.live_underruns` | kein Sendemix im Puffer trotz verbundener Oberfläche | Oberfläche lieferte `woa-streamd` zu spät |
-| `radio.stream.stalls` | `woa-streamd` stand selbst und hat Rückstand übersprungen („stream stalled, skipping backlog“) | der Rechner, nicht die Leitung |
+| `radio.stream.stalls` | `woa-streamd` stand selbst und hat mehr als 3 s Rückstand übersprungen („stream stalled, skipping backlog“) | der Rechner, nicht die Leitung |
 
 Gesangseinsatz (Ramp) je gemessenem Playlist-Titel, `wert` = wie oft seit Programmstart:
 

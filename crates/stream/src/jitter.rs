@@ -18,8 +18,12 @@ use std::collections::VecDeque;
 pub const TARGET_SECONDS: f32 = 0.5;
 /// Innerhalb von Ziel ± Band wird nichts nachgeregelt.
 pub const BAND_SECONDS: f32 = 0.1;
-/// Darüber wird hart auf das Ziel gekürzt (nur Notbremse, z. B. nach Standby).
-pub const MAX_SECONDS: f32 = 2.0;
+/// Darüber wird hart auf das Ziel gekürzt (nur Notbremse, z. B. nach Standby). Mehr als
+/// [`CATCH_UP_SECONDS`] plus Ziel: Hängt woa-streamd kurz, wartet der Ton hier auf ihn.
+pub const MAX_SECONDS: f32 = 4.0;
+/// So langen Rückstand holt woa-streamd auf, statt ihn zu überspringen. Der Hörer hat Sekunden
+/// Vorlauf und merkt davon nichts.
+pub const CATCH_UP_SECONDS: u32 = 3;
 
 /// Stereo verschachtelt (`l, r, l, r, …`).
 #[derive(Debug)]
