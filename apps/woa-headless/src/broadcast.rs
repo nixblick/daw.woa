@@ -579,8 +579,10 @@ pub fn cmd_broadcast_test(plan: &TestPlan) -> Result<Report, String> {
             .push(format!("{}-mal still, nächster Titel lud noch", c.holds));
     }
     report.live_underruns = u64::from(s.live_underruns);
-    report.stalls = u64::from(s.stalls);
-    report.live_trims = u64::from(s.live_trims);
+    // Der letzte Stand nach dem Ende: Hing die Platte, war der vorige veraltet.
+    let last = read_status();
+    report.stalls = u64::from(last.stalls);
+    report.live_trims = u64::from(last.live_trims);
     if report.stalls + report.live_trims > 0 {
         report.problems.push(format!(
             "Sendeprozess stand {}-mal, Puffer {}-mal gekürzt",

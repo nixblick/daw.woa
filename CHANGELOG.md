@@ -5,7 +5,7 @@
 Enthält alles aus 0.42.70, das nicht veröffentlicht wurde: Titel, Decks und Carts starten ohne Stocken, der Sendeprozess startet nach einem Absturz neu, Rückfrage beim Schließen während der Sendung.
 
 - **Eine hängende Festplatte hält den Stream nicht mehr an (Nachttest 23.12.2026):** Der Sendeprozess schrieb viermal je Sekunde seinen Zustand auf die Platte, und zwar im Takt der Sendung. Stockte sie (Virenscanner, volle Auslastung), fehlte so lange der Ton. Jetzt schreibt ein eigener Thread.
-- **Kurze Hänger des Rechners hört niemand mehr:** Steht der Sendeprozess bis zu 3 Sekunden, holt er den Ton auf, statt ihn wegzuwerfen (bisher 1 Sekunde).
+- **Kurze Hänger des Sendeprozesses:** Liegt der Ton noch im Puffer, holt er bis zu 3 Sekunden auf, statt ihn wegzuwerfen (bisher 1 Sekunde).
 - **Notfall-Titel aus dem Speicher** spielen auch dann, wenn ihr Laufwerk inzwischen fehlt.
 - **Dauertest** meldet jetzt auch, wie oft der Sendeprozess stand und wie oft sein Puffer gekürzt wurde. Bisher zeigte er in dem Fall „verloren 0“.
 

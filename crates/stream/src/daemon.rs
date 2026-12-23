@@ -17,7 +17,7 @@ use woa_radio::audio::{Stereo, is_supported};
 use woa_radio::preload::{Poll, Preloader};
 
 use crate::config::StreamConfig;
-use crate::jitter::{CATCH_UP_SECONDS, LiveBuffer};
+use crate::jitter::LiveBuffer;
 use crate::kennwort::Kennwort;
 use crate::link::{
     HANDSHAKE, KIND_AUDIO, KIND_STOP, KIND_TITLE, LinkInfo, LocalListener, LocalStream, MAX_FRAME,
@@ -480,13 +480,14 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
         let (caught, skipped) = catch_up(
             produced,
             due,
-            u64::from(rate) * u64::from(CATCH_UP_SECONDS),
+            lock(&inbox).live.catch_up_frames(rate),
             block as u64,
         );
         if skipped > 0 {
             tracing::warn!(blocks = skipped, "stream stalled, skipping backlog");
             stalls = stalls.saturating_add(1);
             produced = caught;
+            lock(&inbox).live.cut_to_target();
         }
         while produced + block as u64 <= due {
             // Sendemix holen.
@@ -664,6 +665,15 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     s.live_underruns = live_underruns;
     s.live_trims = live_trims;
     s.stalls = stalls;
+    if logged_play {
+        // Laufenden Notfall-Titel jetzt abschließen: Das Abmelden kann bei gestörter Leitung so
+        // lange dauern, dass die Oberfläche den Prozess vorher beendet.
+        clerk.send(Paper::Play {
+            now: crate::unix_now() as i64,
+            file: None,
+            seconds: 0.0,
+        });
+    }
     drop(uplink);
     drop(clerk);
     // Nur die eigenen Dateien löschen, nie die eines Nachfolgers (#367). Socket zuerst:

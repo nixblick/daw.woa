@@ -533,7 +533,9 @@ fn a_hanging_disk_does_not_stop_the_sound() {
         fake.seen.bytes.lock().unwrap().len() > 48_000
     });
     // Platte wieder da: Der wartende Schreiber kommt frei, die Sendung endet sauber.
-    let _ = std::fs::read(&pipe);
+    // Eigener Thread: Hat niemand die Pipe geöffnet, wartete auch das Lesen für immer.
+    let reader = std::thread::spawn(move || std::fs::read(&pipe));
+    assert!(wait_for(Duration::from_secs(30), || reader.is_finished()));
     stop.store(true, Ordering::Relaxed);
     assert!(daemon.join().unwrap().is_ok());
     assert!(more, "kein Ton, solange die Platte hing");

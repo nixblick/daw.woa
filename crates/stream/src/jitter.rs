@@ -81,6 +81,21 @@ impl LiveBuffer {
         }
     }
 
+    /// So viele Frames Rückstand holt der Sende-Takt auf: was hier wirklich wartet, höchstens
+    /// [`CATCH_UP_SECONDS`]. Stand der ganze Rechner, fehlt der Ton dazu; Aufholen hieße dann
+    /// Stille senden. Eine Sekunde geht immer.
+    pub fn catch_up_frames(&self, rate: u32) -> u64 {
+        let rate = u64::from(rate);
+        (self.frames() as u64).clamp(rate, rate * u64::from(CATCH_UP_SECONDS))
+    }
+
+    /// Kürzt auf das Ziel, wenn der Sende-Takt Rückstand übersprungen hat: Sonst bliebe die
+    /// Verzögerung fast eine Stunde stehen und der nächste Hänger liefe über.
+    pub fn cut_to_target(&mut self) {
+        let cut = self.frames().saturating_sub(self.target) * 2;
+        self.q.drain(..cut);
+    }
+
     /// Füllt einen Block. `count`: Unterlauf zählen (nur bei verbundener Oberfläche).
     /// Gibt zurück, ob Sendemix geliefert wurde (sonst Stille im Block).
     pub fn pull(&mut self, l: &mut [f32], r: &mut [f32], count: bool) -> bool {
@@ -150,6 +165,22 @@ mod tests {
     const RATE: u32 = 44_100;
     const BLOCK: usize = 882; // 20 ms
     const RAMP: u64 = 1 << 20;
+
+    #[test]
+    fn only_what_is_buffered_is_caught_up() {
+        let mut b = LiveBuffer::new(RATE);
+        let secs = |s: f32| vec![0.1; (s * RATE as f32) as usize * 2];
+        let rate = u64::from(RATE);
+        b.push(&secs(0.5));
+        assert_eq!(b.catch_up_frames(RATE), rate, "Rechner stand: wie früher");
+        b.push(&secs(2.0));
+        assert_eq!(b.catch_up_frames(RATE), rate * 5 / 2);
+        b.push(&secs(1.4));
+        assert_eq!(b.catch_up_frames(RATE), rate * 3);
+        assert_eq!(b.trims, 0);
+        b.cut_to_target();
+        assert_eq!(b.millis(RATE), 500);
+    }
 
     /// Fake-Quelle: Rampe (Wert = Frame-Nummer), in unregelmäßigen Häppchen, mit
     /// Uhrenabweichung `ppm` und Hängern. Fake-Senke: Blöcke im Takt der Systemuhr.
