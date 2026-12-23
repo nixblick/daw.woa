@@ -10,7 +10,7 @@
 - **Notfall-Titel laden im Hintergrund:** Bisher las der Sendeprozess sie in seinem Takt, bei langen Dateien fehlte so lange der Ton. Ist der nächste Titel nicht lesbar oder das Laufwerk weg, läuft der letzte weiter statt Stille. Jede Sendung begann außerdem mit einer Sekunde aus der Notfall-Playlist, auch das ist weg.
 - **Schneller zurück nach einer Netzstörung:** Neue Versuche kommen spätestens alle 4 statt alle 30 Sekunden. Antwortet der Server über IPv6 nicht, versucht WOA noch im selben Anlauf IPv4.
 - **Rückfrage vor dem Beenden:** Solange WOA auf Sendung ist, fragen Schließen und Beenden nach. Ein Update lässt sich erst nach der Sendung installieren.
-- **Tests:** Die neuen Cart- und Deck-Tests hängen nicht mehr an der Geschwindigkeit des Rechners.
+- **Tests und Prüfpunkte:** Neue Prüfpunkte im Fenster Abnahme. Die neuen Cart- und Deck-Tests hängen nicht mehr an der Geschwindigkeit des Rechners.
 - **Protokoll:** Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt auch, wie lange ein Druck auf eine Datei oder auf den Steuer-Thread warten musste (`radio.*.start_wait_ms`, `radio.command.wait_ms`), nur als Zahl.
 
 ## 0.42.69 — 2026-12-22

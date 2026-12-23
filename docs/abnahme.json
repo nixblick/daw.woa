@@ -1474,6 +1474,22 @@
       "tun": "Auf Sendung gehen und im Task-Manager „woa-streamd“ beenden.",
       "erwartet": "Nach wenigen Sekunden sagt WOA, dass der Sendeprozess neu startet, und der Stream läuft weiter.",
       "version": "0.42.70"
+    },
+    {
+      "id": "absturz-ohne-notfall-playlist",
+      "ansicht": "Radio",
+      "titel": "WOA stürzt ab, Notfall-Playlist ist leer",
+      "tun": "Notfall-Playlist leer lassen, auf Sendung gehen, einen Titel spielen und im Task-Manager nur „woa“ beenden (nicht „woa-streamd“).",
+      "erwartet": "Nach rund 2 Sekunden laufen im Stream die nächsten Titel der Sende-Playlist. Nach dem Neustart von WOA übernimmt wieder das Pult, sobald dort ein Titel läuft.",
+      "version": "0.42.70"
+    },
+    {
+      "id": "update-erst-nach-der-sendung",
+      "ansicht": "Radio",
+      "titel": "Kein Update während der Sendung",
+      "tun": "Mit bereitliegendem Update auf Sendung gehen und „Jetzt installieren“ klicken.",
+      "erwartet": "WOA sagt, dass zuerst die Sendung beendet werden muss. Nach „Abbrechen“ ist der Knopf wieder da.",
+      "version": "0.42.70"
     }
   ]
 }
