@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use woa_engine::Engine;
-use woa_engine::clip::{ClipPlayer, PlacedClip, clip_graph_mode, render_clips};
+use woa_engine::clip::{ClipAudio, ClipPlayer, PlacedClip, clip_graph_mode, render_clips};
 use woa_model::{Clip, ClipId, Command, FadeCurve, Project, Session, TrackId, TrackKind};
 
 #[global_allocator]
@@ -87,14 +87,14 @@ fn split(s: &mut Session, clip: ClipId, at: f64) -> ClipId {
     id
 }
 
-type Loader<'a> = Box<dyn FnMut(&str) -> Option<Arc<[f32]>> + 'a>;
+type Loader<'a> = Box<dyn FnMut(&str) -> Option<ClipAudio> + 'a>;
 
 fn loader<'a>(files: &'a [(&'a str, Arc<[f32]>)]) -> Loader<'a> {
     Box::new(move |name: &str| {
         files
             .iter()
             .find(|(n, _)| *n == name)
-            .map(|(_, d)| Arc::clone(d))
+            .map(|(_, d)| Arc::clone(d).into())
     })
 }
 

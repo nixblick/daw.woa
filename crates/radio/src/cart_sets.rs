@@ -13,6 +13,15 @@ use crate::show::{CartEntry, RadioShow, title_of};
 /// Zahl der Cart-Wall-Sätze.
 pub const CART_SETS: usize = 5;
 
+/// Zahl der Cart-Stimmen im Mixer: je Satz und Platz eine. Ein laufender Cart gehört so zu seinem
+/// Satz, auch wenn die Wand inzwischen einen anderen zeigt.
+pub const CART_VOICES: usize = CART_SETS * CARTS;
+
+/// Mixer-Stimme von Platz `slot` in Satz `set`.
+pub fn cart_voice(set: usize, slot: usize) -> usize {
+    set * CARTS + slot
+}
+
 /// Längster Name für Satz, Cart oder Titel (Zeichen).
 pub const MAX_NAME: usize = 80;
 

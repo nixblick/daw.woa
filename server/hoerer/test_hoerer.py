@@ -267,7 +267,7 @@ class JetztTests(unittest.TestCase):
                              {"aktuell": 2 * n, "quelle": quelle, "spitze": 40, "eindeutig": n})
 
     def antwort(self):
-        return hoerer.jetzt_antwort(self.db, self.dnas_url, 1, self.jetzt)
+        return hoerer.jetzt_antwort(self.db, self.dnas_url, 1, self.jetzt, True)
 
     def test_on_air_mit_titel_und_verlauf(self):
         self.proben([2, 9, 4])
@@ -302,7 +302,7 @@ class JetztTests(unittest.TestCase):
         FakeDnas.code = 403
         a = self.antwort()
         self.assertEqual((a["status"], a["titel"], a["zuletzt"]), ("on_air", None, []))
-        a = hoerer.jetzt_antwort(self.db, "http://127.0.0.1:9", 1, self.jetzt)
+        a = hoerer.jetzt_antwort(self.db, "http://127.0.0.1:9", 1, self.jetzt, True)
         self.assertEqual((a["titel"], a["zuletzt"], a["hoerer"]), (None, [], 1))
 
     def test_played_kaputt_und_lang(self):
@@ -314,9 +314,26 @@ class JetztTests(unittest.TestCase):
         self.assertEqual(len(z), hoerer.JETZT_ZULETZT)
         self.assertEqual(len(z[0]["titel"]), hoerer.TITEL_MAX)
 
+    def test_zahl_ab_werk_nicht_oeffentlich_aber_weiter_erfasst(self):
+        self.proben([2, 9, 4])
+        srv, url = starte(hoerer.handler_fuer(self.pfad, {"quelle": self.dnas_url, "sid": 1}))
+        try:
+            with urllib.request.urlopen(url + "/api/jetzt") as r:
+                d = json.load(r)
+            self.assertEqual(sorted(d), ["sendung_seit", "status", "t", "titel", "zuletzt"])
+            # Betreiber-Sicht (Hörer-Statistik im Programm) bleibt vollständig.
+            with urllib.request.urlopen(url + "/api/hoerer") as r:
+                b = json.load(r)
+            self.assertEqual(b["jetzt"]["aktuell"], 4)
+            self.assertEqual(b["sendungen"][0]["spitze"], 9)
+            self.assertEqual([w for _, w in b["verlauf"]], [2, 9, 4])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     def test_endpunkt_cache_und_kopf(self):
         self.proben([5])
-        srv, url = starte(hoerer.handler_fuer(self.pfad, {"quelle": self.dnas_url, "sid": 1}))
+        srv, url = starte(hoerer.handler_fuer(self.pfad, {"quelle": self.dnas_url, "sid": 1}, True))
         try:
             for _ in range(3):
                 with urllib.request.urlopen(url + "/api/jetzt") as r:

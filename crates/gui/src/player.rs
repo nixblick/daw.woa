@@ -10,7 +10,8 @@ use std::sync::atomic::AtomicU32;
 use std::time::Instant;
 use woa_dsp::instrument::note_queue;
 use woa_engine::clip::{
-    PEAK_BLOCK, clip_graph_plugins, load_wav_mono, peaks, project_end_seconds, take_peak,
+    ClipAudio, PEAK_BLOCK, clip_graph_plugins, load_clip_audio, peaks, project_end_seconds,
+    take_peak,
 };
 
 use woa_engine::device::{
@@ -103,7 +104,7 @@ pub struct Player {
     buffer_frames: Option<u32>,
     device: String,
     rate: u32,
-    cache: HashMap<PathBuf, Arc<[f32]>>,
+    cache: HashMap<PathBuf, ClipAudio>,
     nodes: HashMap<TrackId, TrackNodes>,
     structure: Option<Structure>,
     mixer: Option<Mixer>,
@@ -134,16 +135,16 @@ pub struct Player {
 
 /// Dekodiert einmal je Datei und merkt sich das Ergebnis; Fehler werden geloggt.
 fn load_cached(
-    cache: &mut HashMap<PathBuf, Arc<[f32]>>,
+    cache: &mut HashMap<PathBuf, ClipAudio>,
     file: PathBuf,
     rate: u32,
-) -> Option<Arc<[f32]>> {
+) -> Option<ClipAudio> {
     if let Some(s) = cache.get(&file) {
-        return Some(Arc::clone(s));
+        return Some(s.clone());
     }
-    match load_wav_mono(&file, rate) {
+    match load_clip_audio(&file, rate) {
         Ok(s) => {
-            cache.insert(file, Arc::clone(&s));
+            cache.insert(file, s.clone());
             Some(s)
         }
         Err(e) => {
@@ -328,6 +329,7 @@ impl Player {
             ),
         );
         if self.structure.as_ref() != Some(&structure) {
+            let _action = woa_telemetry::action("Graph neu bauen");
             let (live_graph, producer) = match live {
                 Some(id) => {
                     let (producer, consumer) = note_queue(LIVE_QUEUE);
@@ -413,6 +415,7 @@ impl Player {
 
     fn ensure_rack(&mut self) {
         if self.rack.is_none() {
+            let _action = woa_telemetry::action("Plugins suchen");
             let isolation = plugin_isolation(&self.plugin_logs);
             let catalog = Arc::new(scan_plugins(&isolation, &mut self.blocklist));
             for p in catalog.problems() {
@@ -761,7 +764,14 @@ impl Player {
             return Some(Arc::clone(p));
         }
         let samples = load_cached(&mut self.cache, file.to_path_buf(), self.rate)?;
-        let p: Arc<[f32]> = peaks(&samples).into();
+        let mut p = peaks(&samples.left);
+        // Stereo: der lautere Kanal zählt (Anzeige und Normalisieren).
+        if let Some(right) = &samples.right {
+            for (a, b) in p.iter_mut().zip(peaks(right)) {
+                *a = a.max(b);
+            }
+        }
+        let p: Arc<[f32]> = p.into();
         self.peaks.insert(file.to_path_buf(), Arc::clone(&p));
         Some(p)
     }
@@ -834,7 +844,7 @@ impl Player {
             return Err("keine Clips zum Exportieren".into());
         }
         let rate = self.rate;
-        let mut audio: HashMap<String, Arc<[f32]>> = HashMap::new();
+        let mut audio: HashMap<String, ClipAudio> = HashMap::new();
         for t in &project.tracks {
             for c in &t.clips {
                 if let Some(rel) = c.audio.as_deref()

@@ -6,6 +6,7 @@
 //! Datenbanken werden beim Öffnen schrittweise angehoben, eine neuere als diese Programmversion
 //! wird abgelehnt statt beschädigt.
 
+pub mod airlog;
 pub mod analysis;
 pub mod dj;
 mod hash;
@@ -26,7 +27,7 @@ pub use hash::file_hash;
 pub const DB_FILE: &str = "bibliothek.sqlite3";
 
 /// Aktuelle Schemaversion.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 9;
 /// Längste Tag-Bezeichnung (Zeichen).
 pub const MAX_TAG_CHARS: usize = 40;
 /// Mehr Tags je Titel nimmt die Bibliothek nicht an.
@@ -120,7 +121,46 @@ const V7: &str = "
 ALTER TABLE tracks ADD COLUMN vocal_start REAL;
 ";
 
-const MIGRATIONS: [&str; 7] = [V1, V2, V3, V4, V5, V6, V7];
+/// Sendeprotokoll (#633): eine Zeile je Titel, der auf Sendung hörbar lief. Die Titelangaben
+/// sind Abzüge zum Spielzeitpunkt. `plays` (Rotation) bleibt daneben bestehen: Dort zählt, was
+/// der AutoDJ eingeplant hat, hier, was wirklich gesendet wurde und wie lange.
+const V8: &str = "
+CREATE TABLE airplays (
+    id             INTEGER PRIMARY KEY,
+    started        INTEGER NOT NULL,
+    seconds        REAL NOT NULL DEFAULT 0,
+    path           TEXT NOT NULL,
+    source         TEXT NOT NULL DEFAULT '',
+    title          TEXT NOT NULL DEFAULT '',
+    artist         TEXT NOT NULL DEFAULT '',
+    album          TEXT NOT NULL DEFAULT '',
+    year           TEXT NOT NULL DEFAULT '',
+    composer       TEXT NOT NULL DEFAULT '',
+    label          TEXT NOT NULL DEFAULT '',
+    isrc           TEXT NOT NULL DEFAULT '',
+    listeners_avg  REAL,
+    listeners_peak INTEGER,
+    emergency      INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX airplays_by_time ON airplays(started);
+";
+
+/// Sendezeiten (#636): eine Zeile je Sendung am Stück, für Sendedauer, Musikanteil und
+/// Hörerschnitt über die ganze Sendezeit.
+const V9: &str = "
+CREATE TABLE air_sessions (
+    id               INTEGER PRIMARY KEY,
+    started          INTEGER NOT NULL,
+    seconds          REAL NOT NULL,
+    music_seconds    REAL NOT NULL,
+    listener_seconds REAL NOT NULL,
+    listener_time    REAL NOT NULL,
+    listeners_peak   INTEGER
+);
+CREATE INDEX air_sessions_by_time ON air_sessions(started);
+";
+
+const MIGRATIONS: [&str; 9] = [V1, V2, V3, V4, V5, V6, V7, V8, V9];
 
 /// Fehler der Bibliothek, Text ohne Pfade.
 #[derive(Debug)]
@@ -482,10 +522,13 @@ impl Library {
         for v in current..target.min(SCHEMA_VERSION) {
             let script = MIGRATIONS[v as usize];
             tracing::info!(from = v, to = v + 1, "library migration");
-            self.conn.execute_batch(&format!(
-                "BEGIN IMMEDIATE;\n{script}\nPRAGMA user_version = {};\nCOMMIT;",
-                v + 1
-            ))?;
+            // Scheitert ein Schritt, rollt `transaction` ihn ganz zurück; sonst bliebe die
+            // Verbindung in einer halben Migration und hielte die Schreibsperre.
+            self.transaction(|l| {
+                l.conn
+                    .execute_batch(&format!("{script}\nPRAGMA user_version = {};", v + 1))?;
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -1078,6 +1121,24 @@ mod tests {
         let lib = Library::open(&db).unwrap();
         assert_eq!(lib.count().unwrap(), 1);
         assert_eq!(lib.get(r[0].id).unwrap().unwrap().tags, ["alt"]);
+    }
+
+    /// Scheitert ein Schritt, ist nichts davon übrig und die Verbindung wieder frei.
+    #[test]
+    fn failed_migration_is_rolled_back() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(V1).unwrap();
+        // Der erste Schritt klappt, der zweite trifft auf eine kaputte Datenbank.
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        let lib = Library { conn };
+        lib.migrate(6).unwrap();
+        lib.conn
+            .execute_batch("ALTER TABLE tracks ADD COLUMN vocal_start REAL;")
+            .unwrap();
+        assert!(lib.migrate(SCHEMA_VERSION).is_err());
+        assert!(lib.conn.is_autocommit(), "Transaktion blieb offen");
+        assert_eq!(lib.schema_version().unwrap(), 6);
+        lib.transaction(|_| Ok(())).unwrap();
     }
 
     #[test]

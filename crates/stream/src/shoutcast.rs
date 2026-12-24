@@ -44,6 +44,19 @@ pub enum StreamError {
     Io(String),
 }
 
+impl StreamError {
+    /// Zahl fürs Log (`docs/telemetrie.md`): Der Text kann eine Adresse enthalten.
+    pub fn code(&self) -> i64 {
+        match self {
+            Self::Connect(_) => 1,
+            Self::AuthFailed => 2,
+            Self::InUse => 3,
+            Self::Refused(_) => 4,
+            Self::Io(_) => 5,
+        }
+    }
+}
+
 impl std::fmt::Display for StreamError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -65,26 +78,36 @@ fn open(host: &str, port: u16) -> Result<TcpStream, StreamError> {
         .to_socket_addrs()
         .map_err(|e| StreamError::Connect(format!("{host}:{port}: {e}")))?
         .collect();
-    let mut last = format!("{host}:{port}: keine Adresse");
-    // Höchstens CONNECT_TIMEOUT für alle Adressen zusammen (IPv6 und IPv4 kosteten
-    // sonst je 5 s; die Sendung hing 10 s pro Versuch).
-    let deadline = std::time::Instant::now() + CONNECT_TIMEOUT;
-    for a in addrs {
+    let s = first_reachable(&addrs, CONNECT_TIMEOUT, TcpStream::connect_timeout)
+        .map_err(|e| StreamError::Connect(e.unwrap_or(format!("{host}:{port}: keine Adresse"))))?;
+    let _ = s.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = s.set_write_timeout(Some(IO_TIMEOUT));
+    let _ = s.set_nodelay(true);
+    Ok(s)
+}
+
+/// Versucht die Adressen der Reihe nach, zusammen höchstens `limit` (IPv6 und IPv4 kosteten
+/// sonst je 5 s). Jede bekommt ihren Anteil der Restzeit: Antwortet IPv6 gar nicht, bleibt noch
+/// Zeit für IPv4, sonst käme die Sendung nach einem Netzwechsel nie zurück.
+fn first_reachable<T>(
+    addrs: &[SocketAddr],
+    limit: Duration,
+    mut connect: impl FnMut(&SocketAddr, Duration) -> std::io::Result<T>,
+) -> Result<T, Option<String>> {
+    let deadline = std::time::Instant::now() + limit;
+    let mut last = None;
+    for (i, a) in addrs.iter().enumerate() {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
+        let share = left / u32::try_from(addrs.len() - i).unwrap_or(1);
+        if share.is_zero() {
             break;
         }
-        match TcpStream::connect_timeout(&a, left) {
-            Ok(s) => {
-                let _ = s.set_read_timeout(Some(IO_TIMEOUT));
-                let _ = s.set_write_timeout(Some(IO_TIMEOUT));
-                let _ = s.set_nodelay(true);
-                return Ok(s);
-            }
-            Err(e) => last = format!("{a}: {e}"),
+        match connect(a, share) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = Some(format!("{a}: {e}")),
         }
     }
-    Err(StreamError::Connect(last))
+    Err(last)
 }
 
 /// Liest bis Leerzeile oder Verbindungsende (höchstens 4 KiB).
@@ -473,6 +496,25 @@ pub fn listeners(cfg: &StreamConfig) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dead_first_address_leaves_time_for_the_second() {
+        let addrs: Vec<SocketAddr> = ["[::1]:9", "127.0.0.1:9"]
+            .iter()
+            .map(|a| a.parse().unwrap())
+            .collect();
+        let limit = Duration::from_millis(200);
+        let got = first_reachable(&addrs, limit, |a, t| {
+            assert!(t <= limit);
+            if a.is_ipv6() {
+                std::thread::sleep(t);
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            Ok(*a)
+        });
+        assert_eq!(got, Ok(addrs[1]));
+        assert_eq!(first_reachable(&[], limit, |a, _| Ok(*a)), Err(None));
+    }
 
     #[test]
     fn seven_html_gives_current_peak_unique() {

@@ -31,6 +31,7 @@ woa-library = { path = "../library", version = "0.42" }
 woa-radio = { path = "../radio", version = "0.42" }
 woa-stream = { path = "../stream", version = "0.42" }
 woa-secrets = { path = "../secrets", version = "0.42" }
+woa-telemetry = { version = "0.42", path = "../telemetry" }
 
 [dev-dependencies]
 hound = "3.5.1"
@@ -38,7 +39,6 @@ rmcp = { version = "3.9.0", default-features = false, features = ["macros", "ser
 png = "0.18.1"
 tempfile = "3.27.0"
 tracing-subscriber = "0.3.23"
-woa-telemetry = { version = "0.42", path = "../telemetry" }
 tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "io-util"] }
 ureq = { version = "3.5.0", default-features = false }
 

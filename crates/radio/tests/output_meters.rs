@@ -132,3 +132,42 @@ fn output_peaks_follow_their_fader_and_mute() {
     );
     assert_eq!(stream, 0.0, "Stream stumm");
 }
+
+/// Probesendung 23.12.2026: Der Regler „Stream senden“ auf +6 dB übersteuerte den Stream bis
+/// +4,8 dBFS. Dahinter sitzt jetzt ein Begrenzer: nie über -1 dBFS, bei 0 dB unverändert.
+#[test]
+fn stream_fader_at_maximum_never_clips() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut c, mut m) = setup(tmp.path());
+    // Lautes Ziel, sonst erreicht der Testton den Begrenzer nicht.
+    let mut show = c.show().clone();
+    show.target_lufs = -5.0;
+    c.replace_show(show);
+    // Platz für den ganzen Lauf: nichts wird verworfen, alles geprüft.
+    let (tx, mut rx) = rtrb::RingBuffer::new(SR as usize * 2);
+    c.set_stream_output(Some(tx));
+    c.set_level(woa_radio::mixer::LevelBus::Music, 6.0);
+    c.set_output(
+        woa_radio::show::Output::Stream,
+        woa_radio::show::OutLevel {
+            db: 6.0,
+            mute: false,
+        },
+    );
+    c.start();
+    let ceiling = 10f32.powf(-1.0 / 20.0);
+    let mut top = 0.0f32;
+    for _ in 0..20 {
+        step(&mut c, &mut m, &mut None, 0.05);
+        while let Ok(v) = rx.pop() {
+            top = top.max(v.abs());
+        }
+    }
+    let master = c.status().take_peak();
+    assert!(
+        master * 1.99 > ceiling,
+        "Ohne Begrenzer wäre es zu laut: {master}"
+    );
+    assert!(top <= ceiling + 1e-4, "Stream übersteuert: {top}");
+    assert!(top > ceiling - 0.05, "Pegel kommt an der Decke an: {top}");
+}

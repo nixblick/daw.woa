@@ -11,13 +11,16 @@ Umgebung (alle mit Vorgabe):
   HOERER_PORT    Port des JSON-Endpunkts           8082
   HOERER_TAKT    Sekunden zwischen zwei Abfragen   30
   HOERER_BIND    Adresse des Endpunkts             127.0.0.1 (hinter dem Reverse-Proxy)
+  HOERER_ZAHL_OEFFENTLICH  1 = Hörerzahl öffentlich zeigen (hoerer und spitze in
+                 /api/jetzt, damit auch auf der Hörer-Seite)        aus
 
 Titel (POST /api/titel, nur wenn beide Dateien lesbar sind, sonst 503):
   HOERER_TITEL_QUELL_KW   Datei mit dem Shoutcast-Quellkennwort (Anmeldung der App)
   HOERER_TITEL_ADMIN_KW   Datei mit dem Shoutcast-Admin-Kennwort (für admin.cgi, intern)
 Jetzt (GET /api/jetzt, für die Hörer-Seite server/live/): Titel aus /currentsong, die
 zuletzt gespielten aus /played?type=json (beide im Docker-Netz, brauchen hidestats leer),
-Hörer jetzt und Spitze der laufenden Sendung aus SQLite, Status on_air/notfall/aus. Keine IPs,
+Status on_air/notfall/aus; Hörer jetzt und Spitze der laufenden Sendung aus SQLite nur mit
+HOERER_ZAHL_OEFFENTLICH=1. Gezählt wird immer, /api/hoerer bleibt davon unberührt. Keine IPs,
 Titel als reiner Text (Steuerzeichen raus, Entities aufgelöst, gekürzt); die Seite setzt sie
 nur per textContent. JETZT_CACHE Sekunden Zwischenspeicher, damit viele Hörer Shoutcast nicht
 abfragen. Fällt Shoutcast aus, kommt trotzdem 200 mit leeren Titeln.
@@ -213,7 +216,7 @@ def titel_daten(quelle, sid):
     return titel, zuletzt
 
 
-def jetzt_antwort(db, quelle, sid, jetzt):
+def jetzt_antwort(db, quelle, sid, jetzt, zahl_oeffentlich=False):
     """Alles, was die Hörer-Seite braucht, in einer Antwort."""
     a = auswertung(db, jetzt - 86400, jetzt, jetzt)
     j = a["jetzt"]
@@ -225,16 +228,18 @@ def jetzt_antwort(db, quelle, sid, jetzt):
     else:
         status = "notfall"
     titel, zuletzt = titel_daten(quelle, sid) if quelle and status != "aus" else (None, [])
-    return {
+    antwort = {
         "t": jetzt,
         "status": status,
         "titel": titel,
-        "hoerer": j["aktuell"] if j else None,
-        # Shoutcast-Spitze zählt Verbindungen; ohne laufende Sendung gilt die jetzige Zahl.
-        "spitze": laufend["spitze"] if laufend else (j["aktuell"] if j else None),
         "sendung_seit": laufend["start"] if laufend else None,
         "zuletzt": zuletzt,
     }
+    if zahl_oeffentlich:
+        antwort["hoerer"] = j["aktuell"] if j else None
+        # Shoutcast-Spitze zählt Verbindungen; ohne laufende Sendung gilt die jetzige Zahl.
+        antwort["spitze"] = laufend["spitze"] if laufend else (j["aktuell"] if j else None)
+    return antwort
 
 
 class JetztCache:
@@ -347,7 +352,7 @@ def sammler(db, quelle, sid, takt, stop):
         stop.wait(takt)
 
 
-def handler_fuer(db_pfad, titel=None):
+def handler_fuer(db_pfad, titel=None, zahl_oeffentlich=False):
     """Jede Anfrage liest über eine eigene, nur lesende Verbindung. `titel`: dict mit
     quelle, sid, quell_kw, admin_kw (Dateipfade) für POST /api/titel und GET /api/jetzt
     (dort nur quelle und sid), sonst None."""
@@ -405,7 +410,7 @@ def handler_fuer(db_pfad, titel=None):
                 jetzt = int(time.time())
                 db = sqlite3.connect(f"file:{db_pfad}?mode=ro", uri=True)
                 try:
-                    return jetzt_antwort(db, quelle, sid, jetzt)
+                    return jetzt_antwort(db, quelle, sid, jetzt, zahl_oeffentlich)
                 finally:
                     db.close()
 
@@ -475,7 +480,8 @@ def main():
         "quell_kw": os.environ.get("HOERER_TITEL_QUELL_KW", ""),
         "admin_kw": os.environ.get("HOERER_TITEL_ADMIN_KW", ""),
     }
-    ThreadingHTTPServer((bind, port), handler_fuer(pfad, titel)).serve_forever()
+    zahl = os.environ.get("HOERER_ZAHL_OEFFENTLICH", "") == "1"
+    ThreadingHTTPServer((bind, port), handler_fuer(pfad, titel, zahl)).serve_forever()
 
 
 if __name__ == "__main__":

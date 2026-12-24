@@ -12,6 +12,7 @@ use basedrop::{Owned, Shared};
 use woa_guests::GuestBank;
 
 use crate::audio::Stereo;
+use crate::cart_sets::{CART_SETS, CART_VOICES};
 use crate::cues::CueFrames;
 use crate::dynamics::{BusProcessor, MicChain};
 use crate::level::{Fader, Smoother, crossfade, fader_gains};
@@ -145,6 +146,8 @@ pub enum Cmd {
     SetDuck(f32),
     /// Musik auch absenken, solange ein Cart spielt (#149).
     SetCartDuck(bool),
+    /// Ein neu gestarteter Cart senkt die schon laufenden Carts ab.
+    SetCartsDuckCarts(bool),
     /// Ducking-Zeiten in Frames: so lange Stille im Mikro, bevor die Musik zurückkommt, und
     /// wie lange sie dann (linear) einblendet.
     SetDuckTimes { hold: usize, release: usize },
@@ -171,7 +174,8 @@ pub enum Cmd {
     TriggerInput(Option<Owned<woa_engine::pairs::LinkRx>>),
     /// Ducking-Auslöser im Pult-Modus (#596): aus, eigener Eingang oder automatisch.
     Trigger(crate::duckdetect::TriggerCfg),
-    /// Cart abspielen (von vorn, wenn er schon läuft).
+    /// Cart abspielen (von vorn, wenn er schon läuft). `slot` ist bei allen Cart-Befehlen die
+    /// Stimme aus [`crate::cart_sets::cart_voice`] (Satz und Platz).
     Cart {
         slot: usize,
         buf: Shared<Stereo>,
@@ -271,10 +275,10 @@ pub struct Status {
     /// Zählt jeden Titelwechsel (auch wenn derselbe Titel noch einmal beginnt).
     pub plays: AtomicU32,
     pub playing: AtomicBool,
-    /// Bit je laufendem Cart.
-    pub carts: AtomicU32,
-    /// Restliche Frames je Cart (0 = steht).
-    pub cart_rest: [AtomicU64; CARTS],
+    /// Bit je laufendem Cart, ein Wort je Cart-Wall-Satz.
+    pub carts: [AtomicU32; CART_SETS],
+    /// Restliche Frames je Cart-Stimme (0 = steht).
+    pub cart_rest: [AtomicU64; CART_VOICES],
     /// Zustand je Deck: [`DECK_EMPTY`], [`DECK_READY`] oder [`DECK_PLAYING`].
     pub deck_state: [AtomicU32; DECKS],
     /// Stelle im Deck (Frames).
@@ -334,6 +338,9 @@ pub struct Status {
     pub party_pos: [AtomicU64; PARTY_SIDES],
     pub party_end: [AtomicU64; PARTY_SIDES],
     pub party_done: [AtomicU32; PARTY_SIDES],
+    /// So viele [`Cmd::PartyPlay`] hat der Mixer je Seite ausgeführt. Der Controller sieht daran,
+    /// ob der Zustand oben seinen letzten Start schon enthält.
+    pub party_plays: [AtomicU32; PARTY_SIDES],
     /// Stellung des Party-Crossfaders, wie der Mixer sie gerade fährt (f32-Bits).
     pub party_fader: AtomicU32,
     /// DJ-Ansicht: wirksames Tempo je Seite (f64-Bits), Spitze je Kanal nach dem Fader,
@@ -355,7 +362,7 @@ impl Default for Status {
             end: AtomicU64::new(0),
             plays: AtomicU32::new(0),
             playing: AtomicBool::new(false),
-            carts: AtomicU32::new(0),
+            carts: std::array::from_fn(|_| AtomicU32::new(0)),
             cart_rest: std::array::from_fn(|_| AtomicU64::new(0)),
             deck_state: std::array::from_fn(|_| AtomicU32::new(DECK_EMPTY)),
             deck_pos: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -387,6 +394,7 @@ impl Default for Status {
             party_pos: std::array::from_fn(|_| AtomicU64::new(0)),
             party_end: std::array::from_fn(|_| AtomicU64::new(0)),
             party_done: std::array::from_fn(|_| AtomicU32::new(0)),
+            party_plays: std::array::from_fn(|_| AtomicU32::new(0)),
             party_fader: AtomicU32::new(0),
             dj_speed: std::array::from_fn(|_| AtomicU64::new(1.0f64.to_bits())),
             dj_peak: std::array::from_fn(|_| AtomicU32::new(0)),
@@ -713,6 +721,12 @@ struct Voice {
     gain: f32,
     /// Fade-Taste: verbleibende und gesamte Frames der Ausblendung.
     fading: Option<(usize, usize)>,
+    /// Laufende Nummer des Starts: Ein später gestarteter Cart senkt diesen ab.
+    seq: u64,
+    /// Absenkung durch spätere Carts, je Stimme eine eigene Hüllkurve.
+    duck: DuckEnv,
+    /// Beim letzten Blockanfang lief ein später gestarteter, hörbarer Cart.
+    ducked: bool,
 }
 
 impl Voice {
@@ -774,11 +788,16 @@ pub struct Mixer {
     pausing: bool,
     /// Pausiert: der Titel steht und wird nicht weitergespielt.
     held: bool,
-    carts: [Option<Voice>; CARTS],
+    /// Eine Stimme je Satz und Platz.
+    carts: [Option<Voice>; CART_VOICES],
+    /// Bis hier (ausschließlich) sind Cart-Stimmen belegt, je Block bestimmt.
+    carts_used: usize,
     decks: [Option<DeckPlay>; DECKS],
     /// Party: zwei eigene Seiten über den Crossfader, im Musikzweig.
     party: [Option<DeckPlay>; PARTY_SIDES],
     party_fader: Fader,
+    /// Ausgeführte Starts je Party-Seite ([`Status::party_plays`]).
+    party_plays: [u32; PARTY_SIDES],
     /// DJ-Ansicht der Party (Leser, EQ, Filter, Fader, Kopfhörer-Bus).
     dj: crate::djmix::DjMix,
     voice_pending: Option<VoicePending>,
@@ -815,6 +834,10 @@ pub struct Mixer {
     duck_lin: f32,
     /// Carts senken die Musik ab (#149).
     cart_duck: bool,
+    /// Ein neu gestarteter Cart senkt die schon laufenden Carts ab.
+    carts_duck_carts: bool,
+    /// Nummer des zuletzt gestarteten Carts.
+    cart_seq: u64,
     /// Beim letzten Blockanfang spielte mindestens ein Cart.
     carts_on: bool,
     /// Beim letzten Blockanfang war mindestens ein Gast auf Sendung (nicht im Vorgespräch):
@@ -829,6 +852,9 @@ pub struct Mixer {
     mic_backlog: usize,
     rec: Option<Owned<rtrb::Producer<f32>>>,
     stream: Option<Owned<rtrb::Producer<f32>>>,
+    /// Begrenzer hinter dem Regler „Stream senden“: Der reicht bis +6 dB, ohne ihn übersteuert
+    /// der Stream (gemessen 23.12.2026: +4,8 dBFS).
+    stream_limit: crate::dynamics::Limiter,
     clock: u64,
     bus: BusProcessor,
     bus_on: bool,
@@ -900,9 +926,11 @@ impl Mixer {
             pausing: false,
             held: false,
             carts: std::array::from_fn(|_| None),
+            carts_used: 0,
             decks: std::array::from_fn(|_| None),
             party: std::array::from_fn(|_| None),
             party_fader: Fader::new(0.0, r),
+            party_plays: [0; PARTY_SIDES],
             dj: crate::djmix::DjMix::new(r),
             voice_pending: None,
             voice: None,
@@ -932,6 +960,8 @@ impl Mixer {
             duck_now: 1.0,
             duck_lin: 0.25,
             cart_duck: true,
+            carts_duck_carts: true,
+            cart_seq: 0,
             carts_on: false,
             guests_on_air: false,
             duck: DuckEnv::new(DUCK_TAU, r),
@@ -941,6 +971,7 @@ impl Mixer {
             mic_backlog: (MIC_BACKLOG * r) as usize * 2,
             rec: None,
             stream: None,
+            stream_limit: crate::dynamics::Limiter::new(crate::dynamics::CEILING_DB, 0.08, r),
             clock: 0,
             bus: BusProcessor::new(crate::level::TARGET_LUFS, rate),
             bus_on: true,
@@ -1043,10 +1074,14 @@ impl Mixer {
                 Cmd::SetCartDuck(on) => {
                     self.cart_duck = on;
                 }
+                Cmd::SetCartsDuckCarts(on) => self.carts_duck_carts = on,
                 Cmd::SetDuckTimes { hold, release } => {
                     self.voice_hold = hold;
                     self.duck.release = release.max(1);
                     self.cart_duck_env.release = release.max(1);
+                    for v in self.carts.iter_mut().flatten() {
+                        v.duck.release = release.max(1);
+                    }
                 }
                 Cmd::MicOpen(on) => {
                     self.mic_open = on;
@@ -1093,6 +1128,9 @@ impl Mixer {
                 } => {
                     if let Some(v) = self.carts.get_mut(slot) {
                         let end = end.min(buf.frames());
+                        self.cart_seq += 1;
+                        let mut duck = self.cart_duck_env;
+                        duck.gain = 1.0;
                         *v = Some(Voice {
                             buf,
                             pos: start.min(end),
@@ -1100,6 +1138,9 @@ impl Mixer {
                             duck_end: duck_end.min(end),
                             gain,
                             fading: None,
+                            seq: self.cart_seq,
+                            duck,
+                            ducked: false,
                         });
                     }
                 }
@@ -1195,6 +1236,9 @@ impl Mixer {
                     }
                 }
                 Cmd::PartyPlay(side) => {
+                    if let Some(n) = self.party_plays.get_mut(side) {
+                        *n = n.wrapping_add(1);
+                    }
                     if let Some(Some(d)) = self.party.get_mut(side) {
                         if let Some(f) = self
                             .dj
@@ -1445,9 +1489,27 @@ impl Mixer {
         self.trim_mic_backlog();
         // Carts ducken die Musik (#149); geprüft je Block, das reicht bei 80 ms Glättung.
         // Nur solange er hörbar ist: Stille am Ende hält die Musik nicht unten (#324).
+        self.carts_used = self
+            .carts
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |i| i + 1);
         let carts_on = self.carts.iter().flatten().any(|c| c.pos < c.duck_end);
         if carts_on != self.carts_on {
             self.carts_on = carts_on;
+        }
+        // Der zuletzt gestartete hörbare Cart bleibt laut, alle früheren gehen runter (Moderator
+        // 23.12.2026: Jingle über Hintergrundmusik). Ein ausblendender Cart hält nichts unten.
+        let newest = self
+            .carts
+            .iter()
+            .flatten()
+            .filter(|c| c.pos < c.duck_end && c.fading.is_none())
+            .map(|c| c.seq)
+            .max()
+            .unwrap_or(0);
+        for v in self.carts.iter_mut().flatten() {
+            v.ducked = self.carts_duck_carts && v.seq < newest;
         }
         self.guests.begin_block();
         self.guests_on_air = self.guests.any_on_air();
@@ -1586,9 +1648,13 @@ impl Mixer {
 
             // Carts.
             let (mut cl, mut cr) = (0.0f32, 0.0f32);
-            for slot in self.carts.iter_mut() {
+            // Spricht gleichzeitig jemand, senkt `cart_duck_env` alle Carts schon ab: Es gilt die
+            // tiefere der beiden Absenkungen, nicht beide übereinander.
+            let voice_duck = self.cart_duck_env.gain.max(1e-6);
+            for slot in self.carts.iter_mut().take(self.carts_used) {
                 if let Some(v) = slot {
-                    let mut g = v.gain;
+                    let mut g =
+                        v.gain * (v.duck.tick(v.ducked, self.duck_lin) / voice_duck).min(1.0);
                     let mut gone = v.pos >= v.end;
                     if let Some((n, total)) = v.fading {
                         g *= n as f32 / total.max(1) as f32;
@@ -1814,12 +1880,16 @@ impl Mixer {
             }
             // Stream-Pegel nur, wenn ein Encoder angeschlossen ist: sonst geht nichts hinaus.
             if let Some(p) = self.stream.as_mut() {
-                out_peaks[1] = out_peaks[1]
-                    .max((sl * out_stream).abs())
-                    .max((sr * out_stream).abs());
+                let (mut xl, mut xr) = (sl * out_stream, sr * out_stream);
+                // Gleiche Decke wie der Sendebus: Bei 0 dB und Processing an ändert er nichts.
+                let g = self.stream_limit.gain(xl.abs().max(xr.abs()));
+                let c = self.stream_limit.ceiling();
+                xl = (xl * g).clamp(-c, c);
+                xr = (xr * g).clamp(-c, c);
+                out_peaks[1] = out_peaks[1].max(xl.abs()).max(xr.abs());
                 if p.slots() >= 2 {
-                    let _ = p.push(sl * out_stream);
-                    let _ = p.push(sr * out_stream);
+                    let _ = p.push(xl);
+                    let _ = p.push(xr);
                 } else {
                     self.status.stream_dropped.fetch_add(2, Ordering::Relaxed);
                 }
@@ -1913,15 +1983,17 @@ impl Mixer {
             Ordering::Release,
         );
         s.playing.store(self.playing, Ordering::Release);
-        let mut mask = 0u32;
+        let mut masks = [0u32; CART_SETS];
         for (i, v) in self.carts.iter().enumerate() {
             if v.is_some() {
-                mask |= 1 << i;
+                masks[i / CARTS] |= 1 << (i % CARTS);
             }
             let rest = v.as_ref().map_or(0, |v| v.end.saturating_sub(v.pos) as u64);
             s.cart_rest[i].store(rest, Ordering::Release);
         }
-        s.carts.store(mask, Ordering::Release);
+        for (c, mask) in s.carts.iter().zip(masks) {
+            c.store(mask, Ordering::Release);
+        }
         for (k, d) in self.decks.iter().enumerate() {
             let (state, pos, end) = DeckPlay::state(d.as_ref());
             s.deck_state[k].store(state, Ordering::Release);
@@ -1933,6 +2005,8 @@ impl Mixer {
             s.party_state[k].store(state, Ordering::Release);
             s.party_pos[k].store(pos, Ordering::Release);
             s.party_end[k].store(end, Ordering::Release);
+            // Zuletzt: Wer den Zähler sieht, sieht auch den Zustand dazu.
+            s.party_plays[k].store(self.party_plays[k], Ordering::Release);
         }
         s.party_fader
             .store(self.party_fader.pos().to_bits(), Ordering::Release);

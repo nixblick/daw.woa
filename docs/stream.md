@@ -45,8 +45,8 @@ DNAS; das gehört zum Server (bretteins.infra).
 
 **Wiederverbinden:**
 
-- Backoff von 1 s bis 30 s.
-- Nach abgelehntem Kennwort wird erst nach 60 s wieder versucht.
+- Backoff von 1 s bis 4 s.
+- Nach abgelehntem Kennwort wird erst nach 60 s wieder versucht. Hat es in dieser Sendung schon gegolten, gilt der normale Backoff.
 - In der Zwischenzeit werden höchstens 5 s MP3 gepuffert, Älteres fällt weg.
 
 **Kodierung:** MP3 CBR 128 kbit/s mit LAME, 44,1 kHz (oder 48 kHz).
@@ -63,7 +63,8 @@ Hörerzahl werden bei Icecast noch nicht übertragen. Für den Dauertest gibt es
 
 `woa-headless broadcast-test radio.json --hours 8 --pass-file … --emergency …` sendet ohne Audiogerät
 gegen einen Server, beendet die Oberfläche einmal hart und prüft die Übernahme durch die
-Notfall-Playlist. Zähler und Bericht: siehe CHANGELOG 0.5.0. `streamd-status.json` hat dafür
+Notfall-Playlist. Die Fristen für die Übernahme und die Sendezeit laufen erst, wenn die Oberfläche
+die Playlist gemessen hat; der Test dauert um die Messzeit länger. Zähler und Bericht: siehe CHANGELOG 0.5.0. `streamd-status.json` hat dafür
 `live_underruns`.
 
 ## Einrichten
@@ -106,7 +107,8 @@ Skripte mit `password_file` hat, kann den Eintrag weiter setzen; er gewinnt dann
 Die Kommandozeile (`stream-test`, `broadcast-test`) nimmt weiter den Quell-Port (8001) und `--pass-file`.
 
 `emergency` nimmt Dateien oder Ordner (WAV, MP3, FLAC …). Sie laufen der Reihe nach und endlos. Ist
-die Liste leer, sendet woa-streamd bei Ausfall Stille.
+die Liste leer, bleibt es bei Stille vom Pult still. Stürzt die Oberfläche ab, spielt woa-streamd
+dann die Titel der Sende-Playlist weiter, ab dem Titel nach dem letzten.
 
 ## Bedienen
 
@@ -114,12 +116,13 @@ Im Radio-Modus gibt es den Knopf **„Auf Sendung“**:
 
 - Er startet woa-streamd abgelöst, in einer eigenen Prozessgruppe, und hängt den Sendemix an.
 - Daneben zeigt eine Zeile den Zustand: verbunden, verbinde neu oder Notfall-Playlist, dazu Hörer, Bitrate und Dauer.
+- Endet woa-streamd mitten in der Sendung, startet ihn die Oberfläche sofort neu (weitere Versuche nach 5, 10 und je 20 s). Hat sie ihn nicht selbst gestartet, merkt sie es nach etwa 7 s an der alten Status-Datei. Endet er schon beim Start mit einem Grund (kein Server, kein Kennwort), bleibt es bei der Meldung.
 - **„Sendung beenden“** meldet ab und beendet woa-streamd.
 - Schließt man nur das Fenster oder stürzt WOA ab, läuft die Sendung weiter. Beim nächsten Start hängt sich WOA wieder an.
 
 Weitere Wege an die Sendung:
 
-- **Agent:** Das MCP-Tool `stream_status` liefert den Inhalt von `streamd-status.json` mit `running` und `summary`.
+- **Agent:** Das MCP-Tool `stream_status` liefert den Inhalt von `streamd-status.json` mit `running` und `summary`; `air_log` liefert das Sendeprotokoll eines Zeitraums.
 - **Probe ohne Oberfläche:**
 
 ```
@@ -135,6 +138,25 @@ Exit-Codes:
 | 3 | Kennwort abgelehnt |
 | 4 | Server nicht erreichbar |
 | 1 | sonst |
+
+## Sendeprotokoll
+
+Solange die Sendung läuft und den Server erreicht, schreibt WOA mit, was hörbar lief: Playlist, Decks A–C, die Party-Seiten (nur mit offenem Crossfader und Kanalfader), Carts und die Notfall-Playlist. Je Titel stehen Beginn, gespielte Dauer, Titel, Interpret, Album, Jahr, Komponist, Label, ISRC, Quelle und die Hörer (Schnitt und Spitze) im Protokoll. Bei einer Überblendung zählen beide Titel für die Zeit, in der sie liefen; was kürzer als 2 Sekunden lief, zählt nicht. Moderation am Mikrofon erzeugt keine Zeile, ein Voice-Track der Playlist steht mit Quelle „Moderation“ da. Im Protokoll steht nur, was WOA selbst abspielt: Musik, die im Pult-Modus von einem anderen Gerät am Pult kommt, oder die ein Gast oder Anrufer einspielt, sieht WOA nicht.
+
+- **An und aus:** Einstellungen › Radio › „Sendeprotokoll führen“, Vorgabe an. Aus schreibt WOA keine Zeile; der laufende Titel endet im Protokoll mit der Dauer bis dahin. woa-streamd liest die Einstellung beim Start der Sendung, für die Notfall-Playlist gilt eine Änderung also erst ab der nächsten Sendung. Feld `stream.air_log` in `config.json`.
+- **Leeren:** „Leeren …“ im Fenster löscht nach Rückfrage alle Einträge samt noch nicht übernommener Notfall-Zeilen. Während einer Sendung ist es gesperrt. Die Spielhistorie der Rotation bleibt.
+- **Fenster:** Ansicht › Sendeprotokoll. Zeitraum wählen (letzte 24 Stunden, Monat, Quartal, letztes Quartal, alles), „Als CSV speichern“ schreibt die Tabelle mit Summen (gespielte und verschiedene Titel, Spielzeit, Hörer im Schnitt) für die Tabellenkalkulation.
+- **Titelangaben** kommen aus den Titelinfos der Datei zum Spielzeitpunkt. Fehlen Komponist, Label oder ISRC in der Datei, bleibt die Spalte leer; das Fenster zählt, bei wie vielen Zeilen etwas fehlt. Ohne Titelinfos gilt der Dateiname (`Interpret - Titel`).
+- **Ablage:** Tabelle `airplays` in der Bibliotheksdatenbank im Datenordner. Ein laufender Titel wird alle 10 Sekunden nachgetragen; ein Absturz kostet höchstens diese Spanne.
+- **Notfall-Playlist:** woa-streamd kennt die Bibliothek nicht und schreibt seine Titel in `sendeprotokoll-notfall.jsonl` im Datenordner. Beim Öffnen des Fensters (und beim Aufruf von `air_log`) wandern sie ins Protokoll, Quelle „Notfall“.
+
+**Hilfe zur Meldung:** Einstellungen › Radio › „Hilfe zur Meldung (GEMA, GVL)“, Vorgabe aus (Feld `meldehilfe`). Sie zeigt im Fenster die Zahlen für eine Anmeldung und eine Anleitung:
+
+- **Sendedauer** und **Musikanteil** aus der Tabelle `air_sessions`. Eine Überblendung zählt einmal, Voice-Tracks und Sprechpausen sind Sendezeit ohne Musik, Jingles sind Musik, die Notfall-Playlist zählt ganz als Musik. Liegen im Zeitraum Sendungen von vor 0.42.58, steht „–“.
+- **Hörer im Schnitt** über die ganze Sendezeit. Unterschiedliche Hörer pro Tag zählt WOA nicht.
+- **Musiktitel in der Bibliothek** als Schätzung für die Zahl gespeicherter Titel.
+
+Das Protokoll ist die Grundlage für eine Meldung an Verwertungsgesellschaften (in Deutschland GEMA und GVL). WOA meldet nichts selbst und ersetzt keine Rechtsberatung: Welche Angaben in welcher Form verlangt werden, steht im jeweiligen Lizenzvertrag.
 
 ## Lokale Verbindung Oberfläche → woa-streamd
 
@@ -162,7 +184,7 @@ den Benutzer wäre besser, ist aber mit `std` allein nicht sauber zu bauen und d
 | Anzeige / Log | Ursache | Abhilfe |
 |---|---|---|
 | „Kennwort abgelehnt“ | falsches Kennwort oder falsche Stream-ID | Kennwort-Datei prüfen; nächster Versuch nach 60 s |
-| „verbinde neu“ mit Connect-Fehler | Server weg, Port zu, kein Netz | wartet selbst, Backoff bis 30 s |
+| „verbinde neu“ mit Connect-Fehler | Server weg, Port zu, kein Netz | wartet selbst, Backoff bis 4 s |
 | „Kennwortdatei … nicht lesbar“ | Datei fehlt | Datei anlegen (siehe oben) |
 | „woa-streamd läuft schon“ | zweiter Start | nichts tun, WOA hängt sich an den laufenden an |
 | Notfall-Playlist, obwohl WOA läuft | kein Ton im Sendemix (Stille unter −80 dBFS) oder Feeder getrennt | Wiedergabe prüfen; Status `ui_connected` |

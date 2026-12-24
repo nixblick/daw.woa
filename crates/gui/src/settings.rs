@@ -125,6 +125,7 @@ pub enum SettingId {
     Ducking,
     DuckTimes,
     CartDuck,
+    CartsDuckCarts,
     /// Ducking im Pult-Modus (#596): Auslöser im Fenster Audio-Geräte.
     PultDuck,
     StopFade,
@@ -132,6 +133,10 @@ pub enum SettingId {
     BusProcessing,
     MicChain,
     WishFolder,
+    /// Sendeprotokoll führen (#636).
+    AirLog,
+    /// Zahlen und Anleitung für GEMA und GVL (#636), Vorgabe aus.
+    Meldehilfe,
     // Party
     DjCurve,
     DjKnobStyle,
@@ -417,6 +422,14 @@ pub const REGISTRY: &[Entry] = &[
         "ducking cart jingle",
     ),
     row(
+        S::CartsDuckCarts,
+        A::Radio,
+        "Ducking",
+        "Carts senken andere Carts ab",
+        "Startest du einen Cart über einem laufenden (Jingle über Hintergrundmusik), wird der frühere leiser und kommt danach zurück",
+        "ducking cart jingle hintergrundmusik bett zwei carts gleichzeitig leiser",
+    ),
+    row(
         S::PultDuck,
         A::Radio,
         "Ducking",
@@ -450,6 +463,23 @@ pub const REGISTRY: &[Entry] = &[
         "wunsch wunschtitel ordner hörer",
     )
     .fields(&["wish_folder"]),
+    row(
+        S::AirLog,
+        A::Radio,
+        "Sendeprotokoll",
+        "Sendeprotokoll führen",
+        "Schreibt auf diesem Rechner mit, was auf Sendung lief. Während einer Sendung geändert, gilt es für die Notfall-Playlist erst ab der nächsten Sendung",
+        "sendeprotokoll gema gvl meldung nachweis gespielte titel liste was lief playlist mitschreiben",
+    ),
+    row(
+        S::Meldehilfe,
+        A::Radio,
+        "Sendeprotokoll",
+        "Hilfe zur Meldung (GEMA, GVL)",
+        "Nur für öffentliche Sendungen mit fremder Musik: zeigt im Sendeprotokoll Zahlen für die Anmeldung und eine Anleitung. WOA meldet nichts selbst",
+        "gema gvl meldung anmeldung lizenz urheber rechte musikanteil verwertungsgesellschaft webradio",
+    )
+    .fields(&["meldehilfe"]),
     // ── Party
     row(
         S::DjCurve,

@@ -4,6 +4,28 @@ André nimmt fertige Pakete ab, nicht einzelne Funktionen (29.10.2026). Claude b
 Stück, prüft selbst (Tests, Offline-Render, Probelauf am Gerät) und merged. Hier steht je Paket
 eine kurze Klickliste. Ein „passt“ von André schließt das Paket; was hakt, wird ein Issue.
 
+## Stereo auf Audiospuren (0.42.59, offen)
+
+1. **Breite:** Stereo-Musik auf eine Audiospur ziehen und abspielen: sie klingt wie im Original, der Export ebenso.
+2. **Panorama:** Ganz links nur der linke Kanal der Datei, ganz rechts nur der rechte.
+
+## Hilfe zur Meldung (0.42.58, offen)
+
+1. **Aus (Vorgabe):** Ansicht › Sendeprotokoll: nichts von GEMA, GVL oder Anmeldung zu sehen.
+2. **An:** Einstellungen › Radio › „Hilfe zur Meldung (GEMA, GVL)“: Zahlen und Anleitung stehen im Fenster, nach einer Sendung mit Moderation liegt der Musikanteil unter 100 %.
+
+## Sendeprotokoll abschalten (0.42.57, offen)
+
+1. **Aus:** Einstellungen › Radio › „Sendeprotokoll führen“ aus, auf Sendung gehen, zwei Titel spielen: im Fenster Sendeprotokoll kommt nichts dazu, oben steht, dass es aus ist.
+2. **Leeren:** Sendung beenden, „Leeren …“, „Alles löschen“: Liste leer, auch nach Schließen und Öffnen. Während einer Sendung ist der Knopf grau.
+
+## Sendeprotokoll (0.42.56, offen)
+
+1. **Mitschreiben:** Auf Sendung gehen, zwei Titel mit Überblendung, ein Cart, einen Titel nur antippen. Ansicht › Sendeprotokoll: zwei Titel und das Cart stehen mit Beginn, Dauer und Quelle da, der angetippte nicht.
+2. **Notfall:** WOA auf Sendung schließen, zwei Minuten warten, wieder starten, Sendeprotokoll öffnen: Die Titel der Notfall-Playlist stehen mit Quelle „Notfall“ da.
+3. **CSV:** Zeitraum „Dieses Quartal“, „Als CSV speichern …“, Datei in der Tabellenkalkulation öffnen: saubere Spalten, Umlaute stimmen, Summen stehen darunter.
+4. **Titelangaben:** Bei einem Titel mit Komponist, Label und ISRC in den Titelinfos stehen die drei Spalten gefüllt; der Hinweis über der Tabelle zählt, wo etwas fehlt.
+
 ## Regler-Stil (0.42.5, offen)
 
 1. Party › DJ, Menü Ansicht › Regler-Stil: alle vier Stile durchschalten. Regler passen, Werte bleiben. Doppelklick = Mitte, KILL zweimal = stumm und zurück.

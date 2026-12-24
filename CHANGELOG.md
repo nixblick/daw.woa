@@ -1,5 +1,194 @@
 # Changelog
 
+## 0.42.76 — 2026-12-24
+
+- **Abhängigkeit cookie 0.18.3 (RUSTSEC-2026-0594):** Die Bibliothek steht nur im `Cargo.lock` und wird nicht mitgebaut. An der App ändert sich nichts.
+- **CI wieder grün mit Rust 1.101:** Die heute erschienene Version von clippy meldet drei Stellen im Sendeprotokoll (`then` statt `then_some`) und ein Testmodul mitten in der Datei. Das Verhalten ist gleich geblieben.
+
+## 0.42.75 — 2026-12-24
+
+Enthält alles aus 0.42.74, das nicht veröffentlicht wurde. Am Ton und an der Bedienung ändert sich nichts.
+
+- **Der Sendeprozess meldet seine Fehler:** Bisher blieben seine Warnungen auf dem Rechner des Nutzers. Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt auch sie, jede mit festem Code: Verbindung verloren, Notfall-Playlist an und aus, Datei nicht lesbar, Lücke im Puffer, Hänger. Wer die Zustimmung während der Sendung zurückzieht, sendet nach spätestens fünf Sekunden nichts mehr.
+- **Pegel des Streams:** alle zwei Minuten die höchste Spitze und die Lautheit. Ein zu lauter Stream fällt so schon bei der Probe auf.
+- **Zustand des Rechners während der Sendung:** alle zwei Minuten freier Speicher, Prozessorlast und die längste Wartezeit beim Schreiben auf die Platte.
+- **Prüfung gegen neue Lücken:** Eine Warnung ohne Code auf dem Sendeweg lässt die Tests scheitern.
+- Weiterhin gehen nur Codes und Zahlen raus, nie Titel, Dateinamen oder Adressen.
+
+## 0.42.74 — 2026-12-24
+
+- **Mehr Auskunft bei einem Hänger des Sendeprozesses:** In einer Probesendung stand er einmal kurz, und das Log sagte nur, dass es geschah. Jetzt meldet er jede Pause ab einer halben Sekunde mit Dauer, Anteil der eigenen Arbeit und freiem Arbeitsspeicher, auch wenn er sie ohne Tonverlust aufgeholt hat. Am Ton ändert sich nichts.
+
+## 0.42.73 — 2026-12-23
+
+- **Jingle über Hintergrundmusik (Wunsch eines Moderators):** Läuft ein Cart und startet man einen zweiten, wird der erste leiser und kommt nach dem zweiten weich zurück. Der zuletzt gestartete Cart bleibt immer laut. Tiefe und Einblendung sind die vom Musik-Ducking. Spricht gleichzeitig jemand, wird nicht doppelt abgesenkt. Abschaltbar unter „Carts senken andere Carts ab“, ab Werk an.
+- **Der Stream übersteuert nicht mehr, wenn der Regler „Stream“ über 0 dB steht:** Der Regler sitzt hinter dem Begrenzer des Sendebusses und reicht bis +6 dB; in einer Probesendung kamen so Spitzen von +4,8 dBFS auf den Stream. Dahinter sitzt jetzt ein eigener Begrenzer bei -1 dBFS, auch bei ausgeschaltetem Sendebus-Processing.
+- **Alle Einstellungen des Pults bleiben:** Die Regler Playlist, Carts, Decks, Mikro und Telefon standen nach jedem Start wieder auf 0 dB. Jetzt merkt WOA sie sich wie die übrigen Einstellungen, auch über ein Update. Ein ganz zugezogener Regler kommt mit 0 dB zurück, damit die nächste Sendung nicht stumm beginnt.
+- **Wiederholen und Zufall** bleiben jetzt ebenfalls über den Neustart eingestellt.
+- **Sicherung der Sendung:** Bei jedem Start legt WOA eine Kopie von Carts, Playlisten und Einstellungen an (`radio.json.sicherung`). Ist die Datei einmal beschädigt, holt WOA diesen Stand von selbst zurück und sagt es. Vorher begann es dann leer und überschrieb alles.
+- **Rot in der Pegelkarte heißt jetzt „zu laut“:** Grün bis -6 dBFS, Gelb bis -1, Rot darüber. Bisher begann Rot bei -6 und leuchtete bei jeder normal lauten Musik.
+
+## 0.42.72 — 2026-12-23
+
+Enthält alles aus 0.42.70 und 0.42.71, die nicht veröffentlicht wurden.
+
+- **Party- und DJ-Decks laden im Hintergrund:** Bisher las WOA ihre Titel im Steuer-Thread, so lange standen alle Tasten. Beim Wechsel in die Party war das im Test eine gute halbe Sekunde, jetzt nichts Messbares mehr. Der laufende Titel wird ohne neues Lesen übernommen.
+- **Tasten warten auf den Titel:** Wer Play, „Weiter“ oder „Zurück“ drückt, solange ein Deck lädt, muss nicht noch einmal drücken. Das Deck zeigt „LÄDT …“ und „gleich …“ und startet von selbst, Pause nimmt es zurück. Ist der nächste Titel beim Ende des laufenden noch nicht da, übernimmt er gleich danach. Eine unlesbare Datei wird übersprungen.
+- **Weniger Arbeitsspeicher in der Party:** Die Playlist lädt dort keine Titel mehr auf Vorrat, die niemand spielt. Im Test sank der Höchststand von 443 auf 301 MB.
+- **Zufall in der Party spielt jeden Titel einmal je Runde:** Bisher liefen mit Auto-Übergang nur die ersten zwei Titel im Kreis. Dasselbe geschah bei Titeln, die höchstens doppelt so lang sind wie die Überblendung.
+- **Keine Stille mehr nach „Weiter“ und „Zurück“ in der Party (Code-Review 23.12.2026):** Nach „Weiter“ lief der alte Titel unhörbar mit, und endete der neue vor ihm, blieb es still. Jetzt hält er an, sobald der Übergang fertig ist. Nach „Zurück“ konnte die Automatik den gerade gestarteten Titel wieder austauschen. „Weiter“ während eines Übergangs führt jetzt zum nächsten Titel statt zurück zum alten.
+
+## 0.42.71 — 2026-12-23
+
+Enthält alles aus 0.42.70, das nicht veröffentlicht wurde: Titel, Decks und Carts starten ohne Stocken, der Sendeprozess startet nach einem Absturz neu, Rückfrage beim Schließen während der Sendung.
+
+- **Eine hängende Festplatte hält den Stream nicht mehr an (Nachttest 23.12.2026):** Der Sendeprozess schrieb viermal je Sekunde seinen Zustand auf die Platte, und zwar im Takt der Sendung. Stockte sie (Virenscanner, volle Auslastung), fehlte so lange der Ton. Jetzt schreibt ein eigener Thread.
+- **Kurze Hänger des Sendeprozesses:** Liegt der Ton noch im Puffer, holt er bis zu 3 Sekunden auf, statt ihn wegzuwerfen (bisher 1 Sekunde).
+- **Notfall-Titel aus dem Speicher** spielen auch dann, wenn ihr Laufwerk inzwischen fehlt.
+- **Dauertest** meldet jetzt auch, wie oft der Sendeprozess stand und wie oft sein Puffer gekürzt wurde. Bisher zeigte er in dem Fall „verloren 0“.
+
+## 0.42.70 — 2026-12-23
+
+- **Titel und Decks starten ohne Stocken, auch wenn Carts laufen (Meldung eines Moderators):** Drückte man Start, ein Deck oder ein Cart, dessen MP3 noch nicht geladen war, las WOA sie im Steuer-Thread selbst; solange standen alle anderen Tasten, je nach Rechner 1 bis 2 Sekunden. Jetzt lädt sie im Hintergrund und startet von selbst, sobald sie da ist. Ein gedrückter Titel wartet auch nicht mehr, bis ein langer Mix gelesen ist. Carts, Decks und Playlist halten einander in der Radio-Ansicht nicht mehr auf.
+- **Gedrückte Carts starten von selbst:** Lädt ein Cart nach einem Satzwechsel noch, beginnt es bis zu 3 Sekunden nach dem Druck von allein, auch wenn man inzwischen weitergeblättert hat; die Taste zeigt „gleich …“. Auch „Playlist ablösen“ wartet jetzt auf ein ladendes Deck, statt abzulehnen. Gedrückte Carts haben einen eigenen Lade-Thread und warten nicht auf lange Musik.
+- **Titel sind schneller bereit:** Umrechnen und Messen laufen auf mehreren Kernen. Vor dem Start lädt WOA auch den Titel nach dem Cue. Kommt der Cue-Titel auf ein Deck, lädt die Playlist ihn gleich wieder.
+- **Sendeprozess startet neu, wenn er mitten in der Sendung endet (Code-Review 23.12.2026):** Vorher blieb es still, bis es jemand merkte. Jetzt startet ihn die Oberfläche sofort wieder und sagt es. Das Sendeprotokoll zählt solange nichts als gesendet.
+- **Leere Notfall-Playlist:** Stürzt WOA ab, laufen die Titel der Sende-Playlist weiter, statt dass 30 Minuten Stille gesendet wird. Sie laufen, bis wieder Ton vom Pult kommt. Bei Stille vom Pult (Sprechpause, Playlist zu Ende) bleibt es wie bisher still. Eine eigene Notfall-Playlist hat immer Vorrang.
+- **Notfall-Titel laden im Hintergrund:** Bisher las der Sendeprozess sie in seinem Takt, bei langen Dateien fehlte so lange der Ton. Ist der nächste Titel nicht lesbar oder das Laufwerk weg, läuft der letzte weiter statt Stille. Jede Sendung begann außerdem mit einer Sekunde aus der Notfall-Playlist, auch das ist weg.
+- **Schneller zurück nach einer Netzstörung:** Neue Versuche kommen spätestens alle 4 statt alle 30 Sekunden. Antwortet der Server über IPv6 nicht, versucht WOA noch im selben Anlauf IPv4.
+- **Rückfrage vor dem Beenden:** Solange WOA auf Sendung ist, fragen Schließen und Beenden nach. Ein Update lässt sich erst nach der Sendung installieren.
+- **Tests und Prüfpunkte:** Neue Prüfpunkte im Fenster Abnahme. Die neuen Cart- und Deck-Tests hängen nicht mehr an der Geschwindigkeit des Rechners.
+- **Protokoll:** Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt auch, wie lange ein Druck auf eine Datei oder auf den Steuer-Thread warten musste (`radio.*.start_wait_ms`, `radio.command.wait_ms`), nur als Zahl.
+
+## 0.42.69 — 2026-12-22
+
+- **Ein laufender Cart gehört zu seinem Satz (Meldung eines Moderators):** Lief ein Cart und man wechselte den Cartwall-Satz, leuchtete dort derselbe Platz als aktiv, und ein Druck darauf hielt den Cart aus dem anderen Satz an. Jetzt hat jeder Satz eigene Stimmen: Der alte Cart spielt zu Ende, der gleiche Platz im neuen Satz startet ganz normal. Ein Punkt am Satz-Knopf zeigt, wo noch ein Cart läuft.
+- **Sendeprotokoll nennt den richtigen Cart:** Nach einem Satzwechsel trug es für einen noch laufenden Cart die Datei vom gleichen Platz des neuen Satzes ein. Jetzt zählt die Datei, mit der er gestartet ist.
+- **Vorhören, Schnitt-Editor und Umbenennen achten auf den Satz:** Nach einem Satzwechsel zeigen und ändern sie nicht mehr den Cart auf demselben Platz des neuen Satzes; der Schnitt-Editor schließt sich.
+- **Verpasstes hartes Zeit-Event hält die Sendung nicht mehr an (Code-Review 22.12.2026):** War die Sendung zur Zeit des Events pausiert oder gestoppt, blieb es in der Playlist liegen, und an seiner Stelle wurde es später still. Jetzt fliegt es mit der Meldung „verpasst“ heraus. Harte Events kommen jetzt auch bei Zufall und „Titel wiederholen“, und endet der Titel davor zu früh („Weiter“, Vorspulen), füllt der nächste Titel die Zeit bis zum Event, statt dass es still wird. Zwei Events zur selben Minute kommen nacheinander, das harte zuerst. „Vorheriger“ und „Titel wiederholen“ gehen an gesendeten Events vorbei.
+- **Zufall überspringt keine Titel mehr:** Ein schon bereitgelegter Titel, der nach einer Änderung der Playlist doch nicht lief, galt bisher als gespielt.
+- **In der Lücke, während ein langer Titel lädt:** Löst ein Deck oder die Party-Ansicht die Playlist ab, startet der Titel nicht mehr darunter. Wird er gelöscht, geht es mit dem nächsten weiter. Ein angekündigter Wechsel auf eine lange Datei kommt auch dann, wenn der laufende Titel vorher endet.
+- **Schnitt-Editor von Cart und Deck** übernimmt nicht mehr die Marken des Playlist-Titels mit derselben Nummer.
+- **Cart-Tasten lesbar:** Kopfhörer- und Fade-Symbol verdecken die Restzeit nicht mehr, „Gesang in …“ liegt nicht mehr über dem Titel. Ein ladendes Deck heißt nicht mehr „Deck geladen“.
+- **Protokoll:** Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt auch Start und Stopp eines Carts als Zahl aus Satz und Platz (206 = Satz 2, Cart 6), ohne Namen.
+- **Playlist, Zeit-Events und Voice-Tracks laden im Hintergrund:** Der Control-Thread wartet auch auf diese Dateien nicht mehr. Lädt der nächste Titel beim Ende des laufenden noch, bleibt die Sendung an und er startet, sobald er bereit ist. „Start“ oder ein Sprung auf eine lange Datei merkt sich den Druck und führt ihn dann aus; die Start-Taste zeigt so lange „Lädt …“, ein zweiter Druck darauf oder „Stopp“ nimmt ihn zurück. Ein Zeit-Event, dessen Datei zu seiner Zeit noch lädt, kommt gleich danach; ein festes höchstens 20 s später, sonst meldet WOA es als verpasst. Kurze Dateien (bis 8 MB) liest ein Druck weiter sofort. Noch nicht umgestellt: die beiden Decks der Party- und DJ-Ansicht.
+- **Deck gedrückt, solange es lädt:** Das Deck zeigt „gleich“ und startet, sobald die Datei gelesen ist. Ein zweiter Druck nimmt es zurück, ebenso Leeren. Decks und Playlist bleiben dabei unabhängig voneinander. Carts starten bewusst nicht von selbst.
+- **Derselbe Titel wird nicht zweimal gelesen:** Neu bereitlegen (Cue-Punkte geändert, Titel wiederholen) nimmt den Puffer, der schon da ist.
+- **Kaputte Dateien halten den Lader nicht an:** Stürzt der Dekoder über einer Datei ab, meldet WOA sie als nicht lesbar und liest die übrigen weiter. Eine nur langsame Datei gilt nicht mehr nach zwei Minuten als hängend.
+- **Schließen bei hängendem Laufwerk:** Der letzte Stand der radio.json wartet in derselben Schlange wie ein laufendes Speichern, ein älterer Stand kann ihn nicht mehr überschreiben.
+- **Bibliothek:** Scheitert ein Schritt beim Anheben der Datenbank, wird er vollständig zurückgenommen, und die Datenbank bleibt nicht gesperrt.
+- **Abnahme-Liste** wird über eine Zwischendatei geschrieben und geht bei einem Absturz nicht verloren.
+- **Alte Installation für alle Benutzer (Windows):** Das Entfernen gilt erst als versucht, wenn Windows wirklich danach gefragt hat. Gefragt wird weiter höchstens einmal je Version.
+- **Sendetest prüft jetzt das Hintergrund-Laden:** `broadcast-test` lädt wie das Pult im Hintergrund, bestückt dabei regelmäßig ein Deck, sendet ein Zeit-Event je Stunde und fällt durch, wenn die Sendung wegen eines ladenden Titels still war (neuer Code `radio.playlist.hold`). Bisher lief er ohne Hintergrund-Laden.
+- **Tests:** Hintergrund-Laden (Start, nächster Titel, Zufall, Deck, Event, Voice-Track, Vorhören) und Speichern im Hintergrund haben eigene Tests.
+
+## 0.42.68 — 2026-12-22
+
+- **Decks, Carts und Vorhören halten das Pult nicht mehr an (Code-Review 22.12.2026):** Sie lesen ihre Dateien jetzt in Hintergrund-Threads; der Control-Thread, der Playlist, Übergänge und Anzeige treibt, wartet auf diese Dateien nicht mehr. Noch nicht umgestellt: zeitgesteuerte Events und Voice-Tracks (meist kurze Dateien) und ein Titel, den die Playlist nicht vorab lesen konnte. Ein Deck zeigt beim Laden „lädt“. Wird ein Deck oder Cart gedrückt, das noch lädt, spielt eine kurze Datei (Jingle) sofort, bei einer langen sagt WOA „lädt noch“, statt das Pult einzufrieren. Carts laden die kleinsten Dateien zuerst. Auch eine von außen geänderte radio.json lädt Decks und Carts im Hintergrund. Steht ein Auftrag zwei Minuten ohne Ergebnis, startet der Lader neu; beim zweiten Mal meldet WOA die Datei als nicht lesbar, statt ewig „lädt“ zu zeigen. Ein unsicherer Ramp-Vorschlag kommt nur über seinen eigenen Knopf, nicht über „Vorschlag einsetzen“.
+- **Weniger Speicher beim Lesen:** Eine Datei wird beim Aufteilen in links/rechts und beim Umrechnen der Abtastrate nicht mehr dreifach im Speicher gehalten (bei einer Stunde Musik vorher bis etwa 3,5 GB kurzzeitig).
+- **Vorhören im Schnitt-Editor springt ohne Neu-Lesen:** Die zuletzt vorgehörte Datei bleibt im Speicher; „Vorhören ab hier“ startet sofort. Das Vorhören aus dem Editor kennt jetzt auch seine Quelle; ohne sie blieb die neue Zeitanzeige im Editor leer.
+- **radio.json wird im Hintergrund gespeichert:** Sicheres Schreiben (mit fsync) und Zurücklesen laufen nicht mehr im Fenster, das auf langsamen Laufwerken oder bei aktivem Virenscanner kurz stockte. Ist eine von außen geänderte radio.json gerade nicht lesbar (halb geschrieben), verwirft WOA die eigene letzte Änderung nicht mehr; bleibt sie 5 s unlesbar, schreibt WOA seinen Stand.
+- **Schlankere Anzeige:** Die Playlist-Zeilen für die Anzeige entstehen nur noch, wenn sich die Sendung ändert, statt 100-mal je Sekunde, und die Oberfläche kopiert sie nicht mehr je Bild. Das Messen beim Start lässt dem Fenster zwischen zwei Titeln Luft.
+- **Carts laden ganz im Hintergrund:** Ein eigener Thread dekodiert die Carts, nicht mehr der Control-Thread des Pults. Eine lange Hintergrundmusik hält Playlist, Decks und Anzeige nicht mehr an. Ein Cart, das noch lädt, zeigt „lädt …“ statt der Dauer.
+- **Laufende Zeit beim Vorhören (Wunsch eines Moderators):** Im Schnitt-Editor von Playlist, Cart und Deck steht beim Vorhören die laufende Zeit auf die Zehntelsekunde, eine Linie läuft durch die Wellenform, und „… hier setzen“ setzt den gewählten Marker (Cue-In, Ramp, Cue-Out …) genau an diese Stelle. Ohne Vorhören zeigt der Editor die Zeit unter der Maus.
+- **Ramp-Vorschlag auch, wenn WOA unsicher ist:** Der Schnitt-Editor bietet die erste Stelle, die nach Gesang klingt, als Vorschlag zum Übernehmen an, gekennzeichnet als „unsicher, bitte gegenhören“, samt Knopf „ab 3 s davor hören“. Die Playlist zeigt weiter nur sichere Werte; von Hand gesetzte Marken haben immer Vorrang.
+- **Cartwall-Satzwechsel hält das Pult nicht mehr an (#655):** Die Protokolle von 0.42.67 zeigten bei einem Moderator weiter 1,6 bis 28 Sekunden je Wechsel, weil WOA alle noch nicht gemerkten Carts am Stück las. Jetzt ist ein gewechselter Satz sofort da, soweit seine Carts schon im Speicher liegen; die übrigen lädt WOA nach und nach im Hintergrund, ein vorher gedrückter Cart lädt sofort. Der Code `radio.cart_set.switch_ms` misst damit nur noch den Stillstand beim Wechsel, nicht mehr die ganze Ladezeit.
+
+## 0.42.67 — 2026-12-21
+
+- **Cartwall-Sätze wechseln schneller (Hinweis eines Moderators):** Beim Satzwechsel las WOA jedes Cart nacheinander neu von der Platte und schätzte dabei jedes Mal den Gesangseinsatz, bei voll belegten Sätzen mehrere Sekunden. Jetzt lädt WOA die Carts eines Satzes parallel und behält schon gelesene im Speicher (bis 768 MB). Ein Satz, der einmal offen war, ist danach sofort da.
+- **Ramp von Hand auch auf Cart und Deck:** Der Schnitt-Editor für Carts und Decks bietet jetzt neben Anfang und Ende auch die Ramp-Marke an, samt „Gesang beginnt hier“ per Rechtsklick. Bisher ging das nur in der Playlist.
+- **Protokoll sagt, warum keine Ramp geschätzt wurde:** Wer „Fehlercodes senden“ eingeschaltet hat, schickt je gemessenem Titel einen Code: Schätzung gefunden oder der Grund, warum nicht (kein deutlicher Einsatz, Gesang ab Sekunde 1, davor schon gesangsähnlich, nach 45 s). Dazu die Dauer jedes Cartwall-Wechsels. Weiter nur Codes und Zahlen.
+
+## 0.42.66 — 2026-12-21
+
+- **Dauertest meldet keine fehlende Übernahme mehr, nur weil die Oberfläche noch misst (#653):** `woa-headless broadcast-test` rechnet die Fristen und die Sendezeit erst ab dem Moment, in dem die Oberfläche alle Titel gemessen hat. Kommt die Übernahme zu spät, steht die tatsächliche Dauer im Bericht. Die App selbst ist nicht betroffen.
+
+## 0.42.65 — 2026-12-20
+
+- **Bei einem Stream-Abriss steht im Log, wo er lag (#651, Meldung eines Moderators):** Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt aus dem Stream-Prozess Neuverbindungen und verworfene Daten (Leitung oder Server), Lücken im Sendemix (Oberfläche) und Hänger des Stream-Prozesses selbst (Rechner), jeweils als festen Code mit dem Zählerstand. Die Ursache des gemeldeten Abrisses ist damit noch nicht geklärt.
+
+## 0.42.64 — 2026-12-20
+
+- **MP3 mit 0:00, die nicht starten (#599):** WOA glaubte der Längenangabe im Kopf einer MP3 und schnitt dort ab. Steht dort zu wenig oder null (nach einem Schnitt, aus zusammengehängten Dateien), blieb ein Titel mit 0:00 ohne jede Meldung; VLC spielt ihn. Ebenso brachen MP3 mit variabler Bitrate ohne Kopf zu früh ab. Jetzt zählt, was wirklich in der Datei steht. Wechselt eine MP3 mittendrin Abtastrate oder Kanalzahl, wird sie ganz gelesen statt nur bis zum Wechsel. Eine Datei ganz ohne lesbaren Ton meldet jetzt den Grund, statt als leerer Titel dazustehen.
+- **Gesangsbeginn (Ramp) neu geschätzt (#299, Hinweis eines Moderators):** Die alte Schätzung lag oft weit daneben. Ein kleines, mit markierten Songs trainiertes Netz ersetzt sie (58 KB Gewichte, keine neue Abhängigkeit). Auf 30 Titeln, die das Training nicht kannte, stimmen 17 von 18 Anzeigen auf 2 s (vorher 5 von 18). Ist WOA nicht sicher oder käme der Gesang erst nach 45 s, steht nichts da; bei Gesprochenem über Musik ist das meist so. Es bleibt eine Schätzung. Von Hand gesetzte Ramp-Marken gelten weiter zuerst. Der Cue-Editor schlägt jetzt denselben Wert vor wie die Playlist, und Decks zeigen ihn auch ohne Umweg über die Playlist.
+- **Alte Messungen laufen einmal neu:** Beim ersten Öffnen misst WOA die Titel der Playlist im Hintergrund noch einmal, damit Länge und Ramp stimmen. Vorgeschlagene Cue-Punkte aus einer zu kurz gelesenen Datei werden dabei ersetzt, von Hand gesetzte Ramp- und Hook-Marken bleiben.
+
+## 0.42.62 — 2026-12-18
+
+- **Logs im Radio-Teil sagen, was auf dem Schirm stand (#647):** Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt zu jeder Meldung und zu Bedienschritten (Start, Stopp, Verschieben, Deck, Voice-Track) einen festen Code mit Zahl, dazu alle 120 Sekunden den Zustand des Pults (auf Sendung, Länge der Playlist, gestapelte Meldungen). Warnungen heißen nach der Sache statt nach Datei und Zeile. Weiter nur Codes und Zahlen: keine Texte, Titel, Dateinamen oder Pfade.
+
+## 0.42.61 — 2026-12-18
+
+- **Hörer-Seite zeigt keine Hörerzahl mehr (#646, Wunsch eines Moderators):** „Hörer jetzt“ und „Spitze“ sind von der Seite am Stream verschwunden, und `/api/jetzt` liefert die Werte nicht mehr. Gezählt wird wie bisher, die Hörer-Statistik in der App bleibt unverändert. Wer die Zahlen öffentlich zeigen will, setzt am Sammler `HOERER_ZAHL_OEFFENTLICH=1`. Wirksam wird die Änderung erst, wenn Sammler und Seite auf dem Server neu ausgerollt sind.
+
+## 0.42.60 — 2026-12-18
+
+- **Sendemixer öffnet ohne langen Stillstand (#642):** Beim Öffnen lud WOA alle Carts und Decks nacheinander, bevor die Oberfläche wieder reagierte (gemessen 13 s). Jetzt lädt sie der Sende-Thread im Hintergrund nach; ein Cart oder Deck, das vorher gedrückt wird, lädt sofort.
+- **Meldungen stapeln sich nicht mehr (#644, Hinweis eines Moderators):** Beim Verschieben in der Playlist kam dieselbe Meldung („Voice-Track … übersprungen“) immer wieder dazu, bis sie die Sendeanzeige verdeckte. Jetzt steht dieselbe Meldung nur einmal da, jede verschwindet nach 30 Sekunden, und es stehen höchstens drei Zeilen übereinander. Die Meldung sagt außerdem, wo man bestätigt (Eintrag „prüfen“ in der Playlist öffnen).
+- **„Zurück zur Playlist“ ist jetzt im Log zu sehen (#645):** Im Test startet die Playlist nach einem Deck auch dann, wenn sie noch nie lief; sechs Tests decken das ab (mit und ohne Überblendung, nach Stopp, über „Übernehmen“). Der gemeldete Fall ließ sich damit nicht nachstellen. Deshalb schreibt WOA jetzt als festen Code mit, ob die Rückkehr ausgelöst hat oder warum nicht (lief schon, Playlist leer, Rückkehr aus, Start gelang nicht). Wie immer nur Code und Zahl, kein Titel.
+- **Zwei weitere feste Codes fürs Log (#647):** „Voice-Track übersprungen“ und „Sendung still, obwohl am Pult etwas zu hören ist“. `docs/telemetrie.md` ist ergänzt.
+
+## 0.42.59 — 2026-12-17
+
+- **Stereodateien bleiben auf Audiospuren stereo (#640):** Bisher mischte WOA jede Datei beim Laden auf mono. Eine Spur mit mindestens einem Stereoclip läuft jetzt in Stereo, mit Pan als Balance und Pan-Automation, in Wiedergabe, Export, Stems, `analyze` und `woa-headless`. Dehnen und Tonhöhe schneiden beide Kanäle an denselben Stellen, ein Sidechain-Kompressor regelt beide gleich. Monospuren klingen unverändert. Projekte mit Stereodateien klingen ab jetzt breit; Pegel in der Mitte je Kanal -3 dB, wie bisher bei Mono. Nebenbei behoben: Auf Monospuren mit Hall wirkte die Pan-Automation in der Wiedergabe doppelt.
+
+## 0.42.58 — 2026-12-13
+
+- **Hilfe zur Meldung, ab Werk aus (#636):** Einstellungen › Radio › „Hilfe zur Meldung (GEMA, GVL)“. Eingeschaltet zeigt das Sendeprotokoll die Zahlen, nach denen eine Anmeldung fragt (Sendedauer, Musikanteil, Hörer im Schnitt der Sendezeit, Musiktitel in der Bibliothek als Schätzung), eine Anleitung mit Links und den Hinweis auf fehlende Titelangaben; die CSV-Datei bekommt die Zahlen unten dazu. Ausgeschaltet steht davon nichts im Fenster. WOA meldet nichts selbst.
+- **Sendezeit wird mitgeschrieben:** neue Tabelle `air_sessions` (Bibliotheksschema 9), eine Zeile je Sendung. Überblendungen zählen einmal, Moderation zählt zur Sendezeit, aber nicht zur Musik. Für Sendungen vor dieser Version steht „–“. `air_log` (MCP) liefert die Werte als `air_time`.
+- **Keine doppelten Titel bei Stille:** Springt die Notfall-Playlist ein, während WOA offen ist, zählt nur sie; der stumme Live-Titel läuft im Protokoll nicht weiter.
+- **Altes Schema:** Das Fenster Sendeprotokoll bringt eine Datenbank von vor dem Update selbst auf den Stand, statt sie abzulehnen.
+
+## 0.42.57 — 2026-12-13
+
+- **Sendeprotokoll abschaltbar (#636):** Einstellungen › Radio › „Sendeprotokoll führen“, Vorgabe an. Aus heißt: keine Zeile, keine Datenbank, auch nicht aus der Notfall-Playlist (`stream.air_log` in `config.json`, weil der Stream-Prozess nur diesen Teil liest; dort gilt eine Änderung ab der nächsten Sendung). Schaltet man mitten im Titel ab, endet er mit der Dauer bis dahin. Neu im Fenster: „Leeren …“ mit Rückfrage, während einer Sendung gesperrt, und ein Hinweis, wenn das Protokoll aus ist. Menü und Fenster nennen keine Verwertungsgesellschaften mehr. `air_log` (MCP) meldet den Schalter als `enabled`.
+
+## 0.42.56 — 2026-12-13
+
+- **Sendeprotokoll, Teil 2: mitschreiben, ansehen, speichern (#633):** Solange die Sendung läuft und den Server erreicht, schreibt WOA mit, was hörbar lief (Playlist, Decks A–C, Party-Seiten, Carts), je Titel mit Beginn, gespielter Dauer, Titel, Interpret, Album, Jahr, Komponist, Label, ISRC und Hörern. Der laufende Titel wird alle 10 s nachgetragen, Tags und Datenbank liegen in einem eigenen Thread. Der Stream-Prozess schreibt die Titel der Notfall-Playlist in `sendeprotokoll-notfall.jsonl`; sie wandern beim Öffnen des Fensters ins Protokoll (Quelle „Notfall“). Neues Fenster **Ansicht › Sendeprotokoll** mit Zeitraum (letzte 24 Stunden, Monat, Quartal, letztes Quartal, alles), Summen, Hinweis auf fehlende Titelangaben und „Als CSV speichern“. Neues MCP-Werkzeug `air_log` (Netzwerk-Modus: nur Projekt- und Datenordner). Beschreibung in `docs/stream.md`, vier Prüfpunkte. WOA meldet nichts selbst und ersetzt keine Rechtsberatung.
+
+## 0.42.55 — 2026-12-13
+
+- **Sendeprotokoll, Teil 1: Rechnung und Ablage (#633):** Grundlage dafür, nach einer Sendung belegen zu können, was lief. `woa_radio::airlog` liest aus dem Schnappschuss der Sendung, was gerade hörbar ist (Playlist, Decks A–C, Party-Seiten mit Crossfader und Kanalfader, Carts), und zählt je Titel Beginn, gespielte Dauer und Hörer (Schnitt und Spitze), nur solange die Sendung läuft; ein Antippen unter 2 s zählt nicht, Überblendungen zählen beide Titel. `woa_library::airlog` legt die Zeilen in der neuen Tabelle `airplays` ab (Bibliotheksschema 8, bestehende Datenbanken werden beim Öffnen angehoben) und schreibt sie als CSV (Semikolon, deutsche Zahlen, Summen darunter). Aus den Dateien werden dafür zusätzlich Komponist, Label und ISRC gelesen (`tags::read_credits`). Noch ohne Anschluss in der Oberfläche; der folgt mit Teil 2. Kein automatisches Melden, keine Rechtsberatung.
+- **deny wieder grün:** `serde`, `serde_core`, `serde_derive` 1.0.229 und `owned_ttf_parser` 0.25.1 wurden zurückgezogen; die Lock-Datei steht jetzt auf den Nachfolgern (dazu `ab_glyph` 0.2.33, das zum neuen `owned_ttf_parser` passt).
+
+## 0.42.54 — 2026-12-11
+
+- **Sicherheit: KI-Server „Netzwerk“ liest auch sonst nur Projekt- und WOA-Datenordner (#608):** 0.42.47 hat `import_audio` im Netzwerk-Modus auf diese beiden Ordner begrenzt. Dieselbe Grenze gilt jetzt für die übrigen Werkzeuge, die einen Pfad vom Client lesen: `build_playlist` (Dateien), `list_samples` mit `folder`, `run_order` mit `radio_json` und `stream_status` mit `data_dir`. Ein Ordner oder eine Datei außerhalb wird abgelehnt, bevor etwas gelesen wird; die Meldung nennt beide Ordner und den SSH-Tunnel. Lokal (stdio, „nur dieser Rechner“, Live-Modus der App) bleibt alles wie bisher. Test `network_mode_limits_other_read_paths`.
+
+## 0.42.53 — 2026-12-10
+
+- **Audio-Aussetzer und Callback-Last werden gemessen (#582):** Jeder Ausgabestrom (Player, Radio, Vorhören, Zusatzgeräte) misst im Audio-Callback lock-frei seine Laufzeit gegen die Pufferzeit. Ein Aussetzer ist ein Callback, der länger brauchte als sein Puffer, oder ein Unterlauf, den der Treiber meldet. Alle 2 min steht je Ausgang eine Zeile `audio summary` im Log (`xruns`, `cb_avg_pct`, `cb_max_pct`, `buffer_frames`, `rate`, Gerät); bei einem Aussetzer sofort und danach höchstens alle 10 s `WARN audio xrun` mit Abspielposition in Beats und der Zahl aktiver Spuren und Inserts. Das neue MCP-Werkzeug `engine_status` (nur lesend, Live-Modus) liefert dieselben Zahlen, damit ein Agent Knacksen selbst prüfen kann (#579).
+
+## 0.42.52 — 2026-12-10
+
+- **Hänger der Oberfläche sagen, woran sie hängen (#583):** Steht der UI-Thread länger als 2 s, schreibt WOA `WARN ui stall` mit Dauer und der laufenden Aktion (`MCP analyze`, `Projekt laden`, `Graph neu bauen`, `Bank laden` …), ab 10 s einmal je Hänger `ui stall stack` mit dem Stack des UI-Threads (Windows x64: `modul+0xoffset` je Frame; Linux: nur die Aktionen, ein fremder Thread lässt sich dort nicht sicher auslesen) und am Ende `INFO ui stall ended` mit der Gesamtdauer. Neu überwacht wird auch die Arbeit vor dem Zeichnen (`App::logic`): Dort laufen die KI-Werkzeugaufrufe, die bisher still hängen konnten (#579).
+
+## 0.42.51 — 2026-12-07
+
+- **Wöchentlicher deny-Lauf (#628):** `serde_json` auf 1.0.157 (RUSTSEC-2026-0649: ungeprüftes JSON über `RawValue`; RUSTSEC-2026-0650: Stapelüberlauf bei bösartiger Eingabe) und `pin-project-lite` auf 0.2.19 (0.2.17 wurde zurückgezogen).
+
+## 0.42.50 — 2026-11-28
+
+- **Telemetrie-Lücke 14.–21.11. war kein Serverfehler (#597):** Die Route `/api/logs/ingest` war live nie weg: ein gültiges Ereignis bekommt `200 {"accepted":1}`, der Holer sieht es. Zwischen 14.11. 15:46 und 21.11. 10:12 UTC hat schlicht keine Installation gesendet; seitdem kamen 2686 Zeilen am 21.11. (0.42.25) und 2179 am 27.11. (0.42.25, 0.42.43) an, alle vom Holer gesichert. Zwischen 14. und 21.11. wurde am Edge nichts ausgerollt. Die Vorlage `server/feedback/nginx-feedback.wironair.de.conf` hat jetzt die Location `/api/logs/ingest` wie die ausgerollte Fassung (2 MB, Zone `woa_ingest` burst 30) und einen Hinweis, dass sie nur Referenz ist.
+
+## 0.42.49 — 2026-11-26
+
+- **Wöchentlicher deny-Lauf wieder grün (#615):** Der rote Lauf vom 23.11. (`url`, RUSTSEC-2026-0592) war mit 0.42.46 schon behoben. Neu meldete `cargo deny` „chrono ist unmaintained“ (RUSTSEC-2026-0543), keine Sicherheitslücke; chrono kommt fest über `rmcp` und `schemars` und lässt sich nicht abschalten. Wie die übrigen Unmaintained-Fälle in `deny.toml` begründet ausgenommen, bei jedem rmcp-Update neu prüfen.
+
+## 0.42.48 — 2026-11-26
+
+- **Fragen-Fenster nachgezogen (#604):** Die Fragen, die 0.41.37 umgesetzt hat (Fade-Knopf, Deck-Titel im Sendedeck, Ducking-Rückkehr, Gesangsbeginn, Vorhören-Knopf, MIDI-Lernen im DJ-Modus, DJ-Badges), und „Was gehört in dieses Fenster?“ stehen in `docs/fragen.json` jetzt auf „umgesetzt“ statt „offen“. „Bessere Sprachstimme für Jingles?“ steht auf „geplant“: entschieden ist eine freie Stimme (Piper) als optionaler Download, gebaut nach der Fehlerphase; die Entscheidung steht auch bei B1 in `docs/klang-plan.md`.
+
+## 0.42.47 — 2026-11-26
+
+- **Sicherheit: KI-Server „Netzwerk“ importiert nur noch aus Projekt- und WOA-Datenordner (#608):** Im Netzwerk-Modus (HTTP ohne TLS, Token im WLAN mitlesbar) konnte `import_audio` jede beliebige Datei des Rechners ins Projekt kopieren. Jetzt nimmt das Werkzeug dort nur Pfade aus dem Projektordner und dem WOA-Datenordner (`..` und Symlinks nach draußen zählen nicht); die Meldung nennt beide Ordner und den SSH-Tunnel als Ausweg. Lokal (stdio, „nur dieser Rechner“, Live-Modus der App) bleibt der Import aus jedem Ordner frei.
+
+## 0.42.46 — 2026-11-24
+
+- **Abhängigkeit `url` auf 2.5.9 (#612, RUSTSEC-2026-0592):** Verschachtelte `blob:`-URLs konnten in `Url::origin()` einen Stapelüberlauf auslösen. Dazu `cargo fmt` nachgezogen, damit CI wieder grün ist.
+
 ## 0.42.45 — 2026-11-21
 
 - **Sicherheit: Fremd-Actions im Bau auf Commit-SHA gepinnt (#608):** `rust-toolchain`, `rust-cache` und `install-action` hingen nur an einem Tag; ein umgehängter Tag hätte das MSI vor der Signatur verändern können. Jetzt feste Commits (Tag als Kommentar), Dependabot hebt sie wöchentlich an.

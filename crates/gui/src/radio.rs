@@ -8,8 +8,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::widgets::pad::{ICON_H, ICON_TOP, ICON_W};
 use eframe::egui;
 use woa_io::controller::{Bus, DeckAction, Target};
+use woa_radio::cart_sets::cart_voice;
+use woa_radio::codes::{self, Codes, StreamCounters, StreamWatch};
 use woa_radio::control::PflSource;
 use woa_radio::mixer::LevelBus;
 use woa_radio::station::{Station, View, ViewEntry};
@@ -264,6 +267,7 @@ pub enum Rack {
     Ducking,
     DuckTimes,
     CartDuck,
+    CartsDuckCarts,
     StopFade,
     FadeLength,
     BusProcessing,
@@ -413,7 +417,8 @@ fn small_key(ui: &mut egui::Ui, icon: &str, word: &str) -> egui::Response {
 
 /// Segmentschalter `woa-segs`: Mulde mit Knöpfen, gewählt = erhabene `surface`-Fläche.
 /// Liefert je Knopf die Antwort.
-fn segments(ui: &mut egui::Ui, items: &[String], sel: usize) -> Vec<egui::Response> {
+/// `live`: Punkt oben rechts an den Reitern, in denen gerade etwas läuft.
+fn segments(ui: &mut egui::Ui, items: &[String], sel: usize, live: &[bool]) -> Vec<egui::Response> {
     let mut out = Vec::with_capacity(items.len());
     egui::Frame::new()
         .fill(theme::well())
@@ -442,6 +447,13 @@ fn segments(ui: &mut egui::Ui, items: &[String], sel: usize) -> Vec<egui::Respon
                         .corner_radius(theme::RADIUS_SM)
                         .min_size(egui::vec2(30.0, 22.0)),
                     );
+                    if live.get(i).copied().unwrap_or(false) {
+                        ui.painter().circle_filled(
+                            r.rect.right_top() + egui::vec2(-5.0, 5.0),
+                            3.0,
+                            theme::on_air(),
+                        );
+                    }
                     out.push(r);
                 }
             });
@@ -513,7 +525,7 @@ fn open_pult_input(
             Ok((Box::new(stream), rx))
         }
         Err(e) => {
-            tracing::warn!(error = %e, device = %p.name, "pult input failed");
+            tracing::warn!(art = "radio.pult_open_failed", error = %e, device = %p.name, "pult input failed");
             Err(format!(
                 "Pult-Modus: Eingang {} lässt sich nicht öffnen ({e}).",
                 p.name
@@ -579,7 +591,7 @@ fn open_trigger_input(
             Ok((Box::new(stream), rx))
         }
         Err(e) => {
-            tracing::warn!(error = %e, device = %p.name, "duck trigger input failed");
+            tracing::warn!(art = "radio.trigger_open_failed", error = %e, device = %p.name, "duck trigger input failed");
             Err(format!(
                 "Ducking-Auslöser: Eingang {} lässt sich nicht öffnen ({e}). Die Musik wird im \
                  Pult-Modus nicht abgesenkt.",
@@ -820,6 +832,8 @@ struct Parts {
     underruns: Arc<AtomicU64>,
     pfl_output: Option<woa_engine::device::ManagedOutput>,
     pfl_note: Option<String>,
+    /// Gespeicherte Regler der Quellen.
+    levels: woa_radio::show::SourceLevels,
 }
 
 /// Die laufende Sendung samt Gerät.
@@ -895,6 +909,12 @@ pub struct RadioDesk {
     rate: u32,
     error: Option<String>,
     view: View,
+    /// Zähler der Log-Codes der Oberfläche (#647).
+    codes: Codes,
+    /// Meldungszeilen, die schon gemeldet sind.
+    shown_notices: std::collections::BTreeSet<&'static str>,
+    /// Höchste Zahl gestapelter Meldungen seit der letzten Zusammenfassung.
+    messages_peak: usize,
     /// QR-Code der zuletzt gezeigten Einladung (Paket 38).
     invite_qr: Option<(String, woa_remote::qr::QrMatrix)>,
     /// „Trennen“ einmal geklickt: Kanal und Zeitpunkt; der zweite Klick binnen 3 s trennt.
@@ -909,6 +929,11 @@ pub struct RadioDesk {
     saved_at: Instant,
     known_mtime: Option<SystemTime>,
     checked_at: Instant,
+    /// Schreibt radio.json im Hintergrund (Review 22.12.2026: Speichern mit fsync und
+    /// Zurücklesen ließ das Fenster auf langsamen Laufwerken stocken).
+    writer: Option<ShowWriter>,
+    /// Seit wann radio.json fremd geändert, aber nicht lesbar ist (halb geschrieben?).
+    foreign_broken: Option<Instant>,
     mic_dropped: Arc<AtomicU64>,
     /// Fehler des Mikro-Stroms (vom Audio-Thread nur gezählt) und ihre gedrosselte Meldung.
     mic_faults: Arc<AtomicU64>,
@@ -921,13 +946,20 @@ pub struct RadioDesk {
     air_toggled_at: Option<Instant>,
     stream_status: Option<StreamStatus>,
     stream_checked_at: Instant,
+    /// Startet woa-streamd neu, wenn er mitten in der Sendung endet.
+    streamd_watch: woa_stream::watch::StreamdWatch,
+    streamd: woa_stream::watch::OwnStreamd,
+    /// Meldet gewachsene Zähler von woa-streamd ins Log (#651).
+    stream_watch: StreamWatch,
     sent_title: String,
+    /// Sendeprotokoll (#633): schreibt mit, was auf Sendung läuft.
+    air_log: crate::sendeprotokoll::Recorder,
     /// Aussetzer der Ausgabe (vom Fehlerpfad des Stroms gezählt).
     underruns: Arc<AtomicU64>,
     xruns: XrunLog,
     buffer_frames: Option<u32>,
     device: String,
-    /// Pegel Musik, Carts, Mikro in dB (Paket 14); nicht gespeichert, Start bei 0 dB.
+    /// Pegel Musik, Carts, Mikro in dB (Paket 14), gespeichert in der Sendung.
     levels_db: [f64; 4],
     /// „MIDI lernen“ per Rechtsklick gewählt; die App holt es ab.
     pub learn: Option<Target>,
@@ -1020,7 +1052,7 @@ fn streamd_exe() -> Result<PathBuf, String> {
 /// Startet woa-streamd als eigenständigen Prozess: eigene Prozessgruppe, keine
 /// Standard-Ein-/Ausgabe. So beendet weder Strg+C im Terminal noch ein Absturz der
 /// Oberfläche die Sendung.
-pub fn spawn_streamd(data_dir: &Path) -> Result<(), String> {
+pub fn spawn_streamd(data_dir: &Path) -> Result<std::process::Child, String> {
     use std::process::{Command, Stdio};
     let exe = streamd_exe()?;
     let mut cmd = Command::new(exe);
@@ -1042,7 +1074,6 @@ pub fn spawn_streamd(data_dir: &Path) -> Result<(), String> {
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
     cmd.spawn()
-        .map(|_child| ())
         .map_err(|e| format!("woa-streamd startet nicht: {e}"))
 }
 
@@ -1092,7 +1123,7 @@ fn meter_strip(ui: &mut egui::Ui, m: MeterHold, name: &str, size: egui::Vec2) {
     let label = format!("Pegelanzeige {name}");
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, true, &label));
     r.on_hover_text(format!(
-        "{name}: Spitze {} dBFS. Grün bis -18, Gelb bis -6, Rot darüber.",
+        "{name}: Spitze {} dBFS. Grün bis -6, Gelb bis -1, Rot darüber: zu laut.",
         crate::widgets::vu::fmt_db(20.0 * m.hold.max(1e-6).log10())
     ));
 }
@@ -1107,6 +1138,23 @@ const METER_W: f32 = 16.0;
 /// Breite, ab der Pegel und Processing nebeneinander stehen statt untereinander.
 /// Titel der Speicher-Meldung (wegklickbar).
 const SAVE_NOTICE: &str = "Speichern fehlgeschlagen";
+
+/// Fester Code zu einer Zeile der Meldungszeile (#647), aus ihrem Kurztext.
+fn notice_code(title: &str, error: bool) -> &'static str {
+    match title {
+        "Pult-Eingang ausgefallen" => codes::NOTICE_PULT_LOST,
+        "Ducking-Auslöser ausgefallen" => codes::NOTICE_TRIGGER_LOST,
+        "Stream ohne Ton" => codes::NOTICE_SILENT,
+        "Notfall-Playlist" if error => codes::NOTICE_EMERGENCY,
+        "Notfall-Playlist" => codes::NOTICE_EMERGENCY_EMPTY,
+        "Stream" => codes::NOTICE_STREAM,
+        "Sendestream" => codes::NOTICE_LINK,
+        "Telefon" => codes::NOTICE_PHONE,
+        "Ausgang" => codes::NOTICE_OUTPUT,
+        SAVE_NOTICE => codes::NOTICE_SAVE,
+        _ => codes::NOTICE_OTHER,
+    }
+}
 /// Höhe der Wunschtitel-Zeile ohne Kartenrand.
 /// So hoch bleibt die Playlist links mindestens sichtbar (Kopf plus einige Titel).
 const PLAYLIST_MIN_H: f32 = 260.0;
@@ -1151,7 +1199,7 @@ fn group_sep(ui: &mut egui::Ui, h: f32) {
     ui.painter().rect_filled(line, 0.0, theme::border());
 }
 /// Höhe eines Cart-Pads.
-const CART_PAD_HEIGHT: f32 = 46.0;
+const CART_PAD_HEIGHT: f32 = crate::widgets::pad::PAD_H;
 
 /// Höhe des Stumm-Platzes über jedem Kanal (RadioLevels, Fassung 8): Taste oder leer.
 const MUTE_SLOT: f32 = 24.0;
@@ -1479,7 +1527,8 @@ pub fn time_parts(unix: i64, zone: Zone) -> (u32, u32, u32) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rename {
     CartSet(usize),
-    Cart(usize),
+    /// Satz und Platz.
+    Cart(usize, usize),
     Title(usize),
 }
 
@@ -1488,7 +1537,7 @@ impl Rename {
     pub fn heading(self) -> String {
         match self {
             Self::CartSet(i) => format!("Cart-Wall-Satz {} umbenennen", i + 1),
-            Self::Cart(s) => format!("Cart {} umbenennen", s + 1),
+            Self::Cart(_, s) => format!("Cart {} umbenennen", s + 1),
             Self::Title(i) => format!("Titel {} umbenennen", i + 1),
         }
     }
@@ -1497,7 +1546,11 @@ impl Rename {
     pub fn apply(self, c: &mut Controller, name: &str) -> Result<(), String> {
         match self {
             Self::CartSet(i) => c.rename_cart_set(i, name),
-            Self::Cart(s) => c.rename_cart(s, name),
+            // Satz inzwischen gewechselt: nicht den Cart auf demselben Platz umbenennen.
+            Self::Cart(set, _) if set != c.show().cart_set => {
+                Err("Der Cart-Wall-Satz wurde gewechselt".into())
+            }
+            Self::Cart(_, s) => c.rename_cart(s, name),
             Self::Title(i) => c.rename_title(i, name),
         }
     }
@@ -1565,10 +1618,9 @@ impl RadioDesk {
         output_map: &woa_radio::routing::OutputMap,
         pult_cfg: &woa_radio::routing::Pult,
     ) -> Self {
-        let (show, mut error) = match RadioShow::load(&radio_path) {
-            Ok(s) => (s, None),
-            Err(e) => (RadioShow::default(), Some(e)),
-        };
+        let (mut show, mut error) = RadioShow::load_or_restore(&radio_path);
+        show.levels = show.levels.reopened();
+        let levels = show.levels;
         // Ausgänge je Gerät: Das Gerät der Playlist taktet den Mixer. Vorhören auf Kanal 3/4
         // belegt Paar 1 des Hauptgeräts.
         let reserved: &[usize] = if matches!(pfl, PflOutput::Kanal34) {
@@ -1585,7 +1637,8 @@ impl RadioDesk {
             buffer_frames,
         };
         let rate = plan.devices[0].info.rate;
-        let (mut controller, mixer) = Controller::new(show, rate);
+        // Ohne Dekodieren: Wir sind im Oberflächen-Thread, Carts und Decks lädt die Station (#642).
+        let (mut controller, mixer) = Controller::new_deferred(show, rate);
         let device = plan.devices[0].info.name.clone();
         let underruns = Arc::new(AtomicU64::new(0));
         let counter = Arc::clone(&underruns);
@@ -1616,7 +1669,11 @@ impl RadioDesk {
                     (Some(f), None)
                 }
                 Ok(n) => {
-                    tracing::warn!(channels = n, "pfl: device has too few channels");
+                    tracing::warn!(
+                        art = "radio.pfl_few_channels",
+                        channels = n,
+                        "pfl: device has too few channels"
+                    );
                     pfl_note = Some(format!(
                         "Vorhören aus: Das Gerät hat nur {n} Kanäle, Kanal 3/4 gibt es nicht"
                     ));
@@ -1624,7 +1681,7 @@ impl RadioDesk {
                     (None, None)
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, "pfl: channel count");
+                    tracing::warn!(art = "radio.pfl_channel_count", error = %e, "pfl: channel count");
                     pfl_note = Some(format!("Vorhören aus: Kanalzahl nicht lesbar ({e})"));
                     error.clone_from(&pfl_note);
                     (None, None)
@@ -1699,6 +1756,7 @@ impl RadioDesk {
             underruns,
             pfl_output,
             pfl_note,
+            levels,
         })
         .with_pult(pult_stream, pult_faults, pult_in, pult_watch)
         .reattach()
@@ -1747,14 +1805,14 @@ impl RadioDesk {
             Ok(Some(p)) => {
                 if let Err(e) = self.open_trigger(&p) {
                     self.trigger_error = Some(e.clone());
-                    self.error = Some(e);
+                    self.fail(codes::MSG_TRIGGER_FAILED, e);
                 }
                 self.trigger_in = Some(p);
             }
             Err(e) => {
-                tracing::warn!(error = %e, "duck trigger not resolved");
+                tracing::warn!(art = "radio.trigger_unresolved", error = %e, "duck trigger not resolved");
                 self.trigger_error = Some(e.clone());
-                self.error = Some(e);
+                self.fail(codes::MSG_TRIGGER_FAILED, e);
             }
         }
     }
@@ -1814,7 +1872,8 @@ impl RadioDesk {
         }
         let plan = crate::outputs::plan(output_map, pult_cfg, &[]);
         let Some(p) = plan.pult else {
-            self.error = Some(
+            self.fail(
+                codes::MSG_PULT_MISSING,
                 "Pult-Modus: kein Pult-Eingang gewählt oder gefunden. Die Sendung kommt weiter \
                  aus WOA."
                     .into(),
@@ -1843,7 +1902,10 @@ impl RadioDesk {
                 true
             }
             Err(e) => {
-                self.error = Some(format!("{e} Die Sendung kommt weiter aus WOA."));
+                self.fail(
+                    codes::MSG_PULT_FAILED,
+                    format!("{e} Die Sendung kommt weiter aus WOA."),
+                );
                 false
             }
         }
@@ -1858,7 +1920,15 @@ impl RadioDesk {
     /// (der Mixer rechnet zehn Sekunden lang in einen Puffer, der nirgends hingeht).
     #[cfg(test)]
     pub(crate) fn headless(dir: &std::path::Path) -> Self {
-        let (controller, mut mixer) = Controller::new(RadioShow::default(), 48_000);
+        Self::headless_with(dir, RadioShow::default())
+    }
+
+    /// Wie [`Self::headless`], mit einer Sendung wie nach dem Laden.
+    #[cfg(test)]
+    fn headless_with(dir: &std::path::Path, mut stored: RadioShow) -> Self {
+        stored.levels = stored.levels.reopened();
+        let levels = stored.levels;
+        let (controller, mut mixer) = Controller::new(stored, 48_000);
         std::thread::spawn(move || {
             let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
             let end = Instant::now() + Duration::from_secs(10);
@@ -1885,6 +1955,7 @@ impl RadioDesk {
             underruns: Arc::new(AtomicU64::new(0)),
             pfl_output: None,
             pfl_note: None,
+            levels,
         })
     }
 
@@ -1903,8 +1974,18 @@ impl RadioDesk {
             underruns,
             pfl_output,
             pfl_note,
+            levels,
         } = p;
         let known_mtime = mtime(&radio_path);
+        let air_log = crate::sendeprotokoll::Recorder::new(&data_dir);
+        // Meldungen vom Öffnen stehen gleich im Banner: auch sie bekommen ihren Code (#647).
+        let mut log_codes = Codes::default();
+        if error.is_some() {
+            log_codes.emit(codes::MSG_OPEN_FAILED);
+        }
+        if pfl_note.is_some() {
+            log_codes.emit(codes::MSG_PFL_OFF);
+        }
         Self {
             rec_since: None,
             radio_path,
@@ -1920,7 +2001,7 @@ impl RadioDesk {
             phone_stats: None,
             phone_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             phone_level: 0.0,
-            phone_db: 0.0,
+            phone_db: levels.phone as f32,
             phone_meter: MeterHold::default(),
             pult: None,
             pult_level: 0.0,
@@ -1951,6 +2032,9 @@ impl RadioDesk {
             rate,
             error,
             view: View::default(),
+            codes: log_codes,
+            shown_notices: Default::default(),
+            messages_peak: 0,
             invite_qr: None,
             guest_hangup_armed: None,
             saved_revision: 0,
@@ -1959,6 +2043,8 @@ impl RadioDesk {
             saved_at: Instant::now(),
             known_mtime,
             checked_at: Instant::now(),
+            writer: None,
+            foreign_broken: None,
             mic_dropped: Arc::new(AtomicU64::new(0)),
             mic_faults: Arc::new(AtomicU64::new(0)),
             mic_fault_log: FaultLog::default(),
@@ -1968,12 +2054,17 @@ impl RadioDesk {
             air_toggled_at: None,
             stream_status: None,
             stream_checked_at: Instant::now(),
+            streamd_watch: woa_stream::watch::StreamdWatch::default(),
+            streamd: woa_stream::watch::OwnStreamd::default(),
+            stream_watch: StreamWatch::default(),
             sent_title: String::new(),
+            air_log,
             underruns,
             xruns: XrunLog::new(Instant::now()),
             buffer_frames,
             device,
-            levels_db: [0.0; 4],
+            // Reihenfolge wie [`bus_index`].
+            levels_db: [levels.music, levels.carts, levels.mic, levels.decks],
             learn: None,
             fades: Default::default(),
             playlist_rect: egui::Rect::NOTHING,
@@ -2021,9 +2112,10 @@ impl RadioDesk {
             Ok(f) => {
                 self.with(move |c| c.set_stream_output(Some(producer)));
                 self.sent_title.clear();
+                self.streamd_watch.reset();
                 self.feeder = Some(f);
             }
-            Err(e) => self.error = Some(format!("Sendung: {e}")),
+            Err(e) => self.fail(codes::MSG_AIR_FAILED, format!("Sendung: {e}")),
         }
     }
 
@@ -2048,15 +2140,18 @@ impl RadioDesk {
             return;
         }
         if self.station.is_none() {
-            self.error = Some("Keine Sendesteuerung".into());
+            self.fail(codes::MSG_NO_STATION, "Keine Sendesteuerung".into());
             return;
         }
-        if !is_alive(&link_path(&self.data_dir))
-            && let Err(e) = spawn_streamd(&self.data_dir)
-        {
-            tracing::error!(error = %e, "streamd spawn failed");
-            self.error = Some(e);
-            return;
+        if !is_alive(&link_path(&self.data_dir)) {
+            match spawn_streamd(&self.data_dir) {
+                Ok(child) => self.streamd.set(child),
+                Err(e) => {
+                    tracing::error!(error = %e, "streamd spawn failed");
+                    self.fail(codes::MSG_STREAMD_FAILED, e);
+                    return;
+                }
+            }
         }
         tracing::info!("sendung start");
         self.attach_feeder();
@@ -2077,6 +2172,7 @@ impl RadioDesk {
                 woa_stream::link::stop_daemon(&link_path(&self.data_dir), self.rate);
             }
         }
+        self.streamd.finish(&link_path(&self.data_dir), self.rate);
     }
 
     /// Läuft woa-streamd gerade (frische Status-Datei)?
@@ -2091,12 +2187,24 @@ impl RadioDesk {
         self.stream_status.as_ref()
     }
 
+    /// Sendeprotokoll führen oder nicht (Einstellungen › Radio).
+    pub fn set_air_log(&mut self, on: bool) {
+        self.air_log.enabled = on;
+    }
+
     fn tick_stream(&mut self) {
         let now = Instant::now();
         if now.duration_since(self.stream_checked_at).as_millis() >= 500 {
             self.stream_checked_at = now;
             let path = woa_stream::status::status_path(&self.data_dir);
             self.stream_status = woa_stream::status::read(&path);
+            if let Some(c) = self
+                .stream_status
+                .as_ref()
+                .and_then(|s| stream_counters(s, woa_stream::unix_now()))
+            {
+                self.stream_watch.observe(c, now);
+            }
         }
         if let Some(f) = &self.feeder {
             let title = self
@@ -2109,6 +2217,44 @@ impl RadioDesk {
                 f.set_title(&title);
                 self.sent_title = title;
             }
+        }
+        // Auf Sendung heißt: Der Feeder läuft und woa-streamd meldet keine getrennte
+        // Server-Verbindung (dann hört niemand zu).
+        let now = woa_stream::unix_now();
+        let status = self.stream_status.as_ref().filter(|s| s.is_running(now));
+        let linked = self.feeder.as_ref().is_some_and(Feeder::is_connected);
+        let refused = self
+            .stream_status
+            .as_ref()
+            .is_some_and(|s| s.connection == "beendet" && s.last_error.is_some());
+        let daemon = self.streamd.state(status.is_some(), refused);
+        let restart =
+            self.feeder.is_some() && self.streamd_watch.step(linked, daemon, Instant::now());
+        // Im Notfall (Stille) geht die Notfall-Playlist raus; die schreibt woa-streamd selbst mit.
+        // Ohne Sendeprozess ist nichts auf Sendung.
+        let on_air = self.feeder.is_some()
+            && daemon == woa_stream::watch::Daemon::Alive
+            && status.is_none_or(|s| s.connected && !s.emergency);
+        let listeners = status.and_then(|s| s.listeners);
+        self.air_log.tick(
+            crate::sendeprotokoll::unix_now_f(),
+            on_air,
+            &self.view,
+            listeners,
+        );
+        if restart {
+            tracing::error!("streamd died on air, restarting");
+            let (code, text) = match spawn_streamd(&self.data_dir) {
+                Ok(child) => {
+                    self.streamd.set(child);
+                    (
+                        codes::MSG_STREAMD_RESTARTED,
+                        "Der Sendeprozess war beendet und startet neu".to_string(),
+                    )
+                }
+                Err(e) => (codes::MSG_STREAMD_FAILED, e),
+            };
+            self.fail(code, text);
         }
     }
 
@@ -2152,7 +2298,7 @@ impl RadioDesk {
                     self.pfl_note = None;
                 }
                 Err(e) => {
-                    self.error = Some(e.clone());
+                    self.fail(codes::MSG_PFL_FAILED, e.clone());
                     self.pfl_note = Some(e);
                 }
             },
@@ -2166,11 +2312,14 @@ impl RadioDesk {
         // Im Wächter-Thread (#291); das Ergebnis meldet `tick`.
         let ok = self.outputs.reconnect_now();
         self._pfl_output.reconnect_now();
-        self.error = if ok {
-            None
+        if ok {
+            self.error = None;
         } else {
-            Some("Neu verbinden hat nicht geklappt, WOA versucht es weiter".into())
-        };
+            self.fail(
+                codes::MSG_RECONNECT_FAILED,
+                "Neu verbinden hat nicht geklappt, WOA versucht es weiter".into(),
+            );
+        }
         // Ausgefallene Eingänge auch (#605); das Ergebnis meldet der nächste Takt.
         self.retry_inputs();
     }
@@ -2182,10 +2331,14 @@ impl RadioDesk {
         let main = self.outputs.watch.take_reconnected();
         let pfl = self._pfl_output.take_reconnected();
         if main == Some(false) || pfl == Some(false) {
-            self.error = Some("Neu verbinden hat nicht geklappt, WOA versucht es weiter".into());
+            self.fail(
+                codes::MSG_RECONNECT_FAILED,
+                "Neu verbinden hat nicht geklappt, WOA versucht es weiter".into(),
+            );
         }
         let Some(st) = &self.station else { return };
         self.view = st.view();
+        self.messages_peak = self.messages_peak.max(self.view.messages.len());
         self.phone_level = self.view.phone_peak.max(self.phone_level * 0.9);
         self.phone_meter.step(self.view.phone_peak, now_s());
         self.pult_level = self.view.pult_peak.max(self.pult_level * 0.9);
@@ -2207,6 +2360,8 @@ impl RadioDesk {
         if alarm && !alarm_before {
             tracing::warn!(
                 pult = self.pult.is_some(),
+                art = "radio.stream_silent",
+                wert = 1i64,
                 "stream silent while outputs are audible"
             );
         }
@@ -2214,8 +2369,11 @@ impl RadioDesk {
         if !self.deck_keys_checked && !self.view.cart_keys.is_empty() {
             self.deck_keys_checked = true;
             if let Some(note) = deck_key_note(&deck_key_conflicts(&self.view.cart_keys)) {
-                tracing::warn!("cart keys on deck letters");
-                self.error = Some(note);
+                tracing::warn!(
+                    art = "radio.cart_keys_conflict",
+                    "cart keys on deck letters"
+                );
+                self.fail(codes::MSG_CART_KEYS, note);
             }
         }
         if self.hide_played == Some(self.view.hide_played) {
@@ -2237,18 +2395,30 @@ impl RadioDesk {
             .mic_fault_log
             .poll(self.mic_faults.load(Ordering::Relaxed), now)
         {
-            tracing::warn!(count = n, "mic input errors (last minute)");
+            tracing::warn!(
+                art = "radio.mic_faults",
+                wert = n,
+                count = n,
+                "mic input errors (last minute)"
+            );
         }
         if let Some(n) = self.pult_fault_log.poll(self.pult_faults(), now) {
-            tracing::warn!(count = n, "pult input errors (last minute)");
+            tracing::warn!(
+                art = "radio.pult_faults",
+                wert = n,
+                count = n,
+                "pult input errors (last minute)"
+            );
         }
         self.watch_inputs(now);
+        self.log_new_notices();
         for m in self.outputs.take_new_faults() {
-            tracing::warn!(message = %m, "output lost");
-            self.error = Some(match self.error.take() {
+            tracing::warn!(art = "radio.output_lost", message = %m, "output lost");
+            let all = match self.error.take() {
                 Some(e) => format!("{e}\n{m}"),
                 None => m,
-            });
+            };
+            self.fail(codes::MSG_OUTPUT_LOST, all);
         }
         let total = self.underruns();
         if let Some(new) = self.xruns.due(total, Instant::now()) {
@@ -2266,7 +2436,7 @@ impl RadioDesk {
             );
             let fields = (title.map(|e| e.title.clone()), format);
             if new > 0 {
-                tracing::warn!(
+                tracing::warn!(art = "radio.underruns", wert = new,
                     output = "radio",
                     underruns = new,
                     total,
@@ -2289,30 +2459,41 @@ impl RadioDesk {
         }
         let now = Instant::now();
         let mut check_now = false;
-        if self.view.revision != self.saved_revision
+        self.poll_writer();
+        let busy = self.writer.as_ref().is_some_and(|w| w.busy);
+        if !busy
+            && self.view.revision != self.saved_revision
             && now.duration_since(self.saved_at).as_millis() >= 700
         {
             if self.foreign_change() {
-                // Erst die fremde Änderung (build_playlist) übernehmen, nicht überschreiben.
-                self.saved_revision = self.view.revision;
-                self.error = Some(
-                    "radio.json wurde außerhalb geändert: neuer Stand übernommen, \
-                     die letzte Änderung hier nicht gespeichert"
-                        .into(),
-                );
-                check_now = true;
-            } else {
-                let show = self
-                    .station
-                    .as_ref()
-                    .map(|st| st.show())
-                    .unwrap_or_default();
-                self.write_show(&show);
-                if self.save_error.is_none() {
+                if RadioShow::load(&self.radio_path).is_ok() {
+                    // Erst die fremde Änderung (build_playlist) übernehmen, nicht überschreiben.
+                    self.foreign_broken = None;
                     self.saved_revision = self.view.revision;
+                    self.fail(
+                        codes::MSG_SHOW_CHANGED_OUTSIDE,
+                        "radio.json wurde außerhalb geändert: neuer Stand übernommen, \
+                         die letzte Änderung hier nicht gespeichert"
+                            .into(),
+                    );
+                    check_now = true;
+                } else if now.duration_since(*self.foreign_broken.get_or_insert(now))
+                    >= Duration::from_secs(5)
+                {
+                    // Fremd geändert und dauerhaft unlesbar: unser Stand repariert die Datei,
+                    // statt die eigene Änderung zu verwerfen.
+                    self.foreign_broken = None;
+                    self.save_in_background();
                 }
+            } else {
+                self.save_in_background();
             }
             self.saved_at = now;
+        }
+        // Eigenes Schreiben läuft (auch eben erst gestartet): dann ist eine neue Uhrzeit
+        // der Datei unsere, nicht fremd.
+        if self.writer.as_ref().is_some_and(|w| w.busy) {
+            return;
         }
         if check_now || now.duration_since(self.checked_at).as_secs() >= 2 {
             self.checked_at = now;
@@ -2327,7 +2508,7 @@ impl RadioDesk {
                         }
                         self.with(move |c| c.replace_show(show));
                     }
-                    Err(e) => self.error = Some(e),
+                    Err(e) => self.fail(codes::MSG_SHOW_LOAD_FAILED, e),
                 }
             }
         }
@@ -2350,6 +2531,59 @@ impl RadioDesk {
         }
     }
 
+    /// Gibt den aktuellen Stand dem Hintergrund-Schreiber; ohne Thread schreibt es selbst.
+    fn save_in_background(&mut self) {
+        let Some(show) = self.station.as_ref().map(|st| st.show()) else {
+            return;
+        };
+        let revision = self.view.revision;
+        if self.writer.is_none() {
+            self.writer = ShowWriter::spawn();
+        }
+        let sent = self
+            .writer
+            .as_mut()
+            .is_some_and(|w| w.send(self.radio_path.clone(), show.clone(), revision));
+        if !sent {
+            self.writer = None;
+            self.write_show(&show);
+            if self.save_error.is_none() {
+                self.saved_revision = revision;
+            }
+        }
+    }
+
+    /// Ergebnis des Hintergrund-Schreibers übernehmen. `wait`: so lange darauf warten.
+    fn poll_writer_for(&mut self, wait: Duration) {
+        if let Some(done) = self.writer.as_mut().and_then(|w| w.take(wait)) {
+            self.writer_done(done);
+        }
+    }
+
+    fn writer_done(&mut self, done: WriteDone) {
+        match done.result {
+            Ok((m, written)) => {
+                self.known_mtime = m;
+                self.last_written = written;
+                self.save_error = None;
+                self.saved_revision = done.revision;
+            }
+            Err(e) => {
+                if done.revision == 0 {
+                    self.writer = None;
+                }
+                tracing::warn!(art = "radio.save_failed", error = %e, "radio.json not saved");
+                let msg = format!("radio.json nicht gespeichert: {e}");
+                self.fail(codes::MSG_SAVE_FAILED, msg.clone());
+                self.save_error = Some(msg);
+            }
+        }
+    }
+
+    fn poll_writer(&mut self) {
+        self.poll_writer_for(Duration::ZERO);
+    }
+
     /// Schreibt `show` nach radio.json und merkt sich Stand und Uhrzeit.
     fn write_show(&mut self, show: &RadioShow) {
         match show.save(&self.radio_path) {
@@ -2359,9 +2593,9 @@ impl RadioDesk {
                 self.save_error = None;
             }
             Err(e) => {
-                tracing::warn!(error = %e, "radio.json not saved");
+                tracing::warn!(art = "radio.save_failed", error = %e, "radio.json not saved");
                 let msg = format!("radio.json nicht gespeichert: {e}");
-                self.error = Some(msg.clone());
+                self.fail(codes::MSG_SAVE_FAILED, msg.clone());
                 self.save_error = Some(msg);
             }
         }
@@ -2371,8 +2605,34 @@ impl RadioDesk {
     /// bevor das Pult neu geöffnet wird (Vorhören, Ausgänge). Vorher ging eine Änderung der
     /// letzten 0,7 s verloren, und ein neu geöffnetes Pult las den alten Stand.
     pub fn flush(&mut self) {
+        self.flush_within(Duration::from_secs(10));
+    }
+
+    fn flush_within(&mut self, wait: Duration) {
+        // Ein Schreiben im Hintergrund erst abschließen, sonst hielte es gleich die eigene
+        // Datei für fremd.
+        if self.writer.as_ref().is_some_and(|w| w.busy) {
+            self.poll_writer_for(wait);
+        }
         let Some(st) = &self.station else { return };
         let show = st.show_synced(Duration::from_secs(1));
+        // Hängt das Laufwerk, kommt der letzte Stand hinter das laufende Schreiben in dieselbe
+        // Schlange. Daneben selbst zu schreiben, ließe am Ende den älteren Stand gewinnen.
+        if self.writer.as_ref().is_some_and(|w| w.busy) {
+            tracing::warn!(
+                art = "radio.save_slow",
+                "radio.json: drive hangs, save queued"
+            );
+            let revision = self.view.revision;
+            if let Some(d) = self
+                .writer
+                .as_mut()
+                .and_then(|w| w.send_last(self.radio_path.clone(), show, wait / 2))
+            {
+                self.writer_done(WriteDone { revision, ..d });
+            }
+            return;
+        }
         let on_disk = self.last_written.as_ref() == Some(&show)
             || (self.last_written.is_none()
                 && RadioShow::load(&self.radio_path).ok() == Some(show.clone()));
@@ -2479,7 +2739,7 @@ impl RadioDesk {
     pub fn press(&mut self, t: Target) {
         match t {
             Target::Mic => self.toggle_mic(),
-            Target::StartNext => self.with(|c| c.start_or_next()),
+            Target::StartNext => self.with(|c| c.press_start_or_next()),
             Target::Stop => self.with(|c| c.stop_or_pause()),
             Target::Cart(slot) if slot < CARTS => self.with(move |c| c.trigger_cart(slot)),
             // Decks A–C (André 02.11.2026): wie die Tasten am Deck.
@@ -2501,7 +2761,7 @@ impl RadioDesk {
             }
             Target::Deck(k, DeckAction::Pfl) if k < self.view.decks.len() => self.with(move |c| {
                 if let Err(e) = c.pfl_toggle(PflSource::Deck(k)) {
-                    c.report(e);
+                    c.report(codes::MSG_PREVIEW_FAILED, e);
                 }
             }),
             // DJ-Modus (Moderator 05.11.2026): nur solange die DJ-Ansicht offen ist.
@@ -2510,7 +2770,7 @@ impl RadioDesk {
                 let Some(d) = self.dj_deck(side) else {
                     return;
                 };
-                self.dj(if d.playing {
+                self.dj(if d.playing || d.armed {
                     DjCommand::Pause { side }
                 } else {
                     DjCommand::Play { side }
@@ -2567,11 +2827,7 @@ impl RadioDesk {
         match e {
             Effect::StartOrNext => self.with(|c| c.party_next()),
             Effect::Stop | Effect::Pause => self.with(|c| c.party_pause_all()),
-            Effect::Play => self.with(|c| {
-                if !c.party_playing() {
-                    c.party_toggle();
-                }
-            }),
+            Effect::Play => self.with(|c| c.party_start()),
             Effect::Previous => self.with(|c| c.party_previous()),
             Effect::Restart => self.with(|c| c.party_restart()),
             Effect::Seek(s) => self.with(move |c| c.party_seek(s)),
@@ -2598,7 +2854,7 @@ impl RadioDesk {
     pub fn dj(&self, cmd: woa_radio::control::DjCommand) {
         self.with(move |c| {
             if let Err(e) = c.dj(cmd) {
-                c.report(e);
+                c.report(codes::MSG_DJ_FAILED, e);
             }
         });
     }
@@ -2734,16 +2990,19 @@ impl RadioDesk {
                     self.clear_watch_note(WatchNote::Mic);
                     if self.mic_lost {
                         self.mic_lost = false;
-                        self.error = Some(format!(
-                            "Mikrofon {label} ist wieder da. MIKRO drücken, um es zu öffnen."
-                        ));
+                        self.fail(
+                            codes::MSG_MIC_BACK,
+                            format!(
+                                "Mikrofon {label} ist wieder da. MIKRO drücken, um es zu öffnen."
+                            ),
+                        );
                     }
                 }
                 Poll::Failed {
                     report: true,
                     error,
                 } => {
-                    tracing::warn!(device = %label, error = %error, "mic input lost");
+                    tracing::warn!(art = "radio.mic_lost", device = %label, error = %error, "mic input lost");
                     if self.view.mic_open {
                         self.view.mic_open = false;
                         self.with(|c| c.set_mic_open(false));
@@ -2758,7 +3017,7 @@ impl RadioDesk {
                     );
                 }
                 Poll::GaveUp => {
-                    tracing::warn!(device = %label, "mic input still missing, checking every 30 s");
+                    tracing::warn!(art = "radio.mic_missing", device = %label, "mic input still missing, checking every 30 s");
                     self.set_watch_note(
                         WatchNote::Mic,
                         format!(
@@ -2778,8 +3037,8 @@ impl RadioDesk {
             now,
         );
         if alarm && !before {
-            tracing::warn!(device = %self.mic_cfg.label(), "mic open but silent");
-            self.error = Some(format!(
+            tracing::warn!(art = "radio.mic_silent", device = %self.mic_cfg.label(), "mic open but silent");
+            self.fail(codes::MSG_MIC_SILENT, format!(
                 "Mikro offen, aber kein Signal von {} (seit 10 s). Kabel, Stummschalter am Gerät \
                  und Einstellungen › Audio-Geräte › Mikrofon prüfen. Ohne Signal duckt die Musik \
                  nicht.",
@@ -2816,11 +3075,11 @@ impl RadioDesk {
                     report: true,
                     error,
                 } => {
-                    tracing::warn!(device = %old.name, error = %error, "pult input lost");
+                    tracing::warn!(art = "radio.pult_lost", device = %old.name, error = %error, "pult input lost");
                     self.set_watch_note(WatchNote::Pult, pult_lost_note(&old.name, &error, slow));
                 }
                 Poll::GaveUp => {
-                    tracing::warn!(device = %old.name, "pult input still missing, checking every 30 s");
+                    tracing::warn!(art = "radio.pult_missing", device = %old.name, "pult input still missing, checking every 30 s");
                     self.set_watch_note(WatchNote::Pult, pult_lost_note(&old.name, "", true));
                 }
             }
@@ -2864,13 +3123,13 @@ impl RadioDesk {
                     report: true,
                     error,
                 } => {
-                    tracing::warn!(device = %old.name, error = %error, "duck trigger input lost");
+                    tracing::warn!(art = "radio.trigger_lost", device = %old.name, error = %error, "duck trigger input lost");
                     let m = trigger_lost_note(&old.name, &error, slow);
                     self.trigger_error = Some(m.clone());
                     self.set_watch_note(WatchNote::Trigger, m);
                 }
                 Poll::GaveUp => {
-                    tracing::warn!(device = %old.name, "duck trigger still missing, checking every 30 s");
+                    tracing::warn!(art = "radio.trigger_missing", device = %old.name, "duck trigger still missing, checking every 30 s");
                     let m = trigger_lost_note(&old.name, "", true);
                     self.trigger_error = Some(m.clone());
                     self.set_watch_note(WatchNote::Trigger, m);
@@ -2881,7 +3140,12 @@ impl RadioDesk {
 
     /// Meldung einer Wache setzen und sich merken (nur sie löscht das Wiederöffnen, #605).
     fn set_watch_note(&mut self, k: WatchNote, m: String) {
-        self.error = Some(m.clone());
+        let art = match k {
+            WatchNote::Mic => codes::MSG_MIC_LOST,
+            WatchNote::Pult => codes::MSG_PULT_LOST,
+            WatchNote::Trigger => codes::MSG_TRIGGER_LOST,
+        };
+        self.fail(art, m.clone());
         self.watch_notes[k as usize] = Some(m);
     }
 
@@ -2929,7 +3193,7 @@ impl RadioDesk {
     fn toggle_mic(&mut self) {
         if self.pult.is_some() {
             // Das Mikro hängt am Pult; WOAs Mikro ginge sonst zurück ins Pult (Rückkopplung).
-            self.error = Some(pult_mic_note(self.duck_cfg.trigger));
+            self.fail(codes::MSG_PULT_MIC, pult_mic_note(self.duck_cfg.trigger));
             return;
         }
         self.mic_lost = false;
@@ -2981,20 +3245,26 @@ impl RadioDesk {
                 true
             }
             Ok((_, rate)) => {
-                self.error = Some(format!(
-                    "Mikrofon {} läuft mit {rate} Hz, die Ausgabe mit {} Hz. Bitte im System \
+                self.fail(
+                    codes::MSG_MIC_RATE,
+                    format!(
+                        "Mikrofon {} läuft mit {rate} Hz, die Ausgabe mit {} Hz. Bitte im System \
                      gleich einstellen.",
-                    self.mic_cfg.label(),
-                    self.rate
-                ));
+                        self.mic_cfg.label(),
+                        self.rate
+                    ),
+                );
                 false
             }
             Err(e) => {
-                self.error = Some(format!(
-                    "Mikrofon {} lässt sich nicht öffnen oder fehlt ({e}). Einstellungen › \
+                self.fail(
+                    codes::MSG_MIC_FAILED,
+                    format!(
+                        "Mikrofon {} lässt sich nicht öffnen oder fehlt ({e}). Einstellungen › \
                      Audio-Geräte, dort unter Eingänge das Mikrofon wählen.",
-                    self.mic_cfg.label()
-                ));
+                        self.mic_cfg.label()
+                    ),
+                );
                 false
             }
         }
@@ -3035,7 +3305,7 @@ impl RadioDesk {
         };
         let lost = Arc::clone(&self.phone_lost);
         match woa_engine::record::start_pair_input(&config, self.rate, move |e| {
-            tracing::warn!(error = %e, "phone input");
+            tracing::warn!(art = "radio.phone_failed", error = %e, "phone input");
             lost.store(true, Ordering::Relaxed);
         }) {
             Ok((stream, rx, stats, rate)) => {
@@ -3297,7 +3567,7 @@ impl RadioDesk {
                         });
                     }
                     k if RESERVED_KEYS.contains(&k) => {
-                        self.error = Some(format!(
+                        self.fail(codes::MSG_KEY_TAKEN, format!(
                             "Die Taste {} ist belegt (M: Mikro, Leertaste: Start/Weiter, F11: Vollbild, A–C: Decks)",
                             k.name()
                         ));
@@ -3306,7 +3576,7 @@ impl RadioDesk {
                         let name = k.name();
                         self.with(move |c| {
                             if let Err(e) = c.set_cart_key(slot, Some(name)) {
-                                c.report(e);
+                                c.report(codes::MSG_CART_KEY_FAILED, e);
                             }
                         });
                     }
@@ -3396,7 +3666,8 @@ impl RadioDesk {
         );
         if pos.is_none() {
             // Ort unbekannt: nicht raten und nichts still in die Playlist legen (#593).
-            self.error = Some(
+            self.fail(
+                codes::MSG_DROP_FAILED,
                 "Ablage: WOA konnte nicht erkennen, wohin die Datei gezogen wurde. Rechtsklick \
                  aufs Pad, „Belegen …“, oder die Datei in die Playlist ziehen."
                     .into(),
@@ -3664,7 +3935,9 @@ impl RadioDesk {
                 ui.set_width(ui.available_width());
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        let badge_text = if v.running {
+                        let badge_text = if v.start_waiting || v.holding {
+                            "LÄDT, STARTET GLEICH"
+                        } else if v.running {
                             "AKTUELL ON AIR"
                         } else {
                             "NÄCHSTER START (CUE)"
@@ -3827,17 +4100,28 @@ impl RadioDesk {
         // 44-px-Tasten, daneben Sprung- und Spieltasten als 32-px-Symboltasten (#563: eine Reihe).
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            let (go_icon, go_text) = if v.running {
+            let (go_icon, go_text) = if v.start_waiting {
+                (theme::icf::STOP, "Lädt …")
+            } else if v.running {
                 (theme::icf::PAUSE, "Pause")
             } else {
                 (theme::icf::PLAY, "Start")
             };
-            let r = console_key(ui, go_icon, go_text, theme::ok(), v.running, KEY_H)
-                .on_hover_text("Start / Pause (Leertaste)");
+            let r = console_key(ui, go_icon, go_text, theme::ok(), v.running, KEY_H).on_hover_text(
+                if v.start_waiting {
+                    "Der Titel lädt noch und startet dann von selbst. Klick: abbrechen"
+                } else {
+                    "Start / Pause (Leertaste)"
+                },
+            );
             r.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Play / Pause")
             });
-            if r.clicked() {
+            if r.clicked() && v.start_waiting {
+                self.with(|c| {
+                    c.cancel_start();
+                });
+            } else if r.clicked() {
                 for e in woa_radio::party::PartyState::default()
                     .apply(woa_radio::party::PartyCommand::PlayPause, v.running)
                 {
@@ -3887,7 +4171,7 @@ impl RadioDesk {
                 v.crossfade_seconds
             ));
             if r.clicked() {
-                self.with(|c| c.start_or_next());
+                self.with(|c| c.press_start_or_next());
             }
 
             let r = console_key(
@@ -4018,6 +4302,48 @@ impl RadioDesk {
         {
             self.save_error = None;
         }
+    }
+
+    /// Fehlerbanner mit festem Code (#647): der Code geht ins Log, der Text nur auf den Schirm.
+    fn fail(&mut self, art: &'static str, message: String) {
+        self.codes.emit(art);
+        self.error = Some(message);
+    }
+
+    /// Neu erschienene Zeilen der Meldungszeile ins Log, je Erscheinen einmal.
+    fn log_new_notices(&mut self) {
+        let now: std::collections::BTreeSet<&'static str> = self
+            .notices()
+            .iter()
+            .map(|n| notice_code(&n.title, n.error))
+            .collect();
+        for art in now.difference(&self.shown_notices) {
+            self.codes.emit(art);
+        }
+        self.shown_notices = now;
+    }
+
+    /// Zustand für die Zusammenfassung alle 120 s (#647), nur Zahlen.
+    pub fn state_metrics(&mut self) -> Vec<(&'static str, u64)> {
+        let v = &self.view;
+        let check = v
+            .playlist
+            .iter()
+            .filter(|e| e.voice.is_some_and(|x| x.check))
+            .count();
+        let mut out = vec![
+            ("radio.onair", u64::from(self.feeder.is_some())),
+            ("radio.playlist.len", v.playlist.len() as u64),
+            ("radio.playlist.running", u64::from(v.running)),
+            ("radio.voice.check_count", check as u64),
+            ("radio.messages_visible", self.messages_peak as u64),
+        ];
+        let now = woa_stream::unix_now();
+        if let Some(s) = self.stream_status.as_ref().filter(|s| s.is_running(now)) {
+            out.push(("radio.emergency_playlist.len", u64::from(s.emergency_files)));
+        }
+        self.messages_peak = v.messages.len();
+        out
     }
 
     /// Alle Meldungen für die Meldungszeile: Stream, Telefon, Ausgänge, Speichern.
@@ -4166,6 +4492,19 @@ impl RadioDesk {
                 {
                     self.view.cart_duck = on;
                     self.with(move |c| c.set_cart_duck(on));
+                }
+            }
+            Rack::CartsDuckCarts => {
+                let mut on = v.carts_duck_carts;
+                if toggle(ui, &mut on, "Carts senken andere Carts ab")
+                    .on_hover_text(
+                        "Startest du einen Cart, während ein anderer läuft (Jingle über \
+                         Hintergrundmusik), wird der frühere leiser und kommt danach zurück",
+                    )
+                    .changed()
+                {
+                    self.view.carts_duck_carts = on;
+                    self.with(move |c| c.set_carts_duck_carts(on));
                 }
             }
             Rack::StopFade => {
@@ -4534,7 +4873,7 @@ impl RadioDesk {
                     {
                         self.with(|c| {
                             if c.guests().web_invite().is_none() {
-                                tracing::warn!("invite not created");
+                                tracing::warn!(art = "radio.invite_failed", "invite not created");
                             }
                         });
                     }
@@ -4583,7 +4922,7 @@ impl RadioDesk {
                     {
                         self.with(move |c| {
                             if let Err(e) = c.guests().web_accept(&ticket) {
-                                tracing::warn!(error = %e, "guest not accepted");
+                                tracing::warn!(art = "radio.guest_accept_failed", error = %e, "guest not accepted");
                             }
                         });
                     }
@@ -4670,7 +5009,7 @@ impl RadioDesk {
     fn add_guest(&mut self, signal: woa_guests::TestSignal) {
         self.with(move |c| {
             if let Err(e) = c.guests().add_test_guest(signal) {
-                tracing::warn!(error = %e, "guest not added");
+                tracing::warn!(art = "radio.guest_add_failed", error = %e, "guest not added");
             }
         });
     }
@@ -5231,7 +5570,7 @@ impl RadioDesk {
                                                     if let Err(e) =
                                                         c.pfl_toggle(PflSource::Title(i))
                                                     {
-                                                        c.report(e);
+                                                        c.report(codes::MSG_PREVIEW_FAILED, e);
                                                     }
                                                 });
                                             }
@@ -5414,7 +5753,7 @@ impl RadioDesk {
             ) {
                 RowDrop::Deck(k) => self.with(move |c| {
                     if let Err(e) = c.deck_load_title(k, from) {
-                        c.report(e);
+                        c.report(codes::MSG_DECK_FAILED, e);
                     }
                 }),
                 RowDrop::Cart(slot) => {
@@ -5439,20 +5778,27 @@ impl RadioDesk {
             // Sätze 1–5 als Segmentschalter (Design-Runde 3, #292): Klick wechselt, Rechtsklick
             // benennt um; der Name des gewählten Satzes steht daneben.
             let nums: Vec<String> = (1..=v.cart_sets.len()).map(|i| i.to_string()).collect();
-            let rs = segments(ui, &nums, v.cart_set);
+            let rs = segments(ui, &nums, v.cart_set, &v.cart_sets_playing);
             for (i, (r, name)) in rs.into_iter().zip(v.cart_sets.iter()).enumerate() {
-                let label = format!("{} {name}", i + 1);
+                let live = v.cart_sets_playing.get(i).copied().unwrap_or(false);
+                let label = if live {
+                    format!("{} {name}, läuft", i + 1)
+                } else {
+                    format!("{} {name}", i + 1)
+                };
                 let sel = i == v.cart_set;
                 r.widget_info(|| {
                     egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, sel, &label)
                 });
-                let r = r.on_hover_text(format!(
-                    "{name}: Cart-Wall-Satz wechseln · Rechtsklick: Umbenennen"
-                ));
+                let r = r.on_hover_text(if live {
+                    format!("{name}: Hier läuft ein Cart · Klick zeigt den Satz")
+                } else {
+                    format!("{name}: Cart-Wall-Satz wechseln · Rechtsklick: Umbenennen")
+                });
                 if r.clicked() && i != v.cart_set {
                     self.with(move |c| {
                         if let Err(e) = c.select_cart_set(i) {
-                            c.report(e);
+                            c.report(codes::MSG_CART_FAILED, e);
                         }
                     });
                 }
@@ -5516,6 +5862,8 @@ impl RadioDesk {
                         remaining: v.cart_remaining.get(slot).copied().filter(|r| *r > 0.0),
                         seconds: v.cart_seconds.get(slot).copied().flatten(),
                         vocal_in: v.cart_vocal_in.get(slot).copied().flatten(),
+                        loading: v.cart_loading.get(slot).copied().unwrap_or(false),
+                        armed: v.cart_armed.get(slot).copied().unwrap_or(false),
                         actions: usize::from(playing) + usize::from(show_pfl),
                     }
                     .ui(ui, egui::vec2(w, CART_PAD_HEIGHT));
@@ -5527,25 +5875,26 @@ impl RadioDesk {
                     let now = ui.input(|i| i.time);
                     let pr = self
                         .fades
-                        .progress(FadeKey::Cart(slot), now)
+                        .progress(FadeKey::Cart(cart_voice(v.cart_set, slot)), now)
                         .filter(|_| playing);
                     if playing {
                         let at = egui::Rect::from_min_size(
-                            r.rect.right_top() + egui::vec2(-28.0, 4.0),
-                            egui::vec2(24.0, 24.0),
+                            r.rect.right_top() + egui::vec2(-26.0, ICON_TOP),
+                            egui::vec2(ICON_H, ICON_H),
                         );
                         // Eigener Kind-Bereich ohne Platz im Raster (#369/#370): `scope_builder`
                         // belegte eine Grid-Zelle und schob den Nachbarn aus dem Bild.
                         let fr = fade_button(
                             &mut ui.new_child(egui::UiBuilder::new().max_rect(at)),
-                            FadeShape::Icon(24.0),
+                            FadeShape::Icon(ICON_H),
                             &format!("Fade Cart {}", slot + 1),
                             true,
                             pr,
                             self.fades.seconds(),
                         );
                         if fr.clicked() {
-                            self.fades.press(FadeKey::Cart(slot), now);
+                            self.fades
+                                .press(FadeKey::Cart(cart_voice(v.cart_set, slot)), now);
                             self.with(move |c| c.fade_cart(slot));
                         }
                     }
@@ -5554,12 +5903,16 @@ impl RadioDesk {
                     if show_pfl {
                         let x = if playing { -54.0 } else { -28.0 };
                         let at = egui::Rect::from_min_size(
-                            r.rect.right_top() + egui::vec2(x, 4.0),
-                            egui::vec2(24.0, 24.0),
+                            r.rect.right_top() + egui::vec2(x, ICON_TOP),
+                            egui::vec2(ICON_W, ICON_H),
                         );
                         let hint = self.pfl_hint();
                         let pr = {
                             let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(at));
+                            // Ohne eigenen Innenabstand wird die Taste breiter als ihr Platz und
+                            // liegt über Restzeit und Rand (22.12.2026).
+                            ui.spacing_mut().button_padding = egui::vec2(4.0, 0.0);
+                            ui.spacing_mut().interact_size = egui::Vec2::ZERO;
                             {
                                 let k = icon_key(
                                     ui,
@@ -5568,7 +5921,7 @@ impl RadioDesk {
                                     theme::cue(),
                                     pfl_here,
                                     v.pfl_available,
-                                    24.0,
+                                    ICON_H,
                                 );
                                 if v.pfl_available {
                                     k.on_hover_text(if pfl_here {
@@ -5584,7 +5937,7 @@ impl RadioDesk {
                         if pr.clicked() {
                             self.with(move |c| {
                                 if let Err(e) = c.pfl_toggle(PflSource::Cart(slot)) {
-                                    c.report(e);
+                                    c.report(codes::MSG_PREVIEW_FAILED, e);
                                 }
                             });
                         }
@@ -5605,7 +5958,8 @@ impl RadioDesk {
                         if let Some(name) = &label
                             && ui.button("Umbenennen …").clicked()
                         {
-                            self.rename = Some((Rename::Cart(slot), name.clone(), false));
+                            self.rename =
+                                Some((Rename::Cart(v.cart_set, slot), name.clone(), false));
                             ui.close();
                         }
                         if let Some(t) = crate::controls::learn_menu(ui, Target::Cart(slot), None) {
@@ -5617,7 +5971,8 @@ impl RadioDesk {
                         );
                         if playing && ui.button(fade_word).clicked() {
                             let now = ui.input(|i| i.time);
-                            self.fades.press(FadeKey::Cart(slot), now);
+                            self.fades
+                                .press(FadeKey::Cart(cart_voice(v.cart_set, slot)), now);
                             self.with(move |c| c.fade_cart(slot));
                             ui.close();
                         }
@@ -5632,7 +5987,7 @@ impl RadioDesk {
                         {
                             self.with(move |c| {
                                 if let Err(e) = c.pfl_toggle(PflSource::Cart(slot)) {
-                                    c.report(e);
+                                    c.report(codes::MSG_PREVIEW_FAILED, e);
                                 }
                             });
                             ui.close();
@@ -5714,7 +6069,7 @@ impl RadioDesk {
                         c.pfl_toggle(PflSource::Title(i))
                     };
                     if let Err(e) = r {
-                        c.report(e);
+                        c.report(codes::MSG_PREVIEW_FAILED, e);
                     }
                 });
                 ui.close();
@@ -5727,7 +6082,7 @@ impl RadioDesk {
                     if ui.button(label).clicked() {
                         self.with(move |c| {
                             if let Err(e) = c.deck_load_title(k, i) {
-                                c.report(e);
+                                c.report(codes::MSG_DECK_FAILED, e);
                             }
                         });
                         ui.close();
@@ -5822,7 +6177,7 @@ impl RadioDesk {
                 }
                 Action::Rename(i, name) => self.with(move |c| {
                     if let Err(e) = c.rename_playlist(i, &name) {
-                        c.report(e);
+                        c.report(codes::MSG_PLAYLIST_FAILED, e);
                     }
                 }),
                 Action::Duplicate(i) => {
@@ -5845,7 +6200,7 @@ impl RadioDesk {
                                 });
                             }
                         }
-                        Err(e) => c.report(e),
+                        Err(e) => c.report(codes::MSG_PLAYLIST_FAILED, e),
                     });
                     self.manage.marked = None;
                 }
@@ -5860,12 +6215,12 @@ impl RadioDesk {
                 }
                 Action::Import(p) => self.with(move |c| {
                     if let Err(e) = c.import_m3u(&p) {
-                        c.report(e);
+                        c.report(codes::MSG_M3U_FAILED, e);
                     }
                 }),
                 Action::Export(i, p) => self.with(move |c| {
                     if let Err(e) = c.export_m3u(i, &p) {
-                        c.report(e);
+                        c.report(codes::MSG_M3U_FAILED, e);
                     }
                 }),
                 Action::Add(i, files) => {
@@ -5905,11 +6260,9 @@ impl RadioDesk {
 
     /// Legt eine Sprachdatei als Voice-Track bei `at` (sonst hinten) in die Playlist.
     pub fn add_voice_file(&self, path: PathBuf, at: Option<usize>) {
-        self.with(move |c| {
-            if let Err(e) = c.add_voice(&path, at) {
-                c.report(e);
-            }
-        });
+        if let Some(st) = &self.station {
+            st.add_voice(path, at);
+        }
     }
 
     /// Öffnet den Voice-Track-Editor für Eintrag `i` (falls es ein Voice-Track ist).
@@ -5967,17 +6320,17 @@ impl RadioDesk {
             match a {
                 VoiceAction::Apply(i, p) => self.with(move |c| {
                     if let Err(e) = c.set_voice(i, p) {
-                        c.report(e);
+                        c.report(codes::MSG_VOICE_EDIT_FAILED, e);
                     }
                 }),
                 VoiceAction::Confirm(i) => self.with(move |c| {
                     if let Err(e) = c.confirm_voice(i) {
-                        c.report(e);
+                        c.report(codes::MSG_VOICE_EDIT_FAILED, e);
                     }
                 }),
                 VoiceAction::Preview(i) => self.with(move |c| {
                     if let Err(e) = c.pfl_voice(i) {
-                        c.report(e);
+                        c.report(codes::MSG_PREVIEW_FAILED, e);
                     }
                 }),
                 VoiceAction::StopPreview => self.with(Controller::pfl_stop),
@@ -6005,6 +6358,7 @@ impl RadioDesk {
             let cues = self.view.cart_cues.get(slot).copied().unwrap_or_default();
             let mut ed = CueEditor::open(slot, path, title.clone(), None, cues);
             ed.cart = true;
+            ed.cart_set = self.view.cart_set;
             self.cue_editor = Some(ed);
         }
     }
@@ -6059,7 +6413,7 @@ impl RadioDesk {
         {
             self.with(move |c| {
                 if let Err(e) = what.apply(c, &name) {
-                    c.report(e);
+                    c.report(codes::MSG_RENAME_FAILED, e);
                 }
             });
         }
@@ -6075,7 +6429,9 @@ impl RadioDesk {
         let gone = if ed.deck {
             v.decks.get(ed.index).is_none_or(|d| d.title.is_none())
         } else if ed.cart {
-            v.carts.get(ed.index).is_none_or(Option::is_none)
+            // Anderer Satz oder neu belegt: Die Marken gehören nicht zum Cart auf diesem Platz.
+            v.cart_set != ed.cart_set
+                || v.cart_paths.get(ed.index).and_then(Option::as_ref) != Some(&ed.path)
         } else {
             v.playlist.get(ed.index).map(|e| &e.path) != Some(&ed.path)
         };
@@ -6083,6 +6439,14 @@ impl RadioDesk {
             self.cue_editor = None;
             return;
         }
+        let mine = if ed.deck {
+            PflSource::Deck(ed.index)
+        } else if ed.cart {
+            PflSource::Cart(ed.index)
+        } else {
+            PflSource::Title(ed.index)
+        };
+        ed.pfl_at = (v.pfl_playing && v.pfl_source == Some(mine)).then_some(v.pfl_position);
         let mut open = true;
         let actions = ed.ui(
             ctx,
@@ -6106,7 +6470,7 @@ impl RadioDesk {
                         c.set_cues(i, cues)
                     };
                     if let Err(e) = r {
-                        c.report(e);
+                        c.report(codes::MSG_CUE_FAILED, e);
                     }
                 }),
                 CueAction::Preview(i, from) => self.with(move |c| {
@@ -6118,7 +6482,7 @@ impl RadioDesk {
                         c.pfl_title_at(i, from)
                     };
                     if let Err(e) = r {
-                        c.report(e);
+                        c.report(codes::MSG_PREVIEW_FAILED, e);
                     }
                 }),
                 CueAction::StopPreview => self.with(Controller::pfl_stop),
@@ -6131,7 +6495,10 @@ impl RadioDesk {
             }
         }
         // Nach Undo/Redo zeigt der Editor die Punkte aus der Playlist.
+        // Nur beim Playlist-Titel: `index` ist bei Cart und Deck der Platz, nicht der Eintrag.
         if let Some(ed) = self.cue_editor.as_mut()
+            && !ed.cart
+            && !ed.deck
             && let Some(e) = self.view.playlist.get(ed.index)
             && self.cue_seen.get(&ed.index) != Some(&e.cues)
         {
@@ -6159,7 +6526,7 @@ impl RadioDesk {
     pub fn preview_file(&self, path: PathBuf) {
         self.with(move |c| {
             if let Err(e) = c.pfl_file(&path) {
-                c.report(e);
+                c.report(codes::MSG_PREVIEW_FAILED, e);
             }
         });
     }
@@ -6200,7 +6567,7 @@ impl RadioDesk {
     fn assign_cart_file(&self, slot: usize, path: PathBuf) {
         self.with(move |c| {
             if let Err(e) = c.assign_cart(slot, Some(path)) {
-                c.report(e);
+                c.report(codes::MSG_CART_FAILED, e);
             }
         });
     }
@@ -6209,7 +6576,7 @@ impl RadioDesk {
     fn deck_load_file(&self, k: usize, path: PathBuf) {
         self.with(move |c| {
             if let Err(e) = c.deck_load(k, path, woa_radio::Cues::default()) {
-                c.report(e);
+                c.report(codes::MSG_DECK_FAILED, e);
             }
         });
     }
@@ -6435,7 +6802,11 @@ impl RadioDesk {
                     } else {
                         theme::led_off()
                     };
-                    let text = if loaded {
+                    let text = if d.armed {
+                        "gleich".to_string()
+                    } else if d.loading {
+                        "lädt".to_string()
+                    } else if loaded {
                         clock(d.remaining)
                     } else {
                         "--:--".to_string()
@@ -6507,7 +6878,7 @@ impl RadioDesk {
                         if r.clicked() {
                             self.with(move |c| {
                                 if let Err(e) = c.pfl_toggle(PflSource::Deck(k)) {
-                                    c.report(e);
+                                    c.report(codes::MSG_PREVIEW_FAILED, e);
                                 }
                             });
                         }
@@ -6605,6 +6976,10 @@ impl RadioDesk {
                                         "Vorhören im Kopfhörer"
                                     } else if d.playing {
                                         "läuft"
+                                    } else if d.armed {
+                                        "lädt, startet gleich"
+                                    } else if d.loading {
+                                        "lädt …"
                                     } else {
                                         "Deck geladen"
                                     };
@@ -6688,7 +7063,7 @@ impl RadioDesk {
                     if let Some(fade) = deck_take_menu(ui, k, v.crossfade_seconds) {
                         self.with(move |c| {
                             if let Err(e) = c.deck_take_over(k, fade) {
-                                c.report(e);
+                                c.report(codes::MSG_DECK_FAILED, e);
                             }
                         });
                         ui.close();
@@ -6726,7 +7101,7 @@ impl RadioDesk {
         {
             self.with(move |c| {
                 if let Err(e) = c.assign_cart(slot, Some(path)) {
-                    tracing::warn!(error = %e, "cart not assigned");
+                    tracing::warn!(art = "radio.cart_assign_failed", error = %e, "cart not assigned");
                 }
             });
         }
@@ -6873,6 +7248,163 @@ mod tests {
                 assert!(window.contains_rect(*r), "{case}: Cart {} außerhalb", i + 1);
             }
         }
+    }
+
+    fn wav(path: &std::path::Path, seconds: u32) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for i in 0..seconds * 48_000 {
+            w.write_sample(((i as f32 * 0.05).sin() * 3000.0) as i16)
+                .unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    /// Handgriffe eines Moderators (22.12.2026) mit echten Klicks und laufendem Mixer: Cart 6 in
+    /// Satz 2 starten, Satz 1 wählen, dort Cart 6 drücken. Beide laufen, jeder in seinem Satz.
+    #[test]
+    fn clicking_a_cart_leaves_the_same_slot_of_another_set_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (dir.path().join("eins.wav"), dir.path().join("zwei.wav"));
+        wav(&one, 20);
+        wav(&two, 20);
+        let mut desk = super::RadioDesk::headless(dir.path());
+        desk.with(move |c| {
+            c.assign_cart(5, Some(one)).unwrap();
+            c.select_cart_set(1).unwrap();
+            c.assign_cart(5, Some(two)).unwrap();
+        });
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1366.0, 728.0))
+            .build_ui_state(
+                |ui, d: &mut super::RadioDesk| {
+                    let ctx = ui.ctx().clone();
+                    let id = egui::Id::new("test_fonts");
+                    if ctx.data_mut(|m| m.get_temp::<bool>(id).is_none()) {
+                        ctx.data_mut(|m| m.insert_temp(id, true));
+                        crate::theme::install_fonts(&ctx);
+                        let theme =
+                            crate::theme::env_override().unwrap_or(crate::theme::Theme::Dunkel);
+                        crate::theme::apply(&ctx, theme, crate::theme::Mode::Radio);
+                        return;
+                    }
+                    if let Some(s) = &d.station {
+                        d.view = s.view();
+                    }
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 12)))
+                        .show(ui, |ui| d.ui(ui));
+                },
+                {
+                    desk.view.cart_sets = Vec::new();
+                    desk
+                },
+            );
+        fn until(
+            h: &mut egui_kittest::Harness<'_, super::RadioDesk>,
+            what: &str,
+            ok: impl Fn(&super::View) -> bool,
+        ) {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            loop {
+                h.run_steps(2);
+                if ok(&h.state().view) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < end, "nicht eingetreten: {what}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        fn click(h: &mut egui_kittest::Harness<'_, super::RadioDesk>, at: egui::Pos2) {
+            for e in [
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ] {
+                h.input_mut().events.push(e);
+                h.run_steps(1);
+            }
+        }
+        use egui_kittest::kittest::Queryable;
+        until(&mut harness, "Satz 2 geladen", |v| {
+            v.cart_set == 1 && v.cart_seconds.get(5).copied().flatten().is_some()
+        });
+        let pad = harness.state().cart_rects[5].center();
+        click(&mut harness, pad);
+        until(&mut harness, "Cart 6 in Satz 2 läuft", |v| {
+            v.carts_playing == 1 << 5
+        });
+        harness.get_by_label("1 Satz 1").click();
+        until(&mut harness, "Satz 1 gezeigt und geladen", |v| {
+            v.cart_set == 0 && v.cart_seconds.get(5).copied().flatten().is_some()
+        });
+        let v = &harness.state().view;
+        assert_eq!(v.carts_playing, 0, "in Satz 1 läuft nichts");
+        assert_eq!(v.cart_sets_playing, [false, true, false, false, false]);
+        assert!(harness.query_by_label("2 Satz 2, läuft").is_some());
+        click(&mut harness, pad);
+        until(&mut harness, "Cart 6 in Satz 1 läuft", |v| {
+            v.carts_playing == 1 << 5
+        });
+        let v = &harness.state().view;
+        let titles: Vec<_> = v.carts_on_air.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["eins", "zwei"]);
+        // Vorhören-Taste bleibt im Pad und über der Restzeit.
+        let key = harness.get_by_label("Vorhören Cart 6").rect();
+        let pad = harness.state().cart_rects[5];
+        assert!(pad.contains_rect(key), "{key:?} ragt aus {pad:?}");
+        assert!(key.height() <= super::ICON_H + 0.5 && key.width() <= super::ICON_W + 0.5);
+    }
+
+    /// Schnitt eines Carts: Die Marken des Playlist-Titels mit derselben Nummer haben dort
+    /// nichts zu suchen (Review 22.12.2026).
+    #[test]
+    fn cart_cue_editor_ignores_the_playlist_title_with_the_same_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let (song, jingle) = (dir.path().join("lied.wav"), dir.path().join("jingle.wav"));
+        wav(&song, 5);
+        wav(&jingle, 5);
+        let mut d = super::RadioDesk::headless(dir.path());
+        d.with(move |c| {
+            c.add(&[song], None);
+            let cues = woa_radio::Cues {
+                cue_in: Some(2.0),
+                ..Default::default()
+            };
+            c.set_cues(0, cues).unwrap();
+            c.assign_cart(0, Some(jingle)).unwrap();
+        });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while d.view.carts.first().is_none_or(Option::is_none) {
+            assert!(std::time::Instant::now() < end);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            d.view = d.station.as_ref().unwrap().view();
+        }
+        assert_eq!(d.view.playlist[0].cues.cue_in, Some(2.0));
+        d.open_cart_cue_editor(0);
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx().clone();
+            d.cue_window(&ctx);
+        });
+        assert_eq!(d.cue_editor.as_ref().unwrap().draft.cue_in, None);
     }
 
     /// #375: Hört man ein Deck vor, läuft es sichtbar (Restzeit zählt ab der Vorhör-Stelle).
@@ -7360,11 +7892,18 @@ mod tests {
     #[test]
     fn led_meter_colour_steps() {
         use crate::theme::{BusZone, bus_zone};
-        assert_eq!(bus_zone(-1.0), BusZone::Red);
-        assert_eq!(bus_zone(-5.9), BusZone::Red);
-        assert_eq!(bus_zone(-6.0), BusZone::Yellow);
-        assert_eq!(bus_zone(-12.0), BusZone::Yellow);
-        assert_eq!(bus_zone(-18.0), BusZone::Green);
+        // Die rote LED leuchtet bei keiner Kettenlänge schon an der Decke des Begrenzers.
+        let ceiling = woa_dsp::dynamics::db_to_gain(woa_radio::dynamics::CEILING_DB);
+        for n in 8..=24 {
+            assert_eq!(crate::theme::bus_lit(ceiling, n), n - 1);
+            assert_eq!(crate::theme::bus_lit(1.0, n), n);
+        }
+        // Der Begrenzer hält -1 dBFS: Das ist noch Gelb, Rot heißt wirklich zu laut.
+        assert_eq!(bus_zone(0.0), BusZone::Red);
+        assert_eq!(bus_zone(-0.9), BusZone::Red);
+        assert_eq!(bus_zone(-1.0), BusZone::Yellow);
+        assert_eq!(bus_zone(-5.9), BusZone::Yellow);
+        assert_eq!(bus_zone(-6.0), BusZone::Green);
         assert_eq!(bus_zone(-30.0), BusZone::Green);
         assert_eq!(
             bus_zone(-50.0),
@@ -7402,6 +7941,8 @@ mod tests {
                 remaining: Some(12.0),
                 seconds: Some(15.0),
                 vocal_in: None,
+                loading: false,
+                armed: false,
                 actions: 0,
             }
             .ui(ui, eframe::egui::vec2(200.0, 68.0));
@@ -7426,6 +7967,8 @@ mod tests {
                 remaining: None,
                 seconds: Some(90.0),
                 vocal_in: None,
+                loading: false,
+                armed: false,
                 actions: 0,
             }
             .ui(ui, eframe::egui::vec2(200.0, 68.0));
@@ -7442,6 +7985,22 @@ mod tests {
         assert_eq!(super::clock(3725.0), "1:02:05");
         assert_eq!(super::clock(-3.0), "00:00");
     }
+}
+
+/// Zähler für das Log (#651), nur solange woa-streamd läuft: Die Status-Datei der letzten
+/// Sendung bleibt liegen und zählt nicht.
+fn stream_counters(status: &StreamStatus, now_unix: u64) -> Option<StreamCounters> {
+    status.is_running(now_unix).then(|| StreamCounters {
+        pid: status.pid,
+        reconnects: status.reconnects.into(),
+        bytes_dropped: status.bytes_dropped,
+        live_underruns: status.live_underruns.into(),
+        stalls: status.stalls.into(),
+        gaps: status.gaps.into(),
+        gap_ms: status.gap_ms,
+        gap_work_ms: status.gap_work_ms,
+        gap_free_mb: status.gap_free_mb,
+    })
 }
 
 /// Zeile unter „Auf Sendung“ zur lokalen Verbindung Oberfläche → woa-streamd und zu
@@ -7465,6 +8024,41 @@ pub fn link_line(feeder: Option<(bool, u32)>, status: Option<&StreamStatus>) -> 
 #[cfg(test)]
 mod link_line_tests {
     use super::*;
+
+    /// #651: die Zähler kommen aus dem Status eines laufenden woa-streamd, nie aus einem alten.
+    #[test]
+    fn stream_counters_only_from_a_running_daemon() {
+        let s = StreamStatus {
+            updated_unix: 100,
+            pid: 7,
+            connection: "verbunden".into(),
+            reconnects: 1,
+            bytes_dropped: 2,
+            live_underruns: 3,
+            stalls: 4,
+            gaps: 5,
+            gap_ms: 6,
+            gap_work_ms: 7,
+            gap_free_mb: Some(8),
+            ..StreamStatus::default()
+        };
+        let c = stream_counters(&s, 101).unwrap();
+        assert_eq!(
+            (
+                c.pid,
+                c.reconnects,
+                c.bytes_dropped,
+                c.live_underruns,
+                c.stalls
+            ),
+            (7, 1, 2, 3, 4)
+        );
+        assert_eq!(
+            (c.gaps, c.gap_ms, c.gap_work_ms, c.gap_free_mb),
+            (5, 6, 7, Some(8))
+        );
+        assert_eq!(stream_counters(&s, 1_000), None);
+    }
 
     #[test]
     fn link_line_shows_drop_reconnects_and_gaps() {
@@ -7521,7 +8115,7 @@ fn open_pfl_device(
             Ok((h, st))
         }
         Err(e) => {
-            tracing::warn!(error = %e, device = %id, "pfl output failed");
+            tracing::warn!(art = "radio.pfl_output_failed", error = %e, device = %id, "pfl output failed");
             Err(format!("Vorhören aus: Kopfhörer-Gerät geht nicht ({e})"))
         }
     }
@@ -8361,6 +8955,102 @@ mod design3_tests {
     }
 }
 
+/// Fertig geschriebener Stand: Revision und Uhrzeit plus gelesener Inhalt, oder Fehler.
+struct WriteDone {
+    revision: u64,
+    result: Result<(Option<SystemTime>, Option<RadioShow>), String>,
+}
+
+/// Ein Thread, der radio.json schreibt (sicher: Zwischendatei, fsync, umbenennen) und den
+/// geschriebenen Stand zurückliest, ohne das Fenster aufzuhalten. Höchstens ein Auftrag läuft.
+struct ShowWriter {
+    tx: std::sync::mpsc::Sender<(PathBuf, RadioShow, u64)>,
+    rx: std::sync::mpsc::Receiver<WriteDone>,
+    busy: bool,
+}
+
+impl ShowWriter {
+    fn spawn() -> Option<Self> {
+        let (tx, jobs) = std::sync::mpsc::channel::<(PathBuf, RadioShow, u64)>();
+        let (done, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("woa-radio-save".into())
+            .spawn(move || {
+                for (path, show, revision) in jobs {
+                    let result = show
+                        .save(&path)
+                        .map(|()| (mtime(&path), RadioShow::load(&path).ok()));
+                    if done.send(WriteDone { revision, result }).is_err() {
+                        return;
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => Some(Self {
+                tx,
+                rx,
+                busy: false,
+            }),
+            Err(e) => {
+                tracing::warn!(art = "radio.save_thread_failed", error = %e, "save thread failed");
+                None
+            }
+        }
+    }
+
+    fn send(&mut self, path: PathBuf, show: RadioShow, revision: u64) -> bool {
+        let ok = self.tx.send((path, show, revision)).is_ok();
+        self.busy = ok;
+        ok
+    }
+
+    /// Stellt den letzten Stand hinter die laufenden Aufträge und wartet höchstens `wait` auf
+    /// ihn. `None`: noch nicht geschrieben; der Thread holt es nach, solange WOA läuft.
+    fn send_last(&mut self, path: PathBuf, show: RadioShow, wait: Duration) -> Option<WriteDone> {
+        const LAST: u64 = u64::MAX;
+        if !self.send(path, show, LAST) {
+            return None;
+        }
+        let until = Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let d = self.rx.recv_timeout(left).ok()?;
+            if d.revision == LAST {
+                self.busy = false;
+                return Some(d);
+            }
+        }
+    }
+
+    fn take(&mut self, wait: Duration) -> Option<WriteDone> {
+        if !self.busy {
+            return None;
+        }
+        use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+        let gone = || WriteDone {
+            revision: 0,
+            result: Err("Speicher-Thread beendet".into()),
+        };
+        let r = if wait.is_zero() {
+            match self.rx.try_recv() {
+                Ok(d) => Some(d),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(gone()),
+            }
+        } else {
+            match self.rx.recv_timeout(wait) {
+                Ok(d) => Some(d),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => Some(gone()),
+            }
+        };
+        if r.is_some() {
+            self.busy = false;
+        }
+        r
+    }
+}
+
 /// #380: Einstellungen des Sendepults überleben Schließen und Neu-Öffnen.
 #[cfg(test)]
 mod save_380 {
@@ -8374,11 +9064,46 @@ mod save_380 {
         let desk = RadioDesk::headless(dir.path());
         desk.with(|c| c.set_stop_fade(true, 0.5));
         desk.with(|c| c.set_cart_duck(false));
+        desk.with(|c| c.set_carts_duck_carts(false));
         drop(desk);
         let s = RadioShow::load(&dir.path().join("radio.json")).unwrap();
         assert!(s.stop_fade, "Stopp blendet aus nicht gespeichert");
         assert!((s.stop_fade_seconds - 0.5).abs() < 1e-9);
         assert!(!s.cart_duck, "Ducking bei Carts nicht gespeichert");
+        assert!(!s.carts_duck_carts, "Carts gegen Carts nicht gespeichert");
+    }
+
+    /// Probesendung 23.12.2026: Der Moderator verlässt sich darauf, dass das eingestellte Pult
+    /// nach Neustart und Update gleich steht. Die Regler der Quellen waren vorher wieder auf 0 dB.
+    #[test]
+    fn source_faders_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        desk.set_level(Bus::Music, 3.0);
+        desk.set_level(Bus::Carts, 4.5);
+        desk.set_level(Bus::Decks, -2.0);
+        // Am Ende der Sendung zugezogen: kommt offen zurück, nicht stumm.
+        desk.set_level(Bus::Mic, woa_radio::mixer::LEVEL_MIN_DB);
+        desk.with(|c| c.set_phone_level(-6.0));
+        desk.with(|c| c.set_shuffle(true));
+        desk.with(|c| c.set_repeat(woa_radio::control::Repeat::All));
+        drop(desk);
+        let show = RadioShow::load(&dir.path().join("radio.json")).unwrap();
+        let desk = RadioDesk::headless_with(dir.path(), show);
+        assert_eq!(desk.level_db(Bus::Music), 3.0);
+        assert_eq!(desk.level_db(Bus::Carts), 4.5);
+        assert_eq!(desk.level_db(Bus::Decks), -2.0);
+        assert_eq!(desk.level_db(Bus::Mic), 0.0);
+        assert_eq!(desk.phone_db, -6.0);
+        // Der Control-Thread meldet seinen Stand erst nach dem ersten Takt.
+        let station = desk.station.as_ref().unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while !station.view().shuffle && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let view = station.view();
+        assert!(view.shuffle, "Zufall vergessen");
+        assert_eq!(view.repeat, woa_radio::control::Repeat::All);
     }
 
     /// Nur die Uhrzeit der Datei ändert sich (Windows, Virenscanner), der Inhalt ist unserer:
@@ -8401,6 +9126,124 @@ mod save_380 {
         other.save(&path).unwrap();
         desk.known_mtime = Some(SystemTime::UNIX_EPOCH);
         assert!(desk.foreign_change());
+    }
+
+    fn on_disk(dir: &Path) -> f64 {
+        RadioShow::load(&dir.join("radio.json")).map_or(-1.0, |s| s.crossfade_seconds)
+    }
+
+    /// Taktet das Pult, bis `done`; der Speicher-Takt selbst schreibt, niemand ruft `flush`.
+    fn tick_until(desk: &mut RadioDesk, what: &str, mut done: impl FnMut(&mut RadioDesk) -> bool) {
+        let t0 = Instant::now();
+        while !done(desk) {
+            assert!(t0.elapsed().as_secs() < 30, "{what}: kam nie");
+            desk.tick(false);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Der Takt speichert im Hintergrund, und das eigene Schreiben gilt nicht als fremd.
+    #[test]
+    fn background_save_reaches_the_disk_and_stays_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        for v in [4.0, 5.0] {
+            desk.with(move |c| c.set_crossfade(v));
+            tick_until(&mut desk, "speichern", |d| {
+                on_disk(dir.path()) == v && d.saved_revision == d.view.revision
+            });
+            assert!(!desk.foreign_change());
+            assert!(desk.save_error().is_none());
+        }
+        let show = desk
+            .station
+            .as_ref()
+            .unwrap()
+            .show_synced(Duration::from_secs(5));
+        assert_eq!(show.crossfade_seconds, 5.0, "eigener Stand kam zurück");
+    }
+
+    /// Schließen, während ein Schreiben läuft: am Ende steht der neueste Stand auf der Platte.
+    #[test]
+    fn drop_during_a_background_write_keeps_the_newest_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        desk.with(|c| c.set_crossfade(4.0));
+        desk.station
+            .as_ref()
+            .unwrap()
+            .show_synced(Duration::from_secs(5));
+        desk.save_in_background();
+        desk.with(|c| c.set_crossfade(7.0));
+        drop(desk);
+        assert_eq!(on_disk(dir.path()), 7.0);
+    }
+
+    /// Das Laufwerk hängt beim Schließen: Der neueste Stand wartet in derselben Schlange und
+    /// gewinnt, der ältere Auftrag überschreibt ihn nicht.
+    #[test]
+    fn hanging_drive_still_ends_with_the_newest_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        let (tx, jobs) = std::sync::mpsc::channel::<(PathBuf, RadioShow, u64)>();
+        let (_done, rx) = std::sync::mpsc::channel();
+        desk.writer = Some(ShowWriter {
+            tx,
+            rx,
+            busy: false,
+        });
+        desk.with(|c| c.set_crossfade(4.0));
+        desk.station
+            .as_ref()
+            .unwrap()
+            .show_synced(Duration::from_secs(5));
+        desk.save_in_background();
+        desk.with(|c| c.set_crossfade(7.0));
+        desk.flush_within(Duration::from_millis(20));
+        assert!(!desk.radio_path.exists(), "nichts am Schreiber vorbei");
+        // Das Laufwerk antwortet wieder: Aufträge in ihrer Reihenfolge.
+        for (path, show, _) in jobs.try_iter() {
+            show.save(&path).unwrap();
+        }
+        assert_eq!(on_disk(dir.path()), 7.0);
+        desk.writer = None;
+    }
+
+    /// Eine fremd geänderte, unlesbare radio.json verwirft die eigene Änderung nicht; bleibt
+    /// sie unlesbar, schreibt WOA seinen Stand.
+    #[test]
+    fn unreadable_foreign_file_does_not_drop_our_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        desk.with(|c| c.set_crossfade(4.0));
+        tick_until(&mut desk, "speichern", |d| {
+            on_disk(dir.path()) == 4.0 && d.saved_revision == d.view.revision
+        });
+        std::fs::write(dir.path().join("radio.json"), "{ halb").unwrap();
+        desk.known_mtime = Some(SystemTime::UNIX_EPOCH);
+        desk.with(|c| c.set_crossfade(8.0));
+        tick_until(&mut desk, "reparieren", |_| on_disk(dir.path()) == 8.0);
+    }
+
+    /// Eine lesbare fremde Änderung (build_playlist) wird übernommen.
+    #[test]
+    fn readable_foreign_file_is_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        desk.with(|c| c.set_crossfade(4.0));
+        tick_until(&mut desk, "speichern", |d| {
+            on_disk(dir.path()) == 4.0 && d.saved_revision == d.view.revision
+        });
+        let path = dir.path().join("radio.json");
+        let mut other = RadioShow::load(&path).unwrap();
+        other.crossfade_seconds = 9.0;
+        other.save(&path).unwrap();
+        desk.known_mtime = Some(SystemTime::UNIX_EPOCH);
+        tick_until(&mut desk, "übernehmen", |d| {
+            d.station
+                .as_ref()
+                .is_some_and(|s| s.show().crossfade_seconds == 9.0)
+        });
     }
 
     /// Fehler beim Schreiben bleiben sichtbar und werden nicht als gespeichert gezählt.
@@ -8647,5 +9490,53 @@ mod input_watch_605 {
         desk.watch_inputs(t0 + Duration::from_secs(1));
         assert!(!desk.pult_lost());
         assert_eq!(desk.error.as_deref(), Some("Fremd"));
+    }
+
+    /// #647: Banner und Meldungszeile gehen als Code raus, der Zustand als Zahlen.
+    #[test]
+    fn banner_and_notices_upload_codes_and_state_numbers() {
+        use tracing_subscriber::layer::SubscriberExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        let (layer, cap) = woa_telemetry::capture_layer();
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            desk.fail(codes::MSG_DROP_FAILED, "geheim.wav nicht erkannt".into());
+            desk.save_error = Some("geheim.json".into());
+            desk.log_new_notices();
+            desk.log_new_notices();
+        });
+        let ev = cap.drain();
+        let arts: Vec<_> = ev.iter().map(|e| (e.art(), e.wert())).collect();
+        assert_eq!(
+            arts,
+            [(codes::MSG_DROP_FAILED, 1), (codes::NOTICE_SAVE, 1)],
+            "je einmal beim Erscheinen"
+        );
+        assert!(!serde_json::to_string(&ev).unwrap().contains("geheim"));
+
+        desk.messages_peak = 3;
+        let m = desk.state_metrics();
+        for (art, wert) in [
+            ("radio.onair", 0),
+            ("radio.playlist.len", 0),
+            ("radio.playlist.running", 0),
+            ("radio.voice.check_count", 0),
+            ("radio.messages_visible", 3),
+        ] {
+            assert!(m.contains(&(art, wert)), "{art}: {m:?}");
+        }
+        assert!(
+            desk.state_metrics()
+                .contains(&("radio.messages_visible", 0))
+        );
+    }
+
+    /// #642: `RadioDesk::open` läuft im Oberflächen-Thread und darf dort keine Carts und
+    /// Decks dekodieren (13 s Stillstand beim Start).
+    #[test]
+    fn opening_the_desk_does_not_decode_on_the_ui_thread() {
+        let src = include_str!("radio.rs");
+        let loading = concat!("Controller::new(", "show,");
+        assert!(!src.contains(loading), "nimm `Controller::new_deferred`");
     }
 }

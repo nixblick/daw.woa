@@ -44,6 +44,13 @@ pub fn bar_color(color: Color32) -> Color32 {
 
 /// Höhe des Farbbalkens.
 pub const BAR_H: f32 = 5.0;
+/// Höhe eines Pads im Pult.
+pub const PAD_H: f32 = 46.0;
+/// Symbole des Aufrufers oben rechts: Breite, Höhe und Abstand zum oberen Rand. Darunter bleibt
+/// auf [`PAD_H`] genau Platz für die Restzeit.
+pub const ICON_W: f32 = 24.0;
+pub const ICON_H: f32 = 20.0;
+pub const ICON_TOP: f32 = 2.0;
 
 /// Höhe der großen Nummer: fast so hoch wie das Pad.
 pub fn number_size(pad_height: f32) -> f32 {
@@ -81,6 +88,10 @@ pub struct CartPad<'a> {
     pub seconds: Option<f64>,
     /// Sekunden bis zum Gesang, solange das Pad läuft und der Gesang noch kommt (#299).
     pub vocal_in: Option<f64>,
+    /// Belegt, aber noch nicht geladen: statt der Dauer steht „lädt …“ (#655).
+    pub loading: bool,
+    /// Gedrückt: startet von selbst, sobald die Datei da ist.
+    pub armed: bool,
     /// Zahl der Symbole (je 24 px), die der Aufrufer oben rechts über das Pad legt
     /// (Fade, Vorhören). Die Ecke bleibt dann frei: keine Taste, keine LED, Titel kürzer (#388).
     pub actions: usize,
@@ -152,29 +163,41 @@ impl CartPad<'_> {
         let num_pos = egui::pos2(rect.left() + 8.0, body_mid - number.size().y / 2.0);
         let text_left = num_pos.x + number.size().x + 8.0;
         p.galley(num_pos, number, ink);
-        // Platz für die Symbole des Aufrufers oben rechts (#388): 24 px je Symbol, 2 px Abstand.
+        // Platz für die Symbole des Aufrufers oben rechts (#388): [`ICON_W`] je Symbol, 2 px Abstand.
         let corner = rect.right() - 4.0 - 26.0 * self.actions as f32;
+        let mut time_left = rect.right() - 8.0;
         let mut text_right = (rect.right() - 18.0).min(corner - 4.0);
         let count = self
             .remaining
             .filter(|_| state == PadState::Playing)
             .map(countdown);
-        let total = self
-            .seconds
-            .filter(|_| state == PadState::Ready)
-            .map(duration);
+        let total = if self.loading && state == PadState::Ready {
+            Some(
+                if self.armed {
+                    "gleich …"
+                } else {
+                    "lädt …"
+                }
+                .to_string(),
+            )
+        } else {
+            self.seconds
+                .filter(|_| state == PadState::Ready)
+                .map(duration)
+        };
         if let Some((t, size, c)) = count
             .as_ref()
-            .map(|t| (t, 15.0, accent))
+            .map(|t| (t, if self.actions > 0 { 14.0 } else { 15.0 }, accent))
             .or(total.as_ref().map(|t| (t, 12.0, theme::text_dim())))
         {
             let g = p.layout_no_wrap(t.clone(), egui::FontId::monospace(size), c);
             let at = egui::pos2(
                 rect.right() - 8.0 - g.size().x,
-                // Unter den Symbolen oben rechts 3 px tiefer, damit nichts übereinander liegt.
-                rect.bottom() - BAR_H - if self.actions > 0 { 2.0 } else { 5.0 } - g.size().y,
+                // Unter den Symbolen oben rechts 5 px tiefer, damit nichts übereinander liegt.
+                rect.bottom() - BAR_H - if self.actions > 0 { 0.0 } else { 5.0 } - g.size().y,
             );
-            text_right = text_right.min(at.x - 6.0);
+            time_left = at.x - 6.0;
+            text_right = text_right.min(time_left);
             p.galley(at, g, c);
         }
         // Zeit bis zum Gesang (#299) links unten über dem Balken, in `accent-2`.
@@ -183,15 +206,34 @@ impl CartPad<'_> {
             .filter(|_| state == PadState::Playing)
             .map(crate::vocal_ui::vocal_in_text);
         if let Some(t) = &vocal {
-            let g = p.layout_no_wrap(t.clone(), egui::FontId::monospace(11.0), theme::accent_2());
-            let at = egui::pos2(text_left, rect.bottom() - BAR_H - 4.0 - g.size().y);
+            let line =
+                |t: String| p.layout_no_wrap(t, egui::FontId::monospace(11.0), theme::accent_2());
+            let mut g = line(t.clone());
+            if g.size().x > time_left - text_left {
+                // Schmales Pad: nur die Sekunden, sonst liegt der Text über der Restzeit.
+                g = line(format!("Ges. {:.0} s", self.vocal_in.unwrap_or(0.0).ceil()));
+            }
+            let at = egui::pos2(text_left, rect.bottom() - BAR_H - 1.0 - g.size().y);
             p.with_clip_rect(rect.shrink(2.0))
                 .galley(at, g, theme::accent_2());
         }
         let shown = self.title.unwrap_or("leer");
         let upper = shown.to_uppercase();
-        let title = p.layout_job(title_job(&upper, text_right - text_left, ink));
-        let title_pos = egui::pos2(text_left, body_mid - title.size().y / 2.0);
+        let mut job = title_job(&upper, text_right - text_left, ink);
+        // Unter dem Titel steht die Zeit bis zum Gesang: eine Zeile, oben im Pad.
+        if vocal.is_some() {
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+        }
+        let title = p.layout_job(job);
+        let title_pos = egui::pos2(
+            text_left,
+            if vocal.is_some() {
+                rect.top() + 4.0
+            } else {
+                body_mid - title.size().y / 2.0
+            },
+        );
         p.with_clip_rect(rect.shrink(2.0))
             .galley(title_pos, title, ink);
         if self.actions == 0 && (self.capturing || self.key.is_some()) {
@@ -282,7 +324,7 @@ mod tests {
         for actions in [1usize, 2] {
             let ctx = egui::Context::default();
             theme::install_fonts(&ctx);
-            let size = egui::vec2(220.0, 52.0);
+            let size = egui::vec2(220.0, PAD_H);
             let mut drawn = Vec::new();
             for _ in 0..3 {
                 let out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -296,6 +338,8 @@ mod tests {
                         remaining: Some(10.0),
                         seconds: Some(15.0),
                         vocal_in: None,
+                        loading: false,
+                        armed: false,
                         actions,
                     }
                     .ui(ui, size);
@@ -311,7 +355,7 @@ mod tests {
                 .expect("Pad-Fläche");
             let corner = Rect::from_min_max(
                 egui::pos2(pad.right() - 4.0 - 26.0 * actions as f32, pad.top()),
-                egui::pos2(pad.right(), pad.top() + 28.0),
+                egui::pos2(pad.right(), pad.top() + ICON_TOP + ICON_H),
             );
             for c in &drawn {
                 let hit = match &c.shape {

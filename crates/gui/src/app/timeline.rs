@@ -1082,15 +1082,19 @@ impl WoaApp {
                 )
             }),
             // Ohne Wiedergabe-Engine (Tests): Datei direkt lesen, sample-genau.
-            (Some(file), None) => woa_engine::clip::load_wav_mono(&file, 48_000)
+            (Some(file), None) => woa_engine::clip::load_clip_audio(&file, 48_000)
                 .ok()
                 .map(|s| {
                     let per_beat = 48_000.0 * 60.0 / c.source_bpm(tempo);
-                    let a = ((c.offset_beats * per_beat) as usize).min(s.len());
+                    let a = ((c.offset_beats * per_beat) as usize).min(s.left.len());
                     let b = (((c.offset_beats + c.source_length_beats()) * per_beat).ceil()
                         as usize)
-                        .clamp(a, s.len());
-                    s[a..b].iter().fold(0.0f32, |m, v| m.max(v.abs()))
+                        .clamp(a, s.left.len());
+                    let right = s.right.as_deref().map_or(&[][..], |r| &r[a..b]);
+                    s.left[a..b]
+                        .iter()
+                        .chain(right)
+                        .fold(0.0f32, |m, v| m.max(v.abs()))
                 }),
             _ => None,
         };
@@ -1848,6 +1852,23 @@ impl WoaApp {
                     self.save_config();
                 }
             }
+            S::AirLog => {
+                let mut on = self.config.stream.air_log;
+                if crate::radio::toggle(ui, &mut on, "Sendeprotokoll führen").changed() {
+                    self.config.stream.air_log = on;
+                    self.save_config();
+                }
+                if ui.button("Ansehen").clicked() {
+                    self.sendeprotokoll.open = true;
+                }
+            }
+            S::Meldehilfe => {
+                let mut on = self.config.meldehilfe;
+                if crate::radio::toggle(ui, &mut on, "Hilfe zur Meldung").changed() {
+                    self.config.meldehilfe = on;
+                    self.save_config();
+                }
+            }
             S::CheckUpdates => {
                 if ui
                     .add_enabled(!self.update.busy(), egui::Button::new("Jetzt suchen"))
@@ -1918,6 +1939,7 @@ impl WoaApp {
             S::Crossfade
             | S::Ducking
             | S::CartDuck
+            | S::CartsDuckCarts
             | S::StopFade
             | S::FadeLength
             | S::DuckTimes
@@ -1928,6 +1950,7 @@ impl WoaApp {
                     S::Crossfade => Rack::Crossfade,
                     S::Ducking => Rack::Ducking,
                     S::CartDuck => Rack::CartDuck,
+                    S::CartsDuckCarts => Rack::CartsDuckCarts,
                     S::StopFade => Rack::StopFade,
                     S::FadeLength => Rack::FadeLength,
                     S::DuckTimes => Rack::DuckTimes,

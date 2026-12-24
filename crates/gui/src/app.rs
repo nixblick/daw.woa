@@ -300,6 +300,10 @@ pub struct WoaApp {
     about_open: bool,
     /// Misst langsame Frames und Hänger für die Telemetrie (nur Dauer).
     frame_watch: woa_telemetry::FrameWatch,
+    /// `WARN audio xrun` je Ausgang höchstens alle 10 s (#582).
+    xrun_gates: std::collections::HashMap<&'static str, crate::xrun::XrunGate>,
+    /// Zählerstand je Ausgang bei der letzten `audio summary` (#582).
+    audio_prev: std::collections::HashMap<&'static str, woa_engine::load::LoadSnapshot>,
     protokoll: crate::protokoll::ProtokollWindow,
     /// Fenster Einstellungen (Fassung 7: Bereiche, Filter).
     settings: crate::settings::SettingsWindow,
@@ -314,6 +318,7 @@ pub struct WoaApp {
     fragen: crate::fragen::FragenWindow,
     abnahme: crate::abnahme::AbnahmeWindow,
     hoerer: crate::hoerer::HoererWindow,
+    sendeprotokoll: crate::sendeprotokoll::SendeprotokollWindow,
     hoerer_peak: crate::hoerer::SessionPeak,
     hoerer_chip: crate::hoerer::ChipStand,
     /// Fotomodus (`WOA_SCREENSHOT=datei.png`): Zielpfad und gezählte Bilder.
@@ -668,6 +673,8 @@ impl WoaApp {
             themed: None,
             about_open: false,
             frame_watch: woa_telemetry::FrameWatch::new(),
+            xrun_gates: Default::default(),
+            audio_prev: Default::default(),
             protokoll: Default::default(),
             settings: Default::default(),
             service_keys: Default::default(),
@@ -677,6 +684,7 @@ impl WoaApp {
             fragen: Default::default(),
             abnahme: Default::default(),
             hoerer: Default::default(),
+            sendeprotokoll: Default::default(),
             hoerer_peak: Default::default(),
             hoerer_chip: Default::default(),
             party: crate::party::PartyView::with_panels(config.party_panels)
@@ -950,7 +958,10 @@ impl WoaApp {
             return;
         };
         tracing::info!(server = %applied.config.label(), "stream settings applied");
+        // Der Entwurf des Fensters ist älter als eine Änderung in den Einstellungen.
+        let air_log = self.config.stream.air_log;
         self.config.stream = applied.config;
+        self.config.stream.air_log = air_log;
         if let Some(neu) = applied.neues_kennwort {
             if neu.is_empty() {
                 if let Err(e) = woa_stream::kennwort::clear(&self.data_dir) {
@@ -1355,6 +1366,7 @@ impl WoaApp {
 
     fn ensure_radio(&mut self) {
         if self.radio.is_none() {
+            let _action = woa_telemetry::action("Sendemixer öffnen");
             let path = self.data_dir.join(woa_radio::RADIO_FILE);
             self.radio = Some(RadioDesk::open(
                 path,
@@ -1943,7 +1955,11 @@ impl WoaApp {
         metric("project.dirty", u64::from(self.state.session().is_dirty()));
         metric("ui.zoom_pct", (self.zoom * 100.0) as u64);
         metric("player.open", u64::from(self.player.is_some()));
-        if let Some(r) = &self.radio {
+        self.audio_summary();
+        if let Some(r) = &mut self.radio {
+            for (art, wert) in r.state_metrics() {
+                metric(art, wert);
+            }
             metric("radio.underruns_total", r.underruns());
             metric("radio.link_faults_total", r.link_faults());
             metric("radio.pult_faults_total", r.pult_faults());
@@ -1952,8 +1968,87 @@ impl WoaApp {
     }
 }
 
+impl WoaApp {
+    /// `audio summary` je Ausgang mit Callbacks seit der letzten Zeile (#582): Aussetzer,
+    /// Callback-Last in Prozent der Pufferzeit (Mittel und Spitze), Puffer, Rate, Gerät.
+    fn audio_summary(&mut self) {
+        use woa_engine::load::pct;
+        let (mut xruns_all, mut avg_top, mut max_top) = (0u64, 0u64, 0u64);
+        for o in woa_engine::load::outputs() {
+            let s = o.load.snapshot();
+            let max = o.load.take_max();
+            let prev = self.audio_prev.insert(o.label, s).unwrap_or_default();
+            let callbacks = s.callbacks.saturating_sub(prev.callbacks);
+            if callbacks == 0 {
+                continue;
+            }
+            let xruns = s.xruns().saturating_sub(prev.xruns());
+            let avg = s.avg_permille_since(&prev);
+            xruns_all += xruns;
+            avg_top = avg_top.max(avg);
+            max_top = max_top.max(max);
+            tracing::info!(
+                output = o.label,
+                xruns,
+                xruns_total = s.xruns(),
+                late = s.late.saturating_sub(prev.late),
+                driver = s.driver.saturating_sub(prev.driver),
+                cb_avg_pct = pct(avg),
+                cb_max_pct = pct(max),
+                buffer_frames = s.frames,
+                rate = s.rate,
+                device = %o.device,
+                callbacks,
+                "audio summary"
+            );
+        }
+        woa_telemetry::metric("audio.xruns", xruns_all);
+        woa_telemetry::metric("audio.cb_avg_pct", avg_top / 10);
+        woa_telemetry::metric("audio.cb_max_pct", max_top / 10);
+    }
+
+    /// Neue Aussetzer je Ausgang (#582): `WARN audio xrun` sofort, danach höchstens alle
+    /// 10 s, mit Abspielposition in Beats (Player) und aktiven Spuren und Inserts.
+    fn audio_watch(&mut self) {
+        let now = Instant::now();
+        for o in woa_engine::load::outputs() {
+            let s = o.load.snapshot();
+            let gate = self
+                .xrun_gates
+                .entry(o.label)
+                .or_insert_with(|| crate::xrun::XrunGate::starting_at(s.xruns()));
+            let Some(new) = gate.due(s.xruns(), now) else {
+                continue;
+            };
+            let project = self.state.project();
+            let (tracks, inserts) = crate::xrun::active_counts(project);
+            let player = self.player.as_ref().filter(|_| o.label == "player");
+            let beat = player.map(|p| p.position_beats(project.tempo_bpm));
+            tracing::warn!(
+                art = "audio.xrun",
+                wert = new,
+                output = o.label,
+                xruns_total = s.xruns(),
+                late = s.late,
+                driver = s.driver,
+                beat = ?beat.map(|b| (b * 100.0).round() / 100.0),
+                playing = player.is_some_and(Player::is_playing),
+                tracks,
+                inserts,
+                cb_max_pct = woa_engine::load::pct(s.max_permille),
+                buffer_frames = s.frames,
+                rate = s.rate,
+                device = %o.device,
+                "audio xrun"
+            );
+        }
+    }
+}
+
 impl eframe::App for WoaApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Auch hier kann der UI-Thread hängen (KI-Werkzeuge, Graph, Laden), #583.
+        let _busy = self.frame_watch.busy();
         self.late_start_tick(ctx);
         // #441: Esc gehört zuerst dem obersten Fenster bzw. der offenen Frage.
         crate::esc::beginn(ctx);
@@ -1991,6 +2086,7 @@ impl eframe::App for WoaApp {
         }
         let player_active = self.player.as_ref().is_some_and(Player::is_active);
         if let Some(r) = self.radio.as_mut() {
+            r.set_air_log(self.config.stream.air_log);
             r.tick(player_active);
             if let Some(dir) = r.take_wish_choice() {
                 self.config.wish_folder = Some(dir);
@@ -2121,6 +2217,7 @@ impl eframe::App for WoaApp {
         }
         self.drain_probes(ctx);
         self.stop_at_audio_end();
+        self.audio_watch();
         self.drain_live_peaks();
         // Schreibfehler (z. B. Platte voll) sofort melden, nicht erst beim Stopp.
         if self.takes.iter().any(|(_, t)| t.failed()) {
@@ -2160,6 +2257,20 @@ impl eframe::App for WoaApp {
             .show(&ctx, &crate::protokoll::log_dir(&self.data_dir));
         self.hoerer
             .show(&ctx, &self.config.hoerer_url, self.photo.is_some());
+        let stand = crate::sendeprotokoll::Stand {
+            enabled: self.config.stream.air_log,
+            on_air: self
+                .radio
+                .as_ref()
+                .is_some_and(|r| r.is_broadcasting() || r.stream_running()),
+            meldehilfe: self.config.meldehilfe,
+            photo: self.photo.is_some(),
+        };
+        self.sendeprotokoll.show(&ctx, &self.data_dir, stand);
+        if self.sendeprotokoll.take_settings_request() {
+            self.settings
+                .goto(crate::settings::SettingId::AirLog, self.now);
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             if self.settings.open {
                 self.settings.open = false;
@@ -3805,11 +3916,18 @@ mod nacharbeit_tests {
     /// #441/#408: Esc in „Projekt speichern?“ beim Beenden heißt Abbrechen, in jeder Ansicht.
     #[test]
     fn escape_cancels_exit_question_in_every_view() {
-        for mode in [Mode::Produzent, Mode::Radio, Mode::Party] {
+        let modes = [Mode::Produzent, Mode::Radio, Mode::Party];
+        for (mode, dirty) in modes.into_iter().flat_map(|m| [(m, true), (m, false)]) {
             let mut rig = Rig::new(mode);
+            if dirty {
+                rig.app.state.add_track();
+            }
+            assert_eq!(rig.app.state.session().is_dirty(), dirty);
+            // Ohne Änderung fragt WOA nur wegen einer laufenden Sendung.
             assert!(!rig.app.exit.request(crate::exit::ExitReason::Quit, true));
             rig.step(Vec::new());
-            assert!(rig.any(|l| l == "Nicht speichern"), "{mode:?}: Frage fehlt");
+            assert_eq!(rig.any(|l| l == "Nicht speichern"), dirty, "{mode:?}");
+            assert_eq!(rig.any(|l| l == "Trotzdem beenden"), !dirty, "{mode:?}");
             rig.step(vec![esc()]);
             assert!(
                 rig.app.exit.asking().is_none(),

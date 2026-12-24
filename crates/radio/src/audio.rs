@@ -37,6 +37,21 @@ pub fn is_supported(path: &Path) -> bool {
     is_readable(path)
 }
 
+thread_local! {
+    static LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Dieser Thread wartet auf Helfer, die für ihn lesen: zählt wie selbst gelesen.
+pub(crate) fn note_load() {
+    LOADS.with(|n| n.set(n.get() + 1));
+}
+
+/// So viele Dateien hat dieser Thread selbst gelesen. Der Control-Thread soll das im Betrieb
+/// nur bei winzigen Jingles tun: Solange er liest, warten alle Tasten (Moderator 22.12.2026).
+pub fn loads_on_this_thread() -> u64 {
+    LOADS.with(std::cell::Cell::get)
+}
+
 /// Dateiname ohne Ordner (Meldungen und Telemetrie tragen nie den vollen Pfad).
 fn short_name(path: &Path) -> String {
     path.file_name()
@@ -55,16 +70,19 @@ pub fn unsupported(path: &Path) -> String {
 /// Liest jede lesbare Audiodatei als Stereo in `rate` (mono wird verdoppelt, mehr als zwei
 /// Kanäle: die ersten beiden; Rate linear umgerechnet). Nie im Audio-Thread aufrufen.
 ///
+/// Zählt je Thread mit ([`loads_on_this_thread`]).
+///
 /// Scheitert das Laden, steht der Grund in der Meldung („Name.mp3: Grund“) und im Log
 /// (`track decode failed` mit Endung, Größe und Fehlertext, ohne Pfad; #599).
 #[tracing::instrument(level = "info", skip_all, name = "audio_load")]
 pub fn load_stereo(path: &Path, rate: u32) -> Result<Stereo, String> {
+    note_load();
     load_stereo_inner(path, rate).inspect_err(|e| {
         let ext = path
             .extension()
             .map_or_else(String::new, |x| x.to_string_lossy().to_ascii_lowercase());
         let bytes = std::fs::metadata(path).ok().map(|m| m.len());
-        tracing::warn!(ext = %ext, bytes = ?bytes, error = %e, "track decode failed");
+        tracing::warn!(art = "radio.decode_failed", ext = %ext, bytes = ?bytes, error = %e, "track decode failed");
     })
 }
 
@@ -76,13 +94,40 @@ fn load_stereo_inner(path: &Path, rate: u32) -> Result<Stereo, String> {
         return Err(format!("{}: Abtastrate außerhalb", short_name(path)));
     }
     let d = decode_file(path).map_err(|e| format!("{}: {e}", short_name(path)))?;
-    let (left, right) = d.stereo();
-    if d.rate == rate || left.is_empty() {
+    let from = d.rate;
+    // Speicher sparen (Review 22.12.2026): Datei verbrauchen, umrechnen und das Original gleich
+    // freigeben. Beide Kanäle zugleich: Darauf wartet jemand (Moderator 22.12.2026).
+    let (left, right) = d.into_stereo();
+    if from == rate || left.is_empty() {
         return Ok(Stereo { left, right });
     }
-    Ok(Stereo {
-        left: resample(&left, d.rate, rate),
-        right: resample(&right, d.rate, rate),
+    if left.len() > LONG_FRAMES {
+        // Langer Mix: nacheinander, sonst lägen vier große Puffer zugleich im Speicher.
+        let l = resample(&left, from, rate);
+        drop(left);
+        let right = resample(&right, from, rate);
+        return Ok(Stereo { left: l, right });
+    }
+    let (left, right) = both(
+        move || resample(&left, from, rate),
+        move || resample(&right, from, rate),
+    );
+    Ok(Stereo { left, right })
+}
+
+/// Ab hier (rund 10 Minuten) zählt beim Umrechnen der Speicher mehr als die Zeit.
+const LONG_FRAMES: usize = 48_000 * 600;
+
+/// Rechnet `a` und `b` gleichzeitig (`a` in einem Helfer). Ein Absturz in `a` geht an den
+/// Aufrufer weiter, wie ohne Helfer.
+fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
+    std::thread::scope(|sc| {
+        let a = sc.spawn(a);
+        let b = b();
+        match a.join() {
+            Ok(a) => (a, b),
+            Err(e) => std::panic::resume_unwind(e),
+        }
     })
 }
 
@@ -102,23 +147,36 @@ pub struct Measured {
     pub auto_cues: crate::cues::Cues,
     /// Geschätzter erster Gesangseinsatz in Sekunden (#299), `None` = keiner erkennbar.
     pub vocal: Option<f64>,
+    /// Warum es keinen Gesangseinsatz gibt (für das Protokoll).
+    pub vocal_skip: Option<woa_dsp::analysis::vocal::VocalSkip>,
 }
 
 /// Misst integrierte Lautheit, Spitze und Länge und schlägt Cue-Punkte vor.
 pub fn measure(s: &Stereo, rate: u32) -> Measured {
-    let peak = s
-        .left
-        .iter()
-        .chain(&s.right)
-        .fold(0.0f32, |m, v| m.max(v.abs()));
+    let level = || {
+        let peak = s
+            .left
+            .iter()
+            .chain(&s.right)
+            .fold(0.0f32, |m, v| m.max(v.abs()));
+        (peak, integrated_lufs(&s.left, &s.right, rate))
+    };
+    let vocal = || woa_dsp::analysis::vocal::estimate_vocal_start(&s.left, &s.right, rate);
+    let ((peak, lufs), (vocal, auto_cues)) = both(level, || {
+        both(vocal, || suggest_cues(&s.left, &s.right, rate))
+    });
     Measured {
-        lufs: integrated_lufs(&s.left, &s.right, rate),
+        lufs,
         peak_db: (peak > 0.0).then(|| 20.0 * f64::from(peak).log10()),
         seconds: s.frames() as f64 / f64::from(rate.max(1)),
-        auto_cues: suggest_cues(&s.left, &s.right, rate),
-        vocal: woa_dsp::analysis::vocal::detect_vocal_start(&s.left, &s.right, rate),
+        auto_cues,
+        vocal: vocal.ok(),
+        vocal_skip: vocal.err(),
     }
 }
+
+/// Rate für Messungen außerhalb des Mixers (Cue-Editor), so fein wie im Sendeablauf.
+pub const ESTIMATE_RATE: u32 = 48_000;
 
 /// Cue-Vorschlag für einen Titel (Stille vorn und hinten, Beginn des Ausklangs).
 pub fn suggest_cues(left: &[f32], right: &[f32], rate: u32) -> crate::cues::Cues {

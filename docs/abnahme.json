@@ -1274,6 +1274,270 @@
       "tun": "Radio › Sendung › Erweitert: „Ordner wählen …“ klicken, einen Ordner mit Musik wählen, Einstellungen speichern. Danach (mit leerer Notfall-Playlist, vorher) auf Sendung gehen und auf einen Hinweis „Notfall-Playlist leer“ achten.",
       "erwartet": "Neben dem Knopf stehen Ordner und Zahl der Titel; nach dem Speichern bleibt der Ordner erhalten. Bei leerer Notfall-Playlist erscheint beim Gehen auf Sendung der Hinweis, dass bei Ausfall Stille gesendet wird.",
       "version": "0.42.31"
+    },
+    {
+      "id": "audio-xrun-log",
+      "ansicht": "Produzent",
+      "titel": "Aussetzer im Log und per KI lesbar (#582)",
+      "tun": "Ein Projekt mit vielen Spuren und Effekten abspielen, nebenher eine schwere Last erzeugen (z. B. mehrere große Programme starten), bis es knackst. Danach Entwickler › Protokoll öffnen. Optional den KI-Assistenten per MCP `engine_status` abfragen lassen.",
+      "erwartet": "Beim Knacksen steht im Protokoll „audio xrun“ mit Ausgang „player“, Abspielposition (beat), Spuren und Inserts, höchstens alle 10 s. Spätestens nach 2 min steht „audio summary“ mit xruns größer 0, cb_avg_pct, cb_max_pct, Puffer, Rate und Gerät. `engine_status` nennt dieselben Zahlen.",
+      "version": "0.42.53"
+    },
+    {
+      "id": "sendeprotokoll-mitschreiben",
+      "ansicht": "Radio",
+      "titel": "Sendeprotokoll schreibt mit, was auf Sendung läuft (#633)",
+      "tun": "Auf Sendung gehen. Zwei Titel der Playlist mit Überblendung spielen, dazwischen ein Cart drücken (länger als 2 s) und einen Titel nur kurz antippen (unter 2 s). Dann Ansicht › Sendeprotokoll öffnen.",
+      "erwartet": "Je gespieltem Titel und für das Cart steht eine Zeile mit Beginn, Dauer, Titel, Interpret und Quelle (Playlist, Cart 1 …), der angetippte Titel fehlt. Die Dauer des laufenden Titels wächst etwa alle 10 s. Hörer steht da, sobald der Server Zahlen liefert. Ohne „Auf Sendung“ kommt keine Zeile dazu.",
+      "version": "0.42.56"
+    },
+    {
+      "id": "sendeprotokoll-csv",
+      "ansicht": "Radio",
+      "titel": "Sendeprotokoll als CSV speichern (#633)",
+      "tun": "Im Fenster Sendeprotokoll den Zeitraum „Dieses Quartal“ wählen und „Als CSV speichern …“ drücken. Die Datei in der Tabellenkalkulation öffnen.",
+      "erwartet": "Der Dialog startet im Ordner Sendungen mit dem Namen „Sendeprotokoll 2026-Q4.csv“. Die Datei öffnet mit sauberen Spalten und Umlauten (Datum, Uhrzeit, Dauer, Sekunden, Titel, Interpret, Album, Jahr, Komponist, Label, ISRC, Quelle, Hörer Schnitt, Hörer Spitze); darunter stehen gespielte und verschiedene Titel, Spielzeit und Hörer im Schnitt.",
+      "version": "0.42.56"
+    },
+    {
+      "id": "sendeprotokoll-notfall",
+      "ansicht": "Radio",
+      "titel": "Notfall-Playlist steht im Sendeprotokoll (#633)",
+      "tun": "Mit eingerichteter Notfall-Playlist auf Sendung gehen, WOA schließen (die Sendung läuft weiter), zwei Minuten warten, WOA wieder starten und Ansicht › Sendeprotokoll öffnen.",
+      "erwartet": "Nach wenigen Sekunden stehen die Titel der Notfall-Playlist mit Quelle „Notfall“ und ihrer Dauer im Protokoll; mehrfaches Öffnen verdoppelt sie nicht.",
+      "version": "0.42.56"
+    },
+    {
+      "id": "sendeprotokoll-party",
+      "ansicht": "Party DJ",
+      "titel": "Sendeprotokoll zählt nur, was der Crossfader durchlässt (#633)",
+      "tun": "Im Party-DJ-Modus auf Sendung gehen. Deck A spielen, Crossfader ganz links. Deck B starten und nur vorhören (Crossfader bleibt links), nach 20 s den Crossfader langsam nach rechts ziehen. Sendeprotokoll öffnen.",
+      "erwartet": "Deck B bekommt erst ab dem Moment eine Zeile (Quelle „Party B“), in dem der Crossfader es hörbar macht; die 20 s Vorhören zählen nicht. Deck A endet, sobald der Crossfader ganz rechts steht.",
+      "version": "0.42.56"
+    },
+    {
+      "id": "sendeprotokoll-aus",
+      "ansicht": "Radio",
+      "titel": "Sendeprotokoll abschalten (#636)",
+      "tun": "Einstellungen › Radio › „Sendeprotokoll führen“ ausschalten. Danach auf Sendung gehen, zwei Titel spielen und Ansicht › Sendeprotokoll öffnen.",
+      "erwartet": "Es kommt keine Zeile dazu. Oben steht, dass das Sendeprotokoll ausgeschaltet ist; „Einstellungen öffnen“ springt zur Einstellung. Sendung, Titelanzeige und Hörerzahl laufen wie immer.",
+      "version": "0.42.57"
+    },
+    {
+      "id": "sendeprotokoll-leeren",
+      "ansicht": "Radio",
+      "titel": "Sendeprotokoll leeren (#636)",
+      "tun": "Im Fenster Sendeprotokoll während einer Sendung auf „Leeren …“ schauen, dann die Sendung beenden, „Leeren …“ und „Alles löschen“ drücken. Fenster schließen und wieder öffnen.",
+      "erwartet": "Während der Sendung ist der Knopf grau. Danach kommt eine Rückfrage, Esc oder „Abbrechen“ löscht nichts. Nach „Alles löschen“ ist die Liste in jedem Zeitraum leer und bleibt es.",
+      "version": "0.42.57"
+    },
+    {
+      "id": "sendeprotokoll-meldehilfe",
+      "ansicht": "Radio",
+      "titel": "Hilfe zur Meldung, ab Werk aus (#636)",
+      "tun": "Ansicht › Sendeprotokoll öffnen. Danach Einstellungen › Radio › „Hilfe zur Meldung (GEMA, GVL)“ einschalten, eine kurze Sendung mit zwei Titeln und einer Minute Moderation ohne Musik machen und das Fenster wieder ansehen. „Anleitung: GEMA und GVL“ aufklappen.",
+      "erwartet": "Vorher steht nichts von GEMA, GVL oder Anmeldung im Fenster. Danach zeigt es Sendedauer, Musikanteil (unter 100 %), Hörer im Schnitt und Musiktitel in der Bibliothek, dazu die Anleitung mit zwei Links. Liegen ältere Sendungen im Zeitraum, steht „–“ mit einer Erklärung.",
+      "version": "0.42.58"
+    },
+    {
+      "id": "stereo-auf-audiospur",
+      "ansicht": "Produzent",
+      "titel": "Stereodateien bleiben stereo (#640)",
+      "tun": "Ein Stereo-Musikstück auf eine Audiospur ziehen, mit Kopfhörer abspielen, das Panorama der Spur ganz nach links und ganz nach rechts drehen, dann exportieren und die Datei anhören.",
+      "erwartet": "Das Stück klingt breit wie im Original, nicht in der Mitte zusammengezogen. Ganz links hört man nur den linken Kanal der Datei, ganz rechts nur den rechten. Der Export klingt wie die Wiedergabe.",
+      "version": "0.42.59"
+    },
+    {
+      "id": "meldungen-stapeln-nicht",
+      "ansicht": "Radio",
+      "titel": "Meldungen stapeln sich nicht mehr (#644)",
+      "tun": "Eine Playlist mit einem Voice-Track laden, die Sendung starten und einen Titel neben dem Voice-Track mehrmals verschieben.",
+      "erwartet": "Die Meldung zum Voice-Track steht nur einmal da und verschwindet nach etwa 30 Sekunden. Es stehen nie mehr als drei Meldungszeilen übereinander, Studio-Uhr und Zähler bleiben sichtbar.",
+      "version": "0.42.60"
+    },
+    {
+      "id": "deck-zurueck-zur-playlist-frisch",
+      "ansicht": "Radio",
+      "titel": "Zurück zur Playlist aus der frisch geladenen Playlist (#645)",
+      "tun": "Eine Playlist laden, aber nicht starten. Ein Deck belegen, dort „Zurück zur Playlist“ einschalten, das Deck starten und auslaufen lassen.",
+      "erwartet": "Nach dem Deck startet die Playlist von selbst mit dem ersten Titel. Wenn nicht: bitte per Feedback melden, das Log zeigt jetzt den Grund.",
+      "version": "0.42.60"
+    },
+    {
+      "id": "mp3-null-null",
+      "ansicht": "Radio",
+      "titel": "MP3 mit 0:00 startet jetzt (#599)",
+      "tun": "Einen Titel, der bisher 0:00 zeigte und nicht startete, aus der Playlist entfernen, neu hineinziehen und starten.",
+      "erwartet": "Die Länge stimmt und der Titel läuft bis zum Ende. Ist die Datei wirklich unlesbar, steht oben der Dateiname mit dem Grund.",
+      "version": "0.42.64"
+    },
+    {
+      "id": "ramp-neu-geschaetzt",
+      "ansicht": "Radio",
+      "titel": "Gesangsbeginn (Ramp) stimmt öfter (#299)",
+      "tun": "Eine Playlist mit bekannten Songs öffnen, kurz warten, bis alle gemessen sind, und bei einigen die Zeit neben dem Mikrofon-Symbol mit dem echten Gesangsbeginn vergleichen.",
+      "erwartet": "Die angezeigten Zeiten passen meist auf etwa 2 Sekunden. Bei unsicheren Titeln steht keine Zeit; dort lässt sie sich im Cue-Editor mit „Gesang beginnt hier“ setzen.",
+      "version": "0.42.64"
+    },
+    {
+      "id": "cart-ramp-von-hand",
+      "ansicht": "Radio",
+      "titel": "Ramp von Hand auch auf Cart und Deck",
+      "tun": "Einen Titel auf ein Cart und einen auf ein Deck legen, jeweils den Schnitt-Editor öffnen, in der Wellenform rechts klicken und „Gesang beginnt hier“ wählen, übernehmen. Cart bzw. Deck starten.",
+      "erwartet": "Der Editor bietet Cue-In, Ramp und Cue-Out an. Beim Abspielen zählt die Anzeige bis zur gesetzten Ramp herunter, ohne „geschätzt“. Nach Neustart von WOA ist die Marke noch da.",
+      "version": "0.42.67"
+    },
+    {
+      "id": "cart-satz-wechsel-schnell",
+      "ansicht": "Radio",
+      "titel": "Cartwall-Sätze schnell wechseln",
+      "tun": "Zwei oder mehr voll belegte Cartwall-Sätze anlegen. Einmal durch alle Sätze schalten, danach mehrmals schnell hin und her.",
+      "erwartet": "Der erste Besuch eines Satzes darf kurz dauern. Danach wechselt er ohne spürbare Wartezeit, und die Carts spielen sofort.",
+      "version": "0.42.67"
+    },
+    {
+      "id": "vorhoeren-zeit",
+      "ansicht": "Radio",
+      "titel": "Laufende Zeit beim Vorhören im Schnitt-Editor",
+      "tun": "Schnitt-Editor eines Playlist-Titels, eines Carts und eines Decks öffnen, Vorhören starten. Marker „Ramp“ wählen und bei Gesangsbeginn auf „Ramp hier setzen“ klicken.",
+      "erwartet": "Über der Wellenform läuft die Zeit (z. B. „1:05.3“) mit, eine Linie wandert durch die Wellenform. Die Ramp steht danach genau an der gehörten Stelle. Ohne Vorhören zeigt die Zeile die Zeit unter der Maus.",
+      "version": "0.42.68"
+    },
+    {
+      "id": "ramp-vorschlag-unsicher",
+      "ansicht": "Radio",
+      "titel": "Ramp-Vorschlag zum Übernehmen",
+      "tun": "Schnitt-Editor eines Titels ohne Ramp öffnen, auf die Wellenform warten.",
+      "erwartet": "Wo WOA eine Stelle findet, steht „Ramp-Vorschlag übernehmen: m:ss.s (geschätzt)“ oder „(unsicher, bitte gegenhören)“. Klick setzt die Ramp dort; „ab 3 s davor hören“ spielt die Stelle an.",
+      "version": "0.42.68"
+    },
+    {
+      "id": "cart-laedt-hintergrund",
+      "ansicht": "Radio",
+      "titel": "Carts mit langer Musik laden im Hintergrund",
+      "tun": "Einen Cartwall-Satz mit langen Hintergrundmusiken wählen, sofort danach Playlist starten und Decks bedienen.",
+      "erwartet": "Pult reagiert sofort; noch nicht geladene Carts zeigen kurz „lädt …“, dann ihre Dauer.",
+      "version": "0.42.68"
+    },
+    {
+      "id": "deck-laedt-hintergrund",
+      "ansicht": "Radio",
+      "titel": "Lange Datei aufs Deck: Pult bleibt bedienbar",
+      "tun": "Playlist läuft. Eine lange Datei (z. B. 30 Minuten Hintergrundmusik) auf Deck A ziehen und sofort Carts drücken und die Playlist weiterschalten.",
+      "erwartet": "Deck A zeigt kurz „lädt“, dann die Restzeit. Carts, Playlist und Anzeige reagieren währenddessen ohne Hänger. Drückt man Deck A, solange es lädt, zeigt es „gleich“ und startet von selbst; ein zweiter Druck nimmt das zurück.",
+      "version": "0.42.69"
+    },
+    {
+      "id": "vorhoeren-springen",
+      "ansicht": "Radio",
+      "titel": "Vorhören im Schnitt-Editor springt sofort",
+      "tun": "Schnitt-Editor einer langen Datei öffnen, Vorhören ab verschiedenen Stellen mehrmals hintereinander starten.",
+      "erwartet": "Das erste Vorhören darf kurz dauern, jedes weitere startet sofort an der gewählten Stelle.",
+      "version": "0.42.68"
+    },
+    {
+      "id": "start-lange-datei",
+      "ansicht": "Radio",
+      "titel": "Start mit langer Datei",
+      "tun": "Eine sehr lange Datei (z. B. eine Stunde) neu in die leere Playlist ziehen und sofort Start drücken.",
+      "erwartet": "WOA meldet „Titel lädt noch …“ und startet von selbst, sobald er bereit ist. Das Pult bleibt bedienbar, ein zweiter Druck auf Start bricht ab.",
+      "version": "0.42.69"
+    },
+    {
+      "id": "cart-gehoert-zum-satz",
+      "ansicht": "Radio",
+      "titel": "Laufendes Cart bleibt bei seinem Satz",
+      "tun": "In Satz 2 Cart 6 mit einer langen Musik starten, auf Satz 1 wechseln und dort Cart 6 drücken.",
+      "erwartet": "In Satz 1 leuchtet Cart 6 erst nach dem Druck und startet; die Musik aus Satz 2 läuft weiter. Am Knopf von Satz 2 zeigt ein Punkt, dass dort noch etwas läuft.",
+      "version": "0.42.69"
+    },
+    {
+      "id": "start-ohne-stocken",
+      "ansicht": "Radio",
+      "titel": "Titel und Decks starten ohne Stocken, während Carts laufen",
+      "tun": "Mehrere Carts starten, dann sofort einen Titel aus der Playlist und einen auf einem Deck starten. Dazu gleich nach einem Satzwechsel ein Cart drücken.",
+      "erwartet": "Laufende Carts und alle Tasten reagieren weiter sofort. Ein Titel, der noch lädt, startet von selbst.",
+      "version": "0.42.70"
+    },
+    {
+      "id": "beenden-auf-sendung",
+      "ansicht": "Radio",
+      "titel": "Rückfrage beim Schließen während der Sendung",
+      "tun": "Auf Sendung gehen und das Fenster mit X schließen.",
+      "erwartet": "WOA sagt, dass es auf Sendung ist, und fragt nach. „Abbrechen“ lässt alles weiterlaufen.",
+      "version": "0.42.70"
+    },
+    {
+      "id": "sendeprozess-startet-neu",
+      "ansicht": "Radio",
+      "titel": "Sendeprozess kommt von selbst wieder",
+      "tun": "Auf Sendung gehen und im Task-Manager „woa-streamd“ beenden.",
+      "erwartet": "Nach wenigen Sekunden sagt WOA, dass der Sendeprozess neu startet, und der Stream läuft weiter.",
+      "version": "0.42.70"
+    },
+    {
+      "id": "absturz-ohne-notfall-playlist",
+      "ansicht": "Radio",
+      "titel": "WOA stürzt ab, Notfall-Playlist ist leer",
+      "tun": "Notfall-Playlist leer lassen, auf Sendung gehen, einen Titel spielen und im Task-Manager nur „woa“ beenden (nicht „woa-streamd“).",
+      "erwartet": "Nach rund 2 Sekunden laufen im Stream die nächsten Titel der Sende-Playlist. Nach dem Neustart von WOA übernimmt wieder das Pult, sobald dort ein Titel läuft.",
+      "version": "0.42.70"
+    },
+    {
+      "id": "update-erst-nach-der-sendung",
+      "ansicht": "Radio",
+      "titel": "Kein Update während der Sendung",
+      "tun": "Mit bereitliegendem Update auf Sendung gehen und „Jetzt installieren“ klicken.",
+      "erwartet": "WOA sagt, dass zuerst die Sendung beendet werden muss. Nach „Abbrechen“ ist der Knopf wieder da.",
+      "version": "0.42.70"
+    },
+    {
+      "id": "party-decks-laden-im-hintergrund",
+      "ansicht": "Party Einfach",
+      "titel": "Party: Decks laden im Hintergrund",
+      "tun": "In der Radio-Ansicht einen Titel starten, dann in die Party wechseln. Dort Titel laufen lassen, „Weiter“ und „Zurück“ drücken und gleich danach andere Tasten benutzen. In der DJ-Ansicht einen langen Titel auf ein Deck legen und sofort Play drücken.",
+      "erwartet": "Der laufende Titel spielt beim Wechsel ohne Lücke weiter. Keine Taste hängt. Ein ladendes Deck zeigt „LÄDT …“, nach dem Druck auf Play „gleich …“, und startet dann von selbst. Noch ein Druck nimmt den Start zurück.",
+      "version": "0.42.72"
+    },
+    {
+      "id": "party-zufall-alle-titel",
+      "ansicht": "Party Einfach",
+      "titel": "Party: Zufall spielt alle Titel",
+      "tun": "In der Party mit mindestens fünf Titeln Zufall und Auto-Übergang einschalten und mehrere Übergänge abwarten (mit dem Springen kurz vor das Ende geht es schneller).",
+      "erwartet": "Es kommen immer neue Titel, nicht zwei im Wechsel.",
+      "version": "0.42.72"
+    },
+    {
+      "id": "cart-senkt-cart",
+      "ansicht": "Radio",
+      "titel": "Jingle über Hintergrundmusik",
+      "tun": "Einen Cart mit Hintergrundmusik starten, dann einen Jingle auf einem anderen Platz. Danach dasselbe mit ausgeschaltetem Schalter „Carts senken andere Carts ab“ (Einstellungen › Radio › Ducking).",
+      "erwartet": "Die Hintergrundmusik wird beim Jingle leiser und kommt danach weich zurück. Mit Schalter aus bleiben beide gleich laut.",
+      "version": "0.42.73"
+    },
+    {
+      "id": "stream-regler-begrenzer",
+      "ansicht": "Radio",
+      "titel": "Stream-Regler übersteuert nicht",
+      "tun": "Auf Sendung laute Musik spielen und den Regler „Stream“ ganz nach oben ziehen, dann Doppelklick auf den Regler (0 dB).",
+      "erwartet": "Die LED-Kette „Stream“ wird nicht rot, der Stream verzerrt nicht. Bei 0 dB klingt es wie vorher.",
+      "version": "0.42.73"
+    },
+    {
+      "id": "pegel-farben-neu",
+      "ansicht": "Radio",
+      "titel": "Pegel: Rot heißt zu laut",
+      "tun": "Normal laute Musik spielen und die Karte „Pegel“ ansehen.",
+      "erwartet": "Master und Stream zeigen Grün und Gelb, kein Rot. Der Hinweis an der Kette nennt Grün bis -6, Gelb bis -1, Rot darüber.",
+      "version": "0.42.73"
+    },
+    {
+      "id": "quellen-regler-bleiben",
+      "ansicht": "Radio",
+      "titel": "Regler bleiben nach Neustart",
+      "tun": "Playlist, Carts, Decks und Mikro auf verschiedene Werte stellen, Carts dabei nicht ganz zu. WOA schließen und neu starten.",
+      "erwartet": "Alle Regler stehen wie vorher. Ein ganz zugezogener Regler steht wieder auf 0 dB.",
+      "version": "0.42.73"
     }
   ]
 }

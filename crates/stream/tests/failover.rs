@@ -65,6 +65,51 @@ fn status_of(dir: &Path) -> StreamStatus {
     status::read(&status::status_path(dir)).unwrap_or_default()
 }
 
+/// Sendet `seconds` lang nur die Notfall-Playlist (keine Oberfläche) und gibt das
+/// Notfall-Protokoll zurück; `None`, wenn es die Datei nicht gibt.
+fn emergency_only(air_log: bool) -> Option<Vec<woa_radio::airlog::EmergencyPlay>> {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let notfall = tmp.path().join("notfall");
+    std::fs::create_dir_all(&notfall).unwrap();
+    write_wav(&notfall.join("Lang.wav"), 60.0);
+    let kw_file = tmp.path().join("source.pass");
+    std::fs::write(&kw_file, format!("{KW}\n")).unwrap();
+    let fake = start(KW);
+    let cfg = StreamConfig {
+        host: "127.0.0.1".into(),
+        port: fake.port - 1,
+        sample_rate: SR,
+        password_file: kw_file,
+        emergency: vec![notfall],
+        silence_seconds: 0.2,
+        air_log,
+        ..StreamConfig::default()
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let daemon = {
+        let (data, stop) = (data.clone(), Arc::clone(&stop));
+        std::thread::spawn(move || daemon::run(cfg, &data, stop))
+    };
+    assert!(wait_for(Duration::from_secs(10), || {
+        status_of(&data).emergency_seconds >= 4
+    }));
+    stop.store(true, Ordering::Relaxed);
+    assert!(daemon.join().unwrap().is_ok());
+    data.join(woa_radio::airlog::EMERGENCY_FILE)
+        .exists()
+        .then(|| woa_radio::airlog::read_emergency(&data))
+}
+
+#[test]
+fn emergency_plays_are_logged_unless_switched_off() {
+    let plays = emergency_only(true).expect("Protokoll fehlt");
+    assert_eq!(plays.len(), 1, "{plays:?}");
+    assert!(plays[0].seconds >= 2.0, "{plays:?}");
+    assert!(plays[0].path.ends_with("Lang.wav"));
+    assert_eq!(emergency_only(false), None, "aus: keine Datei");
+}
+
 #[test]
 fn emergency_takes_over_and_hands_back() {
     let tmp = tempfile::tempdir().unwrap();
@@ -394,4 +439,105 @@ fn quick_restart_never_leaves_two_streamd() {
         "jede Sendung hat sich abgemeldet"
     );
     assert!(!link.exists());
+}
+
+/// Leere Notfall-Playlist: Bei Stille vom Pult bleibt es still. Ist die Oberfläche weg, läuft
+/// die Sende-Playlist nach dem letzten Titel weiter statt 30 Minuten Stille.
+#[test]
+fn empty_emergency_list_uses_the_show_only_when_the_ui_is_gone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let mut show = woa_radio::RadioShow::default();
+    for n in ["Eins.wav", "Zwei.wav"] {
+        let p = tmp.path().join(n);
+        write_wav(&p, 20.0);
+        show.playlist.push(woa_radio::PlaylistEntry::new(&p));
+    }
+    show.save(&data.join(woa_radio::RADIO_FILE)).unwrap();
+    let kw_file = tmp.path().join("source.pass");
+    std::fs::write(&kw_file, format!("{KW}\n")).unwrap();
+    let fake = start(KW);
+    let cfg = StreamConfig {
+        host: "127.0.0.1".into(),
+        port: fake.port - 1,
+        sample_rate: SR,
+        password_file: kw_file,
+        silence_seconds: 0.3,
+        name: "Sender".into(),
+        ..StreamConfig::default()
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let daemon = {
+        let (data, stop) = (data.clone(), Arc::clone(&stop));
+        std::thread::spawn(move || daemon::run(cfg, &data, stop))
+    };
+    let link = link::link_path(&data);
+    assert!(wait_for(Duration::from_secs(10), || link::is_alive(&link)));
+    // Verbunden, aber still.
+    let mut s = link::connect(&link, SR).unwrap();
+    write_frame(&mut s, KIND_TITLE, b"Eins").unwrap();
+    assert!(wait_for(Duration::from_secs(10), || {
+        let st = status_of(&data);
+        st.emergency && st.emergency_seconds >= 2
+    }));
+    let st = status_of(&data);
+    assert_eq!(st.title, "Sender", "Stille vom Pult bleibt Stille");
+    assert!(woa_radio::airlog::read_emergency(&data).is_empty());
+    // Oberfläche weg.
+    s.shutdown();
+    drop(s);
+    assert!(
+        wait_for(Duration::from_secs(20), || status_of(&data).title == "Zwei"),
+        "{:?}",
+        status_of(&data)
+    );
+    stop.store(true, Ordering::Relaxed);
+    assert!(daemon.join().unwrap().is_ok());
+}
+
+/// Die Platte hängt (hier: eine Status-Datei, deren Öffnen nie zurückkommt). Der Ton geht
+/// trotzdem weiter zum Server.
+#[cfg(unix)]
+#[test]
+fn a_hanging_disk_does_not_stop_the_sound() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    // Eine Pipe ohne Leser: Jedes Öffnen zum Schreiben wartet.
+    let pipe = status::status_path(&data).with_extension("json.tmp");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let kw_file = tmp.path().join("source.pass");
+    std::fs::write(&kw_file, format!("{KW}\n")).unwrap();
+    let fake = start(KW);
+    let cfg = StreamConfig {
+        host: "127.0.0.1".into(),
+        port: fake.port - 1,
+        sample_rate: SR,
+        password_file: kw_file,
+        ..StreamConfig::default()
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let daemon = {
+        let (data, stop) = (data.clone(), Arc::clone(&stop));
+        std::thread::spawn(move || daemon::run(cfg, &data, stop))
+    };
+    // Rund 3 s Ton bei 128 kbit/s; vorher kam nach dem ersten Status nichts mehr.
+    let more = wait_for(Duration::from_secs(30), || {
+        fake.seen.bytes.lock().unwrap().len() > 48_000
+    });
+    // Platte wieder da: Der wartende Schreiber kommt frei, die Sendung endet sauber.
+    // Eigener Thread: Hat niemand die Pipe geöffnet, wartete auch das Lesen für immer.
+    let reader = std::thread::spawn(move || std::fs::read(&pipe));
+    assert!(wait_for(Duration::from_secs(30), || reader.is_finished()));
+    stop.store(true, Ordering::Relaxed);
+    assert!(daemon.join().unwrap().is_ok());
+    assert!(more, "kein Ton, solange die Platte hing");
+    assert_eq!(status_of(&data).connection, "beendet");
 }

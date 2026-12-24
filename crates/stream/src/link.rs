@@ -480,14 +480,19 @@ fn stop_daemon_with(link: &Path, rate: u32, mut conn: Option<LocalStream>, wait:
     }
     let gone = !same();
     if !gone {
-        tracing::warn!(pid = target.pid, "streamd did not stop in time");
+        tracing::warn!(
+            art = "radio.streamd.stop_timeout",
+            pid = target.pid,
+            "streamd did not stop in time"
+        );
     }
     gone
 }
 
-/// Neuer Versuch zum lokalen woa-streamd: 1 s, verdoppelt bis 10 s.
+/// Neuer Versuch zum lokalen woa-streamd: 1 s, verdoppelt bis 2 s. Kurz, weil jede Sekunde nach
+/// einem Neustart des Prozesses den Hörern fehlt.
 const FEED_BACKOFF_MIN: Duration = Duration::from_secs(1);
-const FEED_BACKOFF_MAX: Duration = Duration::from_secs(10);
+const FEED_BACKOFF_MAX: Duration = Duration::from_secs(2);
 /// So viel Sendemix hält der Feeder ohne Verbindung zurück und schickt ihn nach dem
 /// Wiederverbinden nach. Kürzer als der Jitter-Puffer von woa-streamd, dann geht ein kurzer
 /// Abriss ohne Lücke durch.
@@ -688,7 +693,7 @@ fn feed(
             for part in samples.chunks(MAX_AUDIO_SAMPLES) {
                 audio_payload(part, &mut bytes);
                 if let Err(e) = write_frame(s, KIND_AUDIO, &bytes) {
-                    tracing::warn!(error = %e, "streamd link lost");
+                    tracing::warn!(art = "radio.streamd.link_lost", error = %e, "streamd link lost");
                     conn = None;
                     lost_at = Some(Instant::now());
                     connected.store(false, Ordering::Relaxed);

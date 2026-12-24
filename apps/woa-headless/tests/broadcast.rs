@@ -221,3 +221,87 @@ fn broadcast_test_reports_wrong_password() {
     );
     assert!(seen.rejected.load(Ordering::Relaxed) >= 1);
 }
+
+/// Führt `broadcast-test` mit beiden Übernahme-Fristen `limit` (Sekunden) aus und liefert
+/// Bericht und stderr.
+fn run_with_limit(dir: &Path, radio: &Path, limit: &str) -> (serde_json::Value, String) {
+    let (_, notfall, pass) = setup(dir);
+    let (port, _seen) = icecast_fake();
+    let report = dir.join("bericht.json");
+    let out = Command::cargo_bin("woa-headless")
+        .unwrap()
+        .arg("broadcast-test")
+        .arg(radio)
+        .args(["--seconds", "14", "--kill-ui-at", "5"])
+        .args(["--connect-limit", limit, "--handback-limit", limit])
+        .args(["--port", &port.to_string()])
+        .arg("--pass-file")
+        .arg(&pass)
+        .arg("--emergency")
+        .arg(&notfall)
+        .arg("--data")
+        .arg(dir.join("data"))
+        .arg("--report")
+        .arg(&report)
+        .timeout(Duration::from_secs(180))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let r = serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+    (r, stderr)
+}
+
+/// Problemtexte ohne das, was nur vom Zeitglück des Runners abhängt (#66).
+fn takeover_problems(r: &serde_json::Value) -> Vec<String> {
+    r["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p.as_str())
+        .filter(|p| !p.contains("Blöcke zu spät") && !p.contains("ohne Sendemix im Puffer"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// #653: Die Oberfläche misst vor dem Senden alle Titel. Dauert das länger als die Frist,
+/// darf die Messzeit nicht als fehlende Übernahme zählen.
+#[test]
+fn broadcast_test_does_not_count_measuring_as_missing_takeover() {
+    let tmp = tempfile::tempdir().unwrap();
+    let long = tmp.path().join("lang.wav");
+    tone(&long, 30.0, 440.0, 0.3);
+    let radio = tmp.path().join("lang.json");
+    // Jeder Eintrag wird einzeln gemessen, auch bei gleicher Datei.
+    let json = serde_json::json!({
+        "version": 1,
+        "crossfade_seconds": 1.0,
+        "playlist": vec![serde_json::json!({ "path": long }); 25],
+    });
+    std::fs::write(&radio, json.to_string()).unwrap();
+    let (r, stderr) = run_with_limit(tmp.path(), &radio, "2");
+    assert_eq!(takeover_problems(&r), Vec::<String>::new(), "{stderr}\n{r}");
+    assert!(
+        r["handback_ms"].as_u64().is_some_and(|ms| ms <= 2000),
+        "{r}"
+    );
+    // Sonst prüft der Fall nichts: Das Messen muss länger als die Frist gedauert haben.
+    assert!(
+        r["restart_measure_ms"].as_u64().is_some_and(|ms| ms > 2000),
+        "{r}"
+    );
+}
+
+/// #653: Kommt die Übernahme nach der Frist, steht die tatsächliche Dauer im Bericht.
+#[test]
+fn broadcast_test_reports_duration_of_a_late_takeover() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (radio, _, _) = setup(tmp.path());
+    let (r, stderr) = run_with_limit(tmp.path(), &radio, "0");
+    assert!(r["handback_ms"].as_u64().is_some(), "{stderr}\n{r}");
+    assert!(
+        takeover_problems(&r)
+            .iter()
+            .any(|p| p.contains("erst nach")),
+        "{r}"
+    );
+}

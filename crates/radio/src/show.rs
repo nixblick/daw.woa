@@ -84,6 +84,14 @@ impl PlaylistEntry {
 
     /// Übernimmt eine Messung samt aktuellem Dateistand.
     pub fn set_measured(&mut self, m: Measured) {
+        // Bis 0.42.62 las WOA manche MP3 nur zum Teil (#599). Die damals vorgeschlagenen Marken
+        // gelten für das falsche Ende: neu vorschlagen. Ramp und Hook setzt nur der Mensch.
+        let was_cut = self.measured_v < 2
+            && self.stamp == file_stamp(&self.path)
+            && self.seconds.is_some_and(|old| m.seconds > old + 1.0);
+        if was_cut && self.cues.ramp.is_none() && self.cues.hook.is_none() {
+            self.cues = Cues::default();
+        }
         self.lufs = m.lufs;
         self.peak_db = m.peak_db;
         self.seconds = Some(m.seconds);
@@ -107,8 +115,9 @@ impl PlaylistEntry {
     }
 }
 
-/// Stand der Playlist-Messung: 1 = mit Gesangseinsatz (#299).
-pub const MEASURE_VERSION: u8 = 1;
+/// Stand der Playlist-Messung: 1 = mit Gesangseinsatz (#299), 2 = neuer Schätzer dafür und volle
+/// Länge bei MP3 mit falscher Angabe im Kopf (#599). Ältere Messungen laufen einmal neu.
+pub const MEASURE_VERSION: u8 = 2;
 
 fn is_zero(v: &u8) -> bool {
     *v == 0
@@ -153,7 +162,7 @@ pub struct CartEntry {
     pub path: PathBuf,
     #[serde(default)]
     pub label: String,
-    /// Start- und Endpunkt des Carts (nur Cue-In und Cue-Out zählen).
+    /// Start- und Endpunkt des Carts und die von Hand gesetzte Ramp (Cue-In, Cue-Out, Ramp).
     #[serde(default, skip_serializing_if = "Cues::is_empty")]
     pub cues: Cues,
     /// Geschätzter Gesangseinsatz (#299), nur auf Decks (vom Playlist-Titel übernommen).
@@ -200,6 +209,10 @@ fn is_true(v: &bool) -> bool {
     *v
 }
 
+fn is_repeat_off(v: &crate::control::Repeat) -> bool {
+    *v == crate::control::Repeat::Off
+}
+
 fn all_empty(v: &[String]) -> bool {
     v.iter().all(String::is_empty)
 }
@@ -241,6 +254,56 @@ impl OutLevel {
             0.0
         } else {
             10f64.powf(self.db / 20.0) as f32
+        }
+    }
+}
+
+/// Regler der Quellen in der Karte „Pegel“ (dB), gespeichert seit 0.42.73. Vorher standen sie
+/// nach jedem Start wieder auf 0 dB.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceLevels {
+    pub music: f64,
+    pub carts: f64,
+    pub decks: f64,
+    pub mic: f64,
+    pub phone: f64,
+}
+
+impl SourceLevels {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn all(&mut self) -> [&mut f64; 5] {
+        [
+            &mut self.music,
+            &mut self.carts,
+            &mut self.decks,
+            &mut self.mic,
+            &mut self.phone,
+        ]
+    }
+
+    /// Für den Programmstart: Ein ganz zugezogener Regler kommt mit 0 dB zurück. Wer am Ende
+    /// der Sendung ausblendet, soll beim nächsten Mal nicht stumm starten.
+    #[must_use]
+    pub fn reopened(mut self) -> Self {
+        for v in self.all() {
+            if *v <= crate::mixer::LEVEL_MIN_DB {
+                *v = 0.0;
+            }
+        }
+        self
+    }
+
+    fn sanitize(&mut self) {
+        for v in self.all() {
+            *v = if v.is_finite() {
+                v.clamp(crate::mixer::LEVEL_MIN_DB, crate::mixer::LEVEL_MAX_DB)
+            } else {
+                0.0
+            };
         }
     }
 }
@@ -293,6 +356,9 @@ pub struct RadioShow {
     /// Musik auch absenken, solange ein Cart spielt (#149).
     #[serde(default = "yes")]
     pub cart_duck: bool,
+    /// Ein neu gestarteter Cart senkt die schon laufenden Carts ab (Vorgabe an).
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub carts_duck_carts: bool,
     /// So lange Stille im Mikro (Sekunden), bevor die Musik zurückkommt (Vorgabe 0,5 s).
     #[serde(
         default = "default_duck_hold",
@@ -373,6 +439,14 @@ pub struct RadioShow {
     /// Regler „Stream senden“ (#96); der Mitschnitt bleibt unberührt.
     #[serde(default, skip_serializing_if = "OutLevel::is_default")]
     pub out_stream: OutLevel,
+    /// Regler Playlist, Carts, Decks, Mikro und Telefon.
+    #[serde(default, skip_serializing_if = "SourceLevels::is_default")]
+    pub levels: SourceLevels,
+    /// Wiederholen und Zufall der Sende-Playlist, seit 0.42.73 gespeichert.
+    #[serde(default, skip_serializing_if = "is_repeat_off")]
+    pub repeat: crate::control::Repeat,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shuffle: bool,
 }
 
 impl Default for RadioShow {
@@ -382,6 +456,7 @@ impl Default for RadioShow {
             crossfade_seconds: default_crossfade(),
             duck_db: default_duck(),
             cart_duck: true,
+            carts_duck_carts: true,
             duck_hold_seconds: default_duck_hold(),
             duck_release_seconds: default_duck_release(),
             target_lufs: default_target(),
@@ -406,6 +481,9 @@ impl Default for RadioShow {
             auto_next: true,
             out_monitor: OutLevel::default(),
             out_stream: OutLevel::default(),
+            levels: SourceLevels::default(),
+            repeat: crate::control::Repeat::Off,
+            shuffle: false,
         }
     }
 }
@@ -453,6 +531,7 @@ impl RadioShow {
                 0.0
             };
         }
+        self.levels.sanitize();
         self.carts.resize(CARTS, None);
         self.decks.resize(DECKS, None);
         self.deck_return.resize(DECKS, false);
@@ -524,6 +603,7 @@ impl RadioShow {
         let c = Cues {
             cue_in: cues.cue_in,
             cue_out: cues.cue_out,
+            ramp: cues.ramp,
             ..Cues::default()
         };
         c.validate(None)?;
@@ -541,6 +621,7 @@ impl RadioShow {
         let c = Cues {
             cue_in: cues.cue_in,
             cue_out: cues.cue_out,
+            ramp: cues.ramp,
             ..Cues::default()
         };
         c.validate(None)?;
@@ -562,6 +643,54 @@ impl RadioShow {
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         Self::from_json(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Wie [`Self::load`], für den Start des Pults: Eine lesbare Sendung wird nach
+    /// `radio.json.sicherung` kopiert. Ist die Datei nicht lesbar, bleibt sie als
+    /// `radio.json.kaputt` liegen, und die Sicherung kommt zurück. Vorher begann WOA dann leer
+    /// und überschrieb bei der nächsten Änderung alle Carts und Playlisten.
+    pub fn load_or_restore(path: &Path) -> (Self, Option<String>) {
+        let beside = |ext: &str| {
+            let mut n = path.as_os_str().to_owned();
+            n.push(ext);
+            PathBuf::from(n)
+        };
+        let copy = |from: &Path, to: &Path| -> std::io::Result<()> {
+            // Erst daneben schreiben: Ein Absturz mittendrin lässt die alte Kopie heil.
+            let tmp = beside(".neu");
+            std::fs::copy(from, &tmp)?;
+            std::fs::rename(&tmp, to)
+        };
+        let backup = beside(".sicherung");
+        let error = match Self::load(path) {
+            Ok(show) => {
+                if path.is_file()
+                    && let Err(e) = copy(path, &backup)
+                {
+                    tracing::warn!(art = "radio.show_backup_failed", error = %e, "radio.json backup failed");
+                }
+                return (show, None);
+            }
+            Err(e) => e,
+        };
+        tracing::error!(art = "radio.show_unreadable", error = %error, "radio.json unreadable");
+        let kept = copy(path, &beside(".kaputt")).is_ok();
+        let restored = match std::fs::read_to_string(&backup) {
+            Ok(t) => Self::from_json(&t).ok(),
+            Err(_) => None,
+        };
+        let Some(show) = restored else {
+            return (Self::default(), Some(error));
+        };
+        // Gleich zurückschreiben, aber nur, wenn der unlesbare Stand gesichert ist.
+        if kept && let Err(e) = show.save(path) {
+            tracing::warn!(art = "radio.show_restore_failed", error = %e, "restored radio.json not written");
+        }
+        let note = format!(
+            "Die Einstellungen der Sendung waren nicht lesbar. WOA hat den Stand vom letzten \
+             Start zurückgeholt; bitte Carts, Playlist und Regler kurz prüfen. ({error})"
+        );
+        (show, Some(note))
     }
 
     /// Aus JSON; eine neuere Formatversion wird abgelehnt.
@@ -803,6 +932,7 @@ mod tests {
             seconds: 10.0,
             auto_cues: Cues::default(),
             vocal: Some(3.0),
+            vocal_skip: None,
         });
         assert!(e.is_measured());
         assert_eq!(e.vocal, Some(3.0));
@@ -810,6 +940,42 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
         assert_eq!(back.measured_v, MEASURE_VERSION);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #599: Ein Titel, den eine ältere Version zu kurz las, steht mit alter Länge und alten
+    /// Marken in der gespeicherten Playlist. Die neue Messung berichtigt beides.
+    #[test]
+    fn titles_cut_by_older_versions_get_their_full_length_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.mp3");
+        std::fs::write(&f, b"x").unwrap();
+        let m = Measured {
+            lufs: Some(-14.0),
+            peak_db: Some(-1.0),
+            seconds: 180.0,
+            auto_cues: Cues::default(),
+            vocal: None,
+            vocal_skip: None,
+        };
+        for (old, fade) in [(0.0, None), (0.3, None), (45.0, Some(41.0))] {
+            let mut e = PlaylistEntry::new(&f);
+            e.seconds = Some(old);
+            e.stamp = file_stamp(&f);
+            e.measured_v = 1;
+            e.cues.fade_out = fade;
+            assert!(!e.is_measured());
+            e.set_measured(m);
+            assert_eq!(e.play_seconds(), Some(180.0), "{old}");
+            assert!(e.cues.is_empty(), "{old}");
+        }
+        // Stimmt die alte Länge, bleiben gesetzte Marken.
+        let mut e = PlaylistEntry::new(&f);
+        e.seconds = Some(180.0);
+        e.stamp = file_stamp(&f);
+        e.measured_v = 1;
+        e.cues.fade_out = Some(150.0);
+        e.set_measured(m);
+        assert_eq!(e.cues.fade_out, Some(150.0));
     }
 
     #[test]
@@ -826,6 +992,7 @@ mod tests {
             seconds: 12.0,
             auto_cues: auto,
             vocal: Some(4.5),
+            vocal_skip: None,
         };
         let mut fresh = PlaylistEntry::new("/musik/a.wav");
         fresh.set_measured(m);
@@ -941,5 +1108,60 @@ mod tests {
         assert!(show.set_cart_cues(3, bad).is_err());
         let back: RadioShow = serde_json::from_str(&serde_json::to_string(&show).unwrap()).unwrap();
         assert_eq!(back.carts[3].as_ref().unwrap().cues.cue_out, Some(2.0));
+    }
+
+    /// Die Ramp von Hand gilt auch auf Cart und Deck (Rückmeldung 21.12.2026).
+    #[test]
+    fn carts_and_decks_keep_a_ramp_set_by_hand() {
+        let mut show = RadioShow::default();
+        let cues = Cues {
+            cue_in: Some(0.5),
+            ramp: Some(9.5),
+            ..Cues::default()
+        };
+        show.carts[2] = Some(CartEntry::new("/musik/Titel.mp3"));
+        show.set_cart_cues(2, cues).unwrap();
+        assert_eq!(show.carts[2].as_ref().unwrap().cues.ramp, Some(9.5));
+        show.decks[0] = Some(CartEntry::new("/musik/Titel.mp3"));
+        show.set_deck_cues(0, cues).unwrap();
+        let deck = show.decks[0].as_ref().unwrap();
+        assert_eq!(deck.cues.ramp, Some(9.5));
+        let mark = vocal_mark(&deck.cues, Some(20.0)).unwrap();
+        assert_eq!((mark.seconds, mark.estimated), (9.5, false));
+    }
+
+    /// Beschädigte radio.json (Stromausfall, volle Platte): Der letzte lesbare Stand kommt
+    /// zurück, die kaputte Datei bleibt als Kopie liegen.
+    #[test]
+    fn unreadable_show_is_restored_from_the_last_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("radio.json");
+        // Erster Start ohne Datei: nichts zu sichern, keine Meldung.
+        assert!(RadioShow::load_or_restore(&p).1.is_none());
+        let show = RadioShow {
+            crossfade_seconds: 4.5,
+            shuffle: true,
+            repeat: crate::control::Repeat::All,
+            ..RadioShow::default()
+        };
+        show.save(&p).unwrap();
+        assert!(RadioShow::load_or_restore(&p).1.is_none());
+        std::fs::write(&p, "{\"version\":1,\"cross").unwrap();
+        let (back, note) = RadioShow::load_or_restore(&p);
+        assert_eq!(back.crossfade_seconds, 4.5);
+        assert!(back.shuffle && back.repeat == crate::control::Repeat::All);
+        assert!(note.unwrap().contains("zurückgeholt"));
+        assert_eq!(RadioShow::load(&p).unwrap().crossfade_seconds, 4.5);
+        let broken = std::fs::read_to_string(tmp.path().join("radio.json.kaputt")).unwrap();
+        assert!(broken.ends_with("cross"));
+        // Ohne Sicherung bleibt es bei der leeren Sendung mit Meldung.
+        std::fs::remove_file(tmp.path().join("radio.json.sicherung")).unwrap();
+        std::fs::write(&p, "{").unwrap();
+        let (empty, note) = RadioShow::load_or_restore(&p);
+        assert_eq!(
+            empty.crossfade_seconds,
+            RadioShow::default().crossfade_seconds
+        );
+        assert!(note.is_some());
     }
 }

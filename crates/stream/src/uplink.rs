@@ -15,8 +15,11 @@ use crate::shoutcast::{Source, StreamError, listener_stats, set_title, titles_re
 /// Höchstens so viele Sekunden MP3 warten während des Neuaufbaus.
 pub const BUFFER_SECONDS: usize = 5;
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
-const BACKOFF_MAX: Duration = Duration::from_secs(30);
-/// Bei abgelehnter Anmeldung nicht hämmern.
+/// Kurz: Nach einer Netzstörung zählt jede Sekunde Stille, und ein Versuch alle 4 s stört keinen
+/// Server.
+const BACKOFF_MAX: Duration = Duration::from_secs(4);
+/// Bei abgelehnter Anmeldung nicht hämmern. Gilt nur, bis das Kennwort in dieser Sendung einmal
+/// galt; danach ist die Ablehnung eine Störung des Servers.
 const BACKOFF_REJECTED: Duration = Duration::from_secs(60);
 const LISTENER_POLL: Duration = Duration::from_secs(15);
 
@@ -112,6 +115,7 @@ fn run(cfg: StreamConfig, kw: Kennwort, rx: Receiver<Msg>, state: Arc<Mutex<Upli
     let mut buffer: VecDeque<u8> = VecDeque::with_capacity(cap);
     let mut source: Option<Source> = None;
     let mut backoff = BACKOFF_MIN;
+    let mut accepted = false;
     let mut next_try = Instant::now();
     let mut title: Option<String> = None;
     let mut title_pending = false;
@@ -157,8 +161,9 @@ fn run(cfg: StreamConfig, kw: Kennwort, rx: Receiver<Msg>, state: Arc<Mutex<Upli
         if source.is_none() && Instant::now() >= next_try {
             match Source::connect(&cfg, &kw) {
                 Ok(s) => {
-                    tracing::info!(server = %cfg.label(), "stream connected");
+                    tracing::info!(art = woa_radio::codes::STREAMD_CONNECTED, wert = 1, server = %cfg.label(), "stream connected");
                     source = Some(s);
+                    accepted = true;
                     backoff = BACKOFF_MIN;
                     title_pending = title.is_some();
                     next_poll = Instant::now();
@@ -172,8 +177,12 @@ fn run(cfg: StreamConfig, kw: Kennwort, rx: Receiver<Msg>, state: Arc<Mutex<Upli
                 }
                 Err(e) => {
                     let rejected = matches!(e, StreamError::AuthFailed);
-                    tracing::warn!(error = %e, "stream connect failed");
-                    let wait = if rejected { BACKOFF_REJECTED } else { backoff };
+                    tracing::warn!(art = "radio.streamd.connect_failed", wert = e.code(), error = %e, "stream connect failed");
+                    let wait = if rejected && !accepted {
+                        BACKOFF_REJECTED
+                    } else {
+                        backoff
+                    };
                     next_try = Instant::now() + wait;
                     backoff = (backoff * 2).min(BACKOFF_MAX);
                     set(&state, |s| {
@@ -201,7 +210,7 @@ fn run(cfg: StreamConfig, kw: Kennwort, rx: Receiver<Msg>, state: Arc<Mutex<Upli
                     set(&state, |s| s.bytes_sent += sent as u64);
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, "stream lost, reconnecting");
+                    tracing::warn!(art = "radio.streamd.connection_lost", wert = e.code(), error = %e, "stream lost, reconnecting");
                     source = None;
                     next_try = Instant::now() + backoff;
                     set(&state, |s| {
@@ -251,7 +260,7 @@ fn meta(cfg: &StreamConfig, kw: &Kennwort, rx: &Receiver<Job>, state: &Mutex<Upl
         if let Some(t) = title
             && let Err(e) = set_title(cfg, kw, &t)
         {
-            tracing::warn!(error = %e, "title update failed");
+            tracing::warn!(art = "radio.streamd.title_failed", wert = e.code(), error = %e, "title update failed");
             set(state, |s| s.last_error = Some(e.to_string()));
         }
         if poll {

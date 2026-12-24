@@ -85,8 +85,10 @@ impl ServerInput {
             return false;
         };
         let s = scheme.to_ascii_lowercase();
-        matches!(s.as_str(), "https" | "ssl" | "tls" | "icecasts" | "wss" | "rtmps")
-            || s.ends_with("+tls")
+        matches!(
+            s.as_str(),
+            "https" | "ssl" | "tls" | "icecasts" | "wss" | "rtmps"
+        ) || s.ends_with("+tls")
             || s.ends_with("+ssl")
     }
 
@@ -183,6 +185,9 @@ pub struct StreamConfig {
     /// So viele Minuten ohne Oberfläche sendet die Notfall-Playlist höchstens, dann meldet sich
     /// woa-streamd ab (André 07.11.2026: lief über Nacht ohne Sendung). 0 = ohne Grenze.
     pub emergency_max_minutes: u32,
+    /// Sendeprotokoll führen (#636). Vorgabe: an. Steht hier statt in der Oberfläche, weil auch
+    /// woa-streamd (Notfall-Playlist) sich daran hält und nur diesen Teil der `config.json` liest.
+    pub air_log: bool,
 }
 
 impl Default for StreamConfig {
@@ -206,6 +211,7 @@ impl Default for StreamConfig {
             silence_seconds: 2.0,
             emergency_enabled: true,
             emergency_max_minutes: 30,
+            air_log: true,
         }
     }
 }
@@ -299,10 +305,12 @@ impl StreamConfig {
     /// über das Netz, obwohl der Nutzer Verschlüsselung verlangt hat (#607).
     pub fn set_server(&mut self, input: &str) -> Result<(), String> {
         if ServerInput::wants_tls(input) {
-            return Err("Verschlüsselte Adressen (https://, TLS) kann WOA für die Quelle noch \
+            return Err(
+                "Verschlüsselte Adressen (https://, TLS) kann WOA für die Quelle noch \
                         nicht: das Kennwort ginge im Klartext über das Netz. Nimm einen Tunnel \
                         oder TLS-Proxy und trage dessen lokale Adresse ein."
-                .into());
+                    .into(),
+            );
         }
         let p = ServerInput::parse(input);
         self.host = p.host;
@@ -398,6 +406,7 @@ mod tests {
         assert_eq!(c.port, 8010);
         assert_eq!(c.stream_id, 2);
         assert_eq!(c.bitrate_kbps, 128);
+        assert!(c.air_log, "alte Konfiguration: Sendeprotokoll an");
         assert!(c.validate().is_ok());
         let d = StreamConfig::default();
         assert_eq!((d.host.as_str(), d.port, d.stream_id), ("", 8000, 1));

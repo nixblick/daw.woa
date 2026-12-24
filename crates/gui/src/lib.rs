@@ -48,6 +48,7 @@ pub mod produktionen;
 pub mod protokoll;
 pub mod radio;
 pub mod remote;
+pub mod sendeprotokoll;
 pub mod settings;
 mod sources;
 pub mod state;

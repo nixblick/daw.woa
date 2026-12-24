@@ -1087,6 +1087,102 @@ pub struct StreamStatusParams {
     pub data_dir: Option<String>,
 }
 
+/// Parameters of `air_log`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AirLogParams {
+    /// WOA data folder. Default: the standard data folder.
+    #[serde(default)]
+    pub data_dir: Option<String>,
+    /// Start of the period, Unix seconds. Default: 24 hours ago.
+    #[serde(default)]
+    pub from_unix: Option<i64>,
+    /// End of the period (exclusive), Unix seconds. Default: open end.
+    #[serde(default)]
+    pub to_unix: Option<i64>,
+}
+
+/// Air log (#633) of the period `from <= started < to`: one row per title that was audible
+/// on air, plus sums. Titles the stream process sent from the emergency playlist are taken
+/// over into the log first.
+/// `enabled`: the user's switch, `None` if unknown (foreign data folder, unreadable config).
+pub fn air_log_json(
+    data_dir: &Path,
+    from: i64,
+    to: i64,
+    enabled: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    use woa_engine::localtime::Zone;
+    use woa_library::airlog;
+    let db = data_dir.join(woa_library::DB_FILE);
+    let pending: Vec<_> = woa_radio::airlog::read_emergency(data_dir)
+        .into_iter()
+        .map(|p| (p.started, p.seconds, p.path))
+        .collect();
+    if pending.is_empty() && !db.is_file() {
+        return Ok(serde_json::json!({
+            "enabled": enabled, "rows": [], "summary": { "plays": 0 }
+        }));
+    }
+    let lib = woa_library::Library::open(&db).map_err(|e| e.to_string())?;
+    let imported = lib
+        .airplay_import_emergency(&pending)
+        .map_err(|e| e.to_string())?;
+    let rows = lib.airplays_between(from, to).map_err(|e| e.to_string())?;
+    let figures = lib
+        .air_figures(from, to, &rows)
+        .map_err(|e| e.to_string())?;
+    let zone = Zone::CENTRAL_EUROPE;
+    let sum = airlog::summary(&rows);
+    let list: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            let p = &r.play;
+            serde_json::json!({
+                "started_unix": p.started,
+                "started": format!(
+                    "{} {}",
+                    airlog::date_text(p.started, zone),
+                    airlog::time_text(p.started, zone)
+                ),
+                "seconds": p.seconds,
+                "title": p.credits.title,
+                "artist": p.credits.artist,
+                "album": p.credits.album,
+                "year": p.credits.year,
+                "composer": p.credits.composer,
+                "label": p.credits.label,
+                "isrc": p.credits.isrc,
+                "source": p.source,
+                "emergency": p.emergency,
+                "listeners_avg": p.listeners_avg,
+                "listeners_peak": p.listeners_peak,
+                "path": p.path,
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "enabled": enabled,
+        "rows": list,
+        "summary": {
+            "plays": sum.plays,
+            "distinct_titles": sum.distinct,
+            "seconds": sum.seconds,
+            "listeners_avg": sum.listeners_avg,
+            "listeners_peak": sum.listeners_peak,
+        },
+        // `incomplete`: some broadcasts predate the air-time log, the sums are too small.
+        "air_time": {
+            "seconds": figures.seconds,
+            "music_seconds": figures.music_seconds,
+            "music_percent": figures.music_percent(),
+            "listeners_avg": figures.listeners_avg,
+            "library_music_tracks": figures.stock,
+            "incomplete": figures.incomplete,
+        },
+        "emergency_imported": imported,
+    }))
+}
+
 /// Status of woa-streamd from `streamd-status.json`, plus `running`.
 pub fn stream_status_json(data_dir: &Path) -> serde_json::Value {
     let path = woa_stream::status::status_path(data_dir);
@@ -1124,6 +1220,9 @@ pub struct WoaAgent {
     voice_store: Option<elevenlabs::Ablage>,
     /// Connection to the running app for the DJ tools (live mode only).
     dj: Option<dj::DjBridge>,
+    /// Served to other machines (HTTP on a non-loopback address, no TLS): `import_audio`
+    /// then only reads from the project folder and the WOA data folder (#608).
+    from_network: bool,
     // Read by the code generated from `#[tool_handler]`.
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
@@ -1465,8 +1564,38 @@ impl WoaAgent {
             voice: elevenlabs::Source::default(),
             voice_store: Some(elevenlabs::Ablage::standard()),
             dj: None,
+            from_network: false,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// Marks the agent as reachable from the network: tools that read a path given by the
+    /// client (`import_audio`, `build_playlist`, `list_samples` with `folder`, `run_order`,
+    /// `stream_status`, `air_log`) only accept the project folder and the WOA data folder (#608).
+    /// Local and stdio stay free.
+    #[must_use]
+    pub fn from_network(mut self) -> Self {
+        self.from_network = true;
+        self
+    }
+
+    /// Network mode (#608): a path given by the client must lie in the project folder or
+    /// the WOA data folder. Local, stdio and live mode accept any path.
+    fn network_read_ok(&self, path: &Path) -> Result<(), String> {
+        if !self.from_network {
+            return Ok(());
+        }
+        let data = woa_radio::data_dir();
+        if inside_any(path, &[&data, &self.dir]) {
+            return Ok(());
+        }
+        Err(format!(
+            "Im Netzwerk-Modus nur Dateien aus dem Projektordner ({}) oder dem \
+             WOA-Datenordner ({}). Für andere Ordner den Server auf „nur dieser \
+             Rechner“ stellen und per SSH-Tunnel verbinden",
+            self.dir.display(),
+            data.display()
+        ))
     }
 
     /// Connects the DJ tools to the running app (live mode).
@@ -1612,6 +1741,7 @@ impl WoaAgent {
         let mut entries = Vec::new();
         for f in files {
             let path = self.resolve_media(f);
+            self.network_read_ok(&path)?;
             if !woa_radio::audio::is_supported(&path) {
                 return Err(woa_radio::audio::unsupported(&path));
             }
@@ -2597,6 +2727,9 @@ impl WoaAgent {
             return Ok(fail(e));
         }
         let src = PathBuf::from(&p.path);
+        if let Err(e) = self.network_read_ok(&src) {
+            return Ok(fail(e));
+        }
         let length = match audio::wav_length_beats(&src, s.project().tempo_bpm) {
             Ok(l) => l,
             Err(e) => return Ok(fail(e)),
@@ -3277,6 +3410,9 @@ impl WoaAgent {
                 return Ok(fail("folder und library nicht zusammen"));
             }
             let root = self.resolve_media(folder);
+            if let Err(e) = self.network_read_ok(&root) {
+                return Ok(fail(e));
+            }
             if !root.is_dir() {
                 return Ok(fail(format!("Ordner {} gibt es nicht", shown(&root))));
             }
@@ -3943,11 +4079,49 @@ impl WoaAgent {
         &self,
         Parameters(p): Parameters<StreamStatusParams>,
     ) -> Result<CallToolResult, McpError> {
+        if let Some(d) = p.data_dir.as_deref()
+            && let Err(e) = self.network_read_ok(Path::new(d))
+        {
+            return Ok(fail(e));
+        }
         let dir = p
             .data_dir
             .map(PathBuf::from)
             .unwrap_or_else(woa_radio::data_dir);
         Ok(ok_json(stream_status_json(&dir)))
+    }
+
+    #[tool(
+        description = "Broadcast: air log of what was audible on air (playlist, decks, party decks, carts, emergency playlist) with start, played seconds, title, artist, composer, label, ISRC and listeners, plus sums. `enabled`: whether the user keeps the log at all. Default period: the last 24 hours. Basis for reporting to collecting societies; reports nothing itself. Takes over pending emergency-playlist lines into the log, changes nothing else."
+    )]
+    async fn air_log(
+        &self,
+        Parameters(p): Parameters<AirLogParams>,
+    ) -> Result<CallToolResult, McpError> {
+        if let Some(d) = p.data_dir.as_deref()
+            && let Err(e) = self.network_read_ok(Path::new(d))
+        {
+            return Ok(fail(e));
+        }
+        // The switch lives in the user's config, so it only speaks for the standard folder.
+        let enabled = if p.data_dir.is_none() {
+            woa_stream::StreamConfig::load_from(&woa_radio::config_dir().join("config.json"))
+                .ok()
+                .map(|c| c.air_log)
+        } else {
+            None
+        };
+        let dir = p
+            .data_dir
+            .map(PathBuf::from)
+            .unwrap_or_else(woa_radio::data_dir);
+        let from = p
+            .from_unix
+            .unwrap_or_else(|| woa_stream::unix_now() as i64 - 86_400);
+        match air_log_json(&dir, from, p.to_unix.unwrap_or(i64::MAX), enabled) {
+            Ok(v) => Ok(ok_json(v)),
+            Err(e) => Ok(fail(e)),
+        }
     }
 
     #[tool(
@@ -3958,6 +4132,11 @@ impl WoaAgent {
         Parameters(p): Parameters<RunOrderParams>,
     ) -> Result<CallToolResult, McpError> {
         let radio = self.radio_path(p.radio_json.as_deref());
+        if p.radio_json.is_some()
+            && let Err(e) = self.network_read_ok(&radio)
+        {
+            return Ok(fail(e));
+        }
         match woa_radio::RadioShow::load(&radio) {
             Ok(show) => Ok(ok_json(run_order_json(&show, &radio))),
             Err(e) => Ok(fail(e)),
@@ -4017,6 +4196,55 @@ pub fn run_stdio(dir: impl AsRef<Path>) -> Result<(), AgentError> {
 #[cfg(test)]
 mod stream_tests {
     use super::*;
+
+    #[test]
+    fn air_log_lists_plays_and_takes_over_emergency_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Nichts da: leere Liste, keine Datenbank angelegt.
+        let v = air_log_json(tmp.path(), 0, i64::MAX, Some(true)).unwrap();
+        assert_eq!(v["rows"].as_array().map(Vec::len), Some(0));
+        assert!(!tmp.path().join(woa_library::DB_FILE).exists());
+        assert_eq!(v["enabled"], true);
+        let v = air_log_json(tmp.path(), 0, i64::MAX, Some(false)).unwrap();
+        assert_eq!(v["enabled"], false);
+
+        let t = 1_798_757_910;
+        let lib = woa_library::Library::open(&tmp.path().join(woa_library::DB_FILE)).unwrap();
+        lib.airplay_start(&woa_library::airlog::NewAirplay {
+            started: t,
+            seconds: 200.0,
+            path: "/m/a.mp3".into(),
+            source: "Playlist".into(),
+            credits: woa_library::tags::Credits {
+                title: "Zeit".into(),
+                artist: "Die Band".into(),
+                ..Default::default()
+            },
+            listeners_avg: Some(12.0),
+            ..Default::default()
+        })
+        .unwrap();
+        drop(lib);
+        let mut log = woa_radio::airlog::EmergencyLog::new(tmp.path());
+        let file = PathBuf::from("/n/Ruhe.mp3");
+        for s in 0..30 {
+            log.step(t + 300 + s, Some((1, &file)), 1.0);
+        }
+        log.close();
+
+        let v = air_log_json(tmp.path(), 0, i64::MAX, Some(true)).unwrap();
+        assert_eq!(v["emergency_imported"], 1);
+        assert_eq!(v["rows"][0]["title"], "Zeit");
+        assert_eq!(v["rows"][0]["started"], "31.12.2026 23:58:30");
+        assert_eq!(v["rows"][1]["emergency"], true);
+        assert_eq!(v["summary"]["plays"], 2);
+        assert_eq!(v["summary"]["seconds"], 230.0);
+        assert_eq!(v["air_time"]["incomplete"], true);
+        // Zeitraum grenzt ein; zweiter Aufruf übernimmt nichts doppelt.
+        let v = air_log_json(tmp.path(), t + 1, i64::MAX, None).unwrap();
+        assert_eq!(v["emergency_imported"], 0);
+        assert_eq!(v["rows"].as_array().map(Vec::len), Some(1));
+    }
 
     #[test]
     fn stream_status_reads_file_or_reports_off() {

@@ -44,7 +44,7 @@ fn session() -> (Session, TrackId, ClipId) {
 
 fn render(p: &Project, seconds: f64, file: &Arc<[f32]>) -> Vec<f32> {
     let f = Arc::clone(file);
-    render_clips(p, RATE, seconds, &mut |_: &str| Some(Arc::clone(&f)))
+    render_clips(p, RATE, seconds, &mut |_: &str| Some(Arc::clone(&f).into()))
         .expect("render")
         .0
 }
@@ -199,7 +199,7 @@ fn processed_clip_plays_without_allocation() {
         s.project(),
         &engine.transport(),
         RATE as f32,
-        &mut |_: &str| Some(Arc::clone(&f)),
+        &mut |_: &str| Some(Arc::clone(&f).into()),
         None,
         None,
         true,
@@ -287,7 +287,7 @@ fn whole_song_exports_clean() {
         files
             .iter()
             .find(|(f, _)| *f == n)
-            .map(|(_, d)| Arc::clone(d))
+            .map(|(_, d)| Arc::clone(d).into())
     };
     let seconds = 14.0 * 60.0 / 100.0;
     let (l, r) = render_clips(s.project(), RATE, seconds, &mut load).expect("render");

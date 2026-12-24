@@ -21,8 +21,10 @@ fn file() -> Arc<[f32]> {
 
 fn first_impulse(session: &Session) -> Option<usize> {
     let f = file();
-    let (l, _) =
-        render_clips(session.project(), RATE, 16.0, &mut |_| Some(Arc::clone(&f))).expect("render");
+    let (l, _) = render_clips(session.project(), RATE, 16.0, &mut |_| {
+        Some(Arc::clone(&f).into())
+    })
+    .expect("render");
     l.iter().position(|s| s.abs() > 0.01)
 }
 

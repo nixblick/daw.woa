@@ -51,7 +51,8 @@ fn wish_from_the_phone_reaches_the_list_and_back() {
         playlist: vec![
             entry("Abba - Waterloo", "/musik/abba.mp3"),
             entry("Queen - Radio Ga Ga", "/musik/queen.mp3"),
-        ],
+        ]
+        .into(),
         current: Some(0),
         running: true,
         remaining_title: 100.0,

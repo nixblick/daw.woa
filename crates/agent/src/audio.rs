@@ -4,7 +4,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -14,7 +13,9 @@ use woa_dsp::analysis::spectrum::{FLOOR_DB, bin_hz, octave_bands, peak_bin};
 use woa_dsp::analysis::stereo::StereoMeter;
 use woa_dsp::generate::{Drum, FxSweep, Note, render_drums, render_fx, render_notes};
 use woa_dsp::synth::Waveform;
-use woa_engine::clip::{load_wav_mono, project_end_seconds, render_clips_until};
+use woa_engine::clip::{
+    ClipAudio, load_clip_audio, load_wav_mono, project_end_seconds, render_clips_until,
+};
 use woa_engine::loudness::{integrated_lufs, normalize};
 use woa_model::Project;
 
@@ -323,15 +324,15 @@ pub struct Mix {
 /// jeder Clip seine Datei neu; bei 180 Clips aus wenigen Dateien und neun Renders je
 /// `analyze` (Mix und jede Spur) rund 1600 Dekodier-Läufe statt einer Handvoll.
 #[derive(Default)]
-pub struct ClipFiles(HashMap<String, Result<Arc<[f32]>, String>>);
+pub struct ClipFiles(HashMap<String, Result<ClipAudio, String>>);
 
 impl ClipFiles {
-    fn get(&mut self, dir: &Path, rel: &str) -> Result<Arc<[f32]>, String> {
+    fn get(&mut self, dir: &Path, rel: &str) -> Result<ClipAudio, String> {
         if let Some(r) = self.0.get(rel) {
             return r.clone();
         }
         let r = if woa_model::is_safe_audio_path(rel) {
-            load_wav_mono(&dir.join(rel), RATE).map_err(|e| format!("{rel}: {e}"))
+            load_clip_audio(&dir.join(rel), RATE).map_err(|e| format!("{rel}: {e}"))
         } else {
             Err(format!("{rel}: Pfad verlässt den Projektordner"))
         };
@@ -375,7 +376,7 @@ pub fn render_cached_until(
     }
     let mut errors = Vec::new();
     let mut load =
-        |rel: &str| -> Option<Arc<[f32]>> { files.get(dir, rel).map_err(|e| errors.push(e)).ok() };
+        |rel: &str| -> Option<ClipAudio> { files.get(dir, rel).map_err(|e| errors.push(e)).ok() };
     let rendered =
         render_clips_until(project, RATE, seconds, &mut load, stop).map_err(|e| e.to_string())?;
     let Some((left, right)) = rendered else {

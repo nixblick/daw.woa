@@ -16,6 +16,8 @@
 
 pub mod config;
 pub mod daemon;
+pub mod gap;
+pub mod health;
 pub mod jitter;
 pub mod kennwort;
 pub mod link;
@@ -24,6 +26,7 @@ pub mod probe;
 pub mod shoutcast;
 pub mod status;
 pub mod uplink;
+pub mod watch;
 
 pub use config::{Protocol, StreamConfig};
 pub use kennwort::Kennwort;

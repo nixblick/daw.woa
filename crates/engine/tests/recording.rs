@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
+use woa_engine::clip::ClipAudio;
 use woa_engine::clip::{clip_graph, render_clips};
 use woa_engine::{Engine, LoopRange, beats_to_samples};
 use woa_model::{
@@ -83,8 +84,8 @@ fn project(latency: usize) -> (Session, woa_model::TrackId, u64) {
     (s, t, id)
 }
 
-fn load(path: &str) -> Option<Arc<[f32]>> {
-    (path == "aufnahmen/aufnahme-001.wav").then(|| fake_input().into())
+fn load(path: &str) -> Option<ClipAudio> {
+    (path == "aufnahmen/aufnahme-001.wav").then(|| Arc::<[f32]>::from(fake_input()).into())
 }
 
 /// Alle Stellen, an denen der linke Kanal über der Schwelle liegt (ein Impuls, ein Treffer).
@@ -186,8 +187,10 @@ fn punch_range_keeps_only_its_part() {
     })
     .expect("clip");
     let file: Arc<[f32]> = v.into();
-    let (l, _) =
-        render_clips(s.project(), RATE, 12.0, &mut |_| Some(Arc::clone(&file))).expect("render");
+    let (l, _) = render_clips(s.project(), RATE, 12.0, &mut |_| {
+        Some(Arc::clone(&file).into())
+    })
+    .expect("render");
     assert_eq!(
         hits(&l).iter().map(|h| h.0).collect::<Vec<_>>(),
         [7 * BEAT],

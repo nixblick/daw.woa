@@ -170,9 +170,9 @@ fn loader(
     dir: &std::path::Path,
     rate: u32,
     errors: &mut Vec<String>,
-) -> impl FnMut(&str) -> Option<std::sync::Arc<[f32]>> {
+) -> impl FnMut(&str) -> Option<woa_engine::clip::ClipAudio> {
     // Jede Datei nur einmal dekodieren, auch wenn viele Clips sie nutzen (#579).
-    let mut files: std::collections::HashMap<String, std::sync::Arc<[f32]>> =
+    let mut files: std::collections::HashMap<String, woa_engine::clip::ClipAudio> =
         std::collections::HashMap::new();
     move |rel: &str| {
         if !woa_model::is_safe_audio_path(rel) {
@@ -180,12 +180,12 @@ fn loader(
             return None;
         }
         if let Some(f) = files.get(rel) {
-            return Some(std::sync::Arc::clone(f));
+            return Some(f.clone());
         }
-        let f = woa_engine::clip::load_wav_mono(&dir.join(rel), rate)
+        let f = woa_engine::clip::load_clip_audio(&dir.join(rel), rate)
             .map_err(|e| errors.push(format!("{rel}: {e}")))
             .ok()?;
-        files.insert(rel.to_string(), std::sync::Arc::clone(&f));
+        files.insert(rel.to_string(), f.clone());
         Some(f)
     }
 }

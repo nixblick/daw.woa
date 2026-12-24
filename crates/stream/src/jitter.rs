@@ -18,8 +18,12 @@ use std::collections::VecDeque;
 pub const TARGET_SECONDS: f32 = 0.5;
 /// Innerhalb von Ziel ± Band wird nichts nachgeregelt.
 pub const BAND_SECONDS: f32 = 0.1;
-/// Darüber wird hart auf das Ziel gekürzt (nur Notbremse, z. B. nach Standby).
-pub const MAX_SECONDS: f32 = 2.0;
+/// Darüber wird hart auf das Ziel gekürzt (nur Notbremse, z. B. nach Standby). Mehr als
+/// [`CATCH_UP_SECONDS`] plus Ziel: Hängt woa-streamd kurz, wartet der Ton hier auf ihn.
+pub const MAX_SECONDS: f32 = 4.0;
+/// So langen Rückstand holt woa-streamd auf, statt ihn zu überspringen. Der Hörer hat Sekunden
+/// Vorlauf und merkt davon nichts.
+pub const CATCH_UP_SECONDS: u32 = 3;
 
 /// Stereo verschachtelt (`l, r, l, r, …`).
 #[derive(Debug)]
@@ -75,6 +79,21 @@ impl LiveBuffer {
             self.q.drain(..cut);
             self.trims = self.trims.saturating_add(1);
         }
+    }
+
+    /// So viele Frames Rückstand holt der Sende-Takt auf: was hier wirklich wartet, höchstens
+    /// [`CATCH_UP_SECONDS`]. Stand der ganze Rechner, fehlt der Ton dazu; Aufholen hieße dann
+    /// Stille senden. Eine Sekunde geht immer.
+    pub fn catch_up_frames(&self, rate: u32) -> u64 {
+        let rate = u64::from(rate);
+        (self.frames() as u64).clamp(rate, rate * u64::from(CATCH_UP_SECONDS))
+    }
+
+    /// Kürzt auf das Ziel, wenn der Sende-Takt Rückstand übersprungen hat: Sonst bliebe die
+    /// Verzögerung fast eine Stunde stehen und der nächste Hänger liefe über.
+    pub fn cut_to_target(&mut self) {
+        let cut = self.frames().saturating_sub(self.target) * 2;
+        self.q.drain(..cut);
     }
 
     /// Füllt einen Block. `count`: Unterlauf zählen (nur bei verbundener Oberfläche).
@@ -146,6 +165,22 @@ mod tests {
     const RATE: u32 = 44_100;
     const BLOCK: usize = 882; // 20 ms
     const RAMP: u64 = 1 << 20;
+
+    #[test]
+    fn only_what_is_buffered_is_caught_up() {
+        let mut b = LiveBuffer::new(RATE);
+        let secs = |s: f32| vec![0.1; (s * RATE as f32) as usize * 2];
+        let rate = u64::from(RATE);
+        b.push(&secs(0.5));
+        assert_eq!(b.catch_up_frames(RATE), rate, "Rechner stand: wie früher");
+        b.push(&secs(2.0));
+        assert_eq!(b.catch_up_frames(RATE), rate * 5 / 2);
+        b.push(&secs(1.4));
+        assert_eq!(b.catch_up_frames(RATE), rate * 3);
+        assert_eq!(b.trims, 0);
+        b.cut_to_target();
+        assert_eq!(b.millis(RATE), 500);
+    }
 
     /// Fake-Quelle: Rampe (Wert = Frame-Nummer), in unregelmäßigen Häppchen, mit
     /// Uhrenabweichung `ppm` und Hängern. Fake-Senke: Blöcke im Takt der Systemuhr.

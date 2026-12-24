@@ -334,6 +334,12 @@ impl WoaApp {
             // Fotomodus der Hörer-Statistik: Beispielzahlen statt Server.
             self.hoerer.demo();
         }
+        if first && let Ok(v) = std::env::var("WOA_SENDEPROTOKOLL") {
+            // Fotomodus des Sendeprotokolls: Beispielzeilen statt Datenbank;
+            // `WOA_SENDEPROTOKOLL=meldung` mit Meldehilfe.
+            self.config.meldehilfe = v == "meldung";
+            self.sendeprotokoll.demo();
+        }
         if first && std::env::var_os("WOA_PIANOROLL").is_some() {
             // Fotomodus der Piano-Roll: ersten MIDI-Clip öffnen, zwei Noten wählen;
             // `WOA_PIANOROLL=kit` nimmt eine Kit-Spur (Drum-Raster), sonst keine.
@@ -747,6 +753,15 @@ impl WoaApp {
             if ui
                 .checkbox(&mut self.hoerer.open, "Hörer-Statistik")
                 .on_hover_text("Hörer jetzt, Verlauf der Sendung und vergangene Sendungen (vom eigenen Server)")
+                .clicked()
+            {
+                ui.close();
+            }
+            if ui
+                .checkbox(&mut self.sendeprotokoll.open, "Sendeprotokoll")
+                .on_hover_text(
+                    "Was auf Sendung lief, mit Dauer und Hörern; als CSV speichern",
+                )
                 .clicked()
             {
                 ui.close();

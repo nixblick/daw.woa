@@ -45,6 +45,7 @@ live; gleichzeitiges Speichern in ihm und im Fenster überschreibt sich.
 | `set_trim` | `track`, `trim_db` | Eingangs-Trim in dB (−24 bis +24), vor den Inserts, getrennt vom Gain; ein Undo-Schritt |
 | `set_pan` | `track`, `pan` (-1..1) | Panorama |
 | `output_levels` | – | **nur lesend, nur Live-Modus** (die App läuft): Spitze je Ausgang des Radios `notebook`, `stream`, `pfl` (Vorhören) linear und in dBFS (`null` = still), `radio` = Radio- oder Party-Modus aktiv, `age_ms` = Alter der Messung. Ändert nichts, kein Undo-Schritt, leiht die Sitzung nicht |
+| `engine_status` | – | **nur lesend, nur Live-Modus** (#582): je Ausgang der App (`player`, `radio`, `pfl` …) Gerät, `rate`, `buffer_frames`/`buffer_ms` des letzten Callbacks, `xruns` (= `late_callbacks`, Callback länger als sein Puffer, plus `driver_underruns`), Callback-Last in Prozent der Pufferzeit (`cb_avg_pct` seit dem Öffnen, `cb_max_pct` seit der letzten 2-Minuten-Zusammenfassung, `cb_last_pct`), dazu `xruns_total`. Ändert nichts, leiht die Sitzung nicht |
 | `set_mute` | `track`, `mute` | stumm schalten |
 | `set_tempo` | `bpm` | Projekttempo |
 | `set_solo` | `track`, `solo` | Solo; ist eine Spur auf Solo, klingen nur Solo-Spuren |

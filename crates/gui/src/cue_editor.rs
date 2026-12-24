@@ -11,8 +11,9 @@ use woa_radio::Cues;
 
 use crate::theme;
 
-/// Rate, in der die Wellenform gelesen wird (reicht für die Anzeige).
-const PEAK_RATE: u32 = 8_000;
+/// Rate, in der der Titel gelesen wird: dieselbe wie im Sendeablauf, damit der geschätzte
+/// Gesangsbeginn hier und in der Playlist gleich ist.
+const PEAK_RATE: u32 = woa_radio::audio::ESTIMATE_RATE;
 /// Balken der Wellenform.
 const BINS: usize = 600;
 
@@ -48,7 +49,7 @@ impl Marker {
     fn color(self) -> egui::Color32 {
         match self {
             Marker::CueIn | Marker::CueOut => theme::ok(),
-            Marker::Ramp => theme::accent(),
+            Marker::Ramp => theme::accent_2(),
             Marker::Hook => theme::cue(),
             Marker::FadeOut => theme::on_air(),
         }
@@ -90,6 +91,13 @@ pub enum CueAction {
     Redo,
 }
 
+/// Zeit auf eine Zehntelsekunde: „1:05.3“.
+pub fn fine_clock(seconds: f64) -> String {
+    let t = (seconds.max(0.0) * 10.0).round() / 10.0;
+    let m = (t / 60.0).floor();
+    format!("{}:{:04.1}", m as u64, t - m * 60.0)
+}
+
 /// Höchstwerte je Balken (0..1).
 pub fn peaks(left: &[f32], right: &[f32], bins: usize) -> Vec<f32> {
     let n = left.len().min(right.len());
@@ -112,14 +120,17 @@ pub fn peaks(left: &[f32], right: &[f32], bins: usize) -> Vec<f32> {
 }
 
 /// Wellenform und Länge in Sekunden, oder Fehler.
-type PeakResult = Result<(Vec<f32>, f64, Cues), String>;
+/// Wellenform, Länge, Vorschläge und ob der Ramp-Vorschlag sicher ist.
+type PeakResult = Result<(Vec<f32>, f64, Cues, bool), String>;
 
 /// Ein offener Editor.
 pub struct CueEditor {
     pub index: usize,
     pub path: PathBuf,
-    /// Cart-Wall statt Playlist: `index` ist das Cart, nur Cue-In und Cue-Out zählen.
+    /// Cart-Wall statt Playlist: `index` ist das Cart, es zählen Cue-In, Ramp und Cue-Out.
     pub cart: bool,
+    /// Cart-Wall-Satz, zu dem das Cart gehört.
+    pub cart_set: usize,
     /// Deck statt Cart: `index` ist das Deck (mit `cart` gesetzt).
     pub deck: bool,
     title: String,
@@ -131,6 +142,13 @@ pub struct CueEditor {
     error: Option<String>,
     /// Vorschlag aus der Analyse (Stille vorn und hinten, Ausklang, Gesang geschätzt).
     auto: Cues,
+    /// Stelle des laufenden Vorhörens dieses Titels (Sekunden ab Dateianfang), vom Aufrufer
+    /// je Bild gesetzt; `None`, wenn gerade nicht dieser Titel vorgehört wird.
+    pub pfl_at: Option<f64>,
+    /// Ist der Ramp-Vorschlag in `auto` eine sichere Schätzung (sonst nur ein Kandidat)?
+    ramp_sure: bool,
+    /// Zeit unter der Maus in der Wellenform (Sekunden).
+    hover_at: Option<f64>,
     /// Stelle des letzten Rechtsklicks in die Wellenform (Sekunden), für „Gesang beginnt hier“.
     menu_at: Option<f64>,
 }
@@ -151,12 +169,16 @@ impl CueEditor {
             .spawn(move || {
                 let r = woa_radio::audio::load_stereo(&p, PEAK_RATE).map(|s| {
                     let mut auto = woa_radio::audio::suggest_cues(&s.left, &s.right, PEAK_RATE);
-                    auto.ramp =
-                        woa_dsp::analysis::vocal::detect_vocal_start(&s.left, &s.right, PEAK_RATE);
+                    // Auch ein unsicherer Kandidat wird angeboten (zum Übernehmen, Wunsch eines
+                    // Moderators 22.12.2026); die Playlist zeigt nur sichere Werte.
+                    let hint =
+                        woa_dsp::analysis::vocal::suggest_vocal_start(&s.left, &s.right, PEAK_RATE);
+                    auto.ramp = hint.map(|(t, _)| t);
                     (
                         peaks(&s.left, &s.right, BINS),
                         s.frames() as f64 / f64::from(PEAK_RATE),
                         auto,
+                        hint.is_some_and(|(_, sure)| sure),
                     )
                 });
                 let _ = tx.send(r);
@@ -166,6 +188,7 @@ impl CueEditor {
             index,
             path,
             cart: false,
+            cart_set: 0,
             deck: false,
             title,
             seconds,
@@ -176,13 +199,16 @@ impl CueEditor {
             error,
             auto: Cues::default(),
             menu_at: None,
+            pfl_at: None,
+            hover_at: None,
+            ramp_sure: false,
         }
     }
 
-    /// Die Marker, die dieser Editor anbietet: bei einem Cart nur Anfang und Ende.
+    /// Die Marker, die dieser Editor anbietet: bei Cart und Deck Anfang, Ramp und Ende.
     fn markers(&self) -> &'static [Marker] {
         if self.cart {
-            &[Marker::CueIn, Marker::CueOut]
+            &[Marker::CueIn, Marker::Ramp, Marker::CueOut]
         } else {
             &Marker::ALL
         }
@@ -193,6 +219,7 @@ impl CueEditor {
         AUTO_MARKERS
             .iter()
             .filter(|m| self.markers().contains(m))
+            .filter(|m| **m != Marker::Ramp || self.ramp_sure)
             .any(|m| m.get(&self.draft).is_none() && m.get(&self.auto).is_some())
     }
 
@@ -203,6 +230,8 @@ impl CueEditor {
         for m in AUTO_MARKERS
             .into_iter()
             .filter(|m| self.markers().contains(m))
+            // Eine unsichere Ramp nur über ihren eigenen Knopf, nicht im Paket.
+            .filter(|m| *m != Marker::Ramp || self.ramp_sure)
         {
             if m.get(&next).is_none() {
                 m.set(&mut next, m.get(&self.auto));
@@ -239,8 +268,9 @@ impl CueEditor {
     fn poll(&mut self) {
         let Some(rx) = &self.loading else { return };
         match rx.try_recv() {
-            Ok(Ok((p, secs, auto))) => {
+            Ok(Ok((p, secs, auto, sure))) => {
                 self.auto = auto;
+                self.ramp_sure = sure;
                 self.peaks = Some(p);
                 self.seconds.get_or_insert(secs);
                 self.loading = None;
@@ -304,10 +334,51 @@ impl CueEditor {
                 );
             }
         });
+        // Beim Vorhören: laufende Zeit und den gewählten Marker genau dort setzen (Wunsch eines
+        // Moderators, 22.12.2026). Sonst die Zeit unter der Maus.
+        ui.horizontal(|ui| {
+            if let Some(t) = self.pfl_at.filter(|t| t.is_finite()) {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} Vorhören {}",
+                        theme::ic::HEADPHONES,
+                        fine_clock(t)
+                    ))
+                    .monospace()
+                    .size(15.0)
+                    .color(theme::accent_2()),
+                );
+                if ui
+                    .button(format!("{} hier setzen", self.marker.label()))
+                    .on_hover_text("Setzt den gewählten Marker an die Stelle, die gerade läuft")
+                    .clicked()
+                {
+                    self.marker.set(
+                        &mut self.draft,
+                        Some((t.clamp(0.0, len) * 100.0).round() / 100.0),
+                    );
+                }
+            } else if let Some(t) = self.hover_at {
+                ui.label(
+                    egui::RichText::new(format!("Maus {}", fine_clock(t)))
+                        .monospace()
+                        .color(theme::text_dim()),
+                );
+            } else {
+                ui.label(
+                    egui::RichText::new("Vorhören zeigt hier die laufende Zeit")
+                        .color(theme::text_dim()),
+                );
+            }
+        });
         let (rect, resp) = ui.allocate_exact_size(
             egui::vec2(ui.available_width().max(200.0), 110.0),
             egui::Sense::click_and_drag(),
         );
+        self.hover_at = resp
+            .hover_pos()
+            .filter(|_| len > 0.0)
+            .map(|p| (f64::from((p.x - rect.left()) / rect.width()) * len).clamp(0.0, len));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 4.0, theme::well());
         let x_of = |s: f64| rect.left() + (s / len.max(1e-9)) as f32 * rect.width();
@@ -358,6 +429,22 @@ impl CueEditor {
                     );
                 }
             }
+            if let Some(t) = self.pfl_at.filter(|t| t.is_finite() && *t <= len) {
+                let x = x_of(t);
+                painter.line_segment(
+                    [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                    egui::Stroke::new(2.0, theme::accent_2()),
+                );
+                painter.text(
+                    egui::pos2(x + 3.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    fine_clock(t),
+                    egui::FontId::monospace(11.0),
+                    theme::accent_2(),
+                );
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(50));
+            }
             // Vorschläge der Analyse als blasse Linien, solange der Marker nicht gesetzt ist.
             for m in AUTO_MARKERS {
                 if m.get(&self.draft).is_none()
@@ -371,8 +458,10 @@ impl CueEditor {
                     painter.text(
                         egui::pos2(x + 3.0, rect.bottom() - 2.0),
                         egui::Align2::LEFT_BOTTOM,
-                        if m == Marker::Ramp {
+                        if m == Marker::Ramp && self.ramp_sure {
                             "Gesang (geschätzt)".to_string()
+                        } else if m == Marker::Ramp {
+                            "Gesang? (unsicher)".to_string()
                         } else {
                             format!("{} (Vorschlag)", m.label())
                         },
@@ -395,22 +484,20 @@ impl CueEditor {
                 let s = (f64::from((pos.x - rect.left()) / rect.width()) * len).clamp(0.0, len);
                 self.menu_at = Some((s * 100.0).round() / 100.0);
             }
-            if !self.cart {
-                resp.context_menu(|ui| {
-                    if let Some(s) = self.menu_at
-                        && ui
-                            .button(format!(
-                                "{} Gesang beginnt hier ({})",
-                                theme::ic::MICROPHONE_STAGE,
-                                crate::radio::clock(s)
-                            ))
-                            .clicked()
-                    {
-                        self.set_vocal_here(s);
-                        ui.close();
-                    }
-                });
-            }
+            resp.context_menu(|ui| {
+                if let Some(s) = self.menu_at
+                    && ui
+                        .button(format!(
+                            "{} Gesang beginnt hier ({})",
+                            theme::ic::MICROPHONE_STAGE,
+                            crate::radio::clock(s)
+                        ))
+                        .clicked()
+                {
+                    self.set_vocal_here(s);
+                    ui.close();
+                }
+            });
         }
         ui.add_space(4.0);
         egui::Grid::new("woa-cue-values")
@@ -448,6 +535,39 @@ impl CueEditor {
                     ui.end_row();
                 }
             });
+        // Ramp-Vorschlag einzeln übernehmen, auch wenn WOA unsicher ist.
+        if self.markers().contains(&Marker::Ramp)
+            && self.draft.ramp.is_none()
+            && let Some(t) = self.auto.ramp
+        {
+            ui.horizontal(|ui| {
+                let what = if self.ramp_sure {
+                    "geschätzt"
+                } else {
+                    "unsicher, bitte gegenhören"
+                };
+                if ui
+                    .button(format!(
+                        "{} Ramp-Vorschlag übernehmen: {} ({what})",
+                        theme::ic::MICROPHONE_STAGE,
+                        fine_clock(t)
+                    ))
+                    .on_hover_text(
+                        "Setzt die Ramp-Marke an die erkannte Stelle; danach frei verschiebbar",
+                    )
+                    .clicked()
+                {
+                    self.set_vocal_here((t * 100.0).round() / 100.0);
+                }
+                if pfl_available
+                    && ui
+                        .button(format!("{} ab 3 s davor hören", theme::ic::HEADPHONES))
+                        .clicked()
+                {
+                    out.push(CueAction::Preview(self.index, (t - 3.0).max(0.0)));
+                }
+            });
+        }
         ui.horizontal(|ui| {
             let can_fill = self.can_fill_auto();
             if ui
@@ -568,6 +688,35 @@ mod tests {
         w.finalize().unwrap();
     }
 
+    /// Eine unsichere Ramp setzt „Vorschlag einsetzen“ nicht mit (nur ihr eigener Knopf).
+    #[test]
+    fn unsure_ramp_is_not_filled_in_bulk() {
+        let mut ed = CueEditor::open(
+            0,
+            "/gibt/es/nicht.wav".into(),
+            "x".into(),
+            None,
+            Cues::default(),
+        );
+        let t0 = std::time::Instant::now();
+        while ed.loading.is_some() {
+            assert!(t0.elapsed().as_secs() < 30, "loading hangs");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            ed.poll();
+        }
+        ed.seconds = Some(60.0);
+        ed.auto = Cues {
+            ramp: Some(10.0),
+            ..Cues::default()
+        };
+        ed.ramp_sure = false;
+        assert!(!ed.can_fill_auto());
+        assert!(!ed.fill_auto());
+        ed.ramp_sure = true;
+        assert!(ed.fill_auto());
+        assert_eq!(ed.draft.ramp, Some(10.0));
+    }
+
     #[test]
     fn auto_cues_fill_only_what_is_missing() {
         let dir = tempfile::tempdir().unwrap();
@@ -602,6 +751,13 @@ mod tests {
         assert!(ed.draft.validate(ed.seconds).is_ok());
         assert!(!ed.can_fill_auto());
         assert!(!ed.fill_auto(), "zweites Mal nichts zu tun");
+    }
+
+    #[test]
+    fn fine_clock_shows_tenths() {
+        assert_eq!(fine_clock(0.0), "0:00.0");
+        assert_eq!(fine_clock(65.34), "1:05.3");
+        assert_eq!(fine_clock(59.96), "1:00.0");
     }
 
     #[test]

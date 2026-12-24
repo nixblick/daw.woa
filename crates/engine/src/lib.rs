@@ -37,6 +37,7 @@ pub mod export;
 pub mod ffmpeg;
 pub mod input_trim;
 pub mod live_peaks;
+pub mod load;
 pub mod localtime;
 pub mod loudness;
 pub mod midi_clip;

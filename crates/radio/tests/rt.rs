@@ -128,7 +128,7 @@ fn ducking_cart_mic_stop_and_recording() {
     block(&mut c, &mut m, &mut l, &mut r);
     let with_cart = l[BLOCK - 1];
     assert!(with_cart > music * 1.1, "{with_cart} vs {music}");
-    assert_ne!(c.status().carts.load(Ordering::Acquire) & (1 << 4), 0);
+    assert_ne!(c.status().carts[0].load(Ordering::Acquire) & (1 << 4), 0);
 
     // Mic open and spoken into (a quiet ±0.01 voice, above the gate): music glides down by
     // 12 dB, no step larger than a small fraction. Averaging two samples cancels the voice.
@@ -150,7 +150,7 @@ fn ducking_cart_mic_stop_and_recording() {
         last = (l[BLOCK - 1] + l[BLOCK - 2]) / 2.0;
     }
     // The cart (0.1 s) is over by now; only ducked music remains.
-    assert_eq!(c.status().carts.load(Ordering::Acquire) & (1 << 4), 0);
+    assert_eq!(c.status().carts[0].load(Ordering::Acquire) & (1 << 4), 0);
     let ratio = 20.0 * (last / music).log10();
     assert!((ratio + 12.0).abs() < 0.2, "ducked by {ratio} dB");
     assert!(max_step < 0.12, "smooth: {max_step}");
@@ -360,7 +360,7 @@ fn level_faders_scale_music_and_carts_smoothly() {
         block(&mut c, &mut m, &mut l, &mut r);
     }
     assert_ne!(
-        c.status().carts.load(Ordering::Acquire) & 1,
+        c.status().carts[0].load(Ordering::Acquire) & 1,
         0,
         "Cart läuft"
     );
@@ -538,7 +538,7 @@ fn cart_plays_only_between_its_cue_points() {
     .unwrap();
     let cut = cart_frames(&mut c, &mut m, 2, 2.5);
     assert!((cut as f64 / f64::from(SR) - 0.75).abs() < 0.02, "{cut}");
-    assert_eq!(c.status().carts.load(Ordering::Acquire) & (1 << 2), 0);
+    assert_eq!(c.status().carts[0].load(Ordering::Acquire) & (1 << 2), 0);
     // Ein Ende hinter der Datei oder vor dem Anfang wird abgelehnt.
     let past = Cues {
         cue_out: Some(5.0),
@@ -627,7 +627,7 @@ fn cart_ducks_music_and_releases_in_the_set_time() {
         for _ in 0..210 {
             block(&mut c, &mut m, &mut l, &mut r);
         }
-        assert_eq!(c.status().carts.load(Ordering::Acquire), 0);
+        assert_eq!(c.status().carts[0].load(Ordering::Acquire), 0);
         let after = l[BLOCK - 1] / music;
         assert!((after - 1.0).abs() < 0.02, "back to {after}");
     }
@@ -761,7 +761,7 @@ fn running_cart_survives_cart_set_switch() {
     let mut r = vec![0.0f32; BLOCK];
     c.trigger_cart(0);
     block(&mut c, &mut m, &mut l, &mut r);
-    assert_ne!(c.status().carts.load(Ordering::Acquire) & 1, 0);
+    assert_ne!(c.status().carts[0].load(Ordering::Acquire) & 1, 0);
 
     c.select_cart_set(1).unwrap();
     assert!(c.show().carts[0].is_none());
@@ -770,7 +770,7 @@ fn running_cart_survives_cart_set_switch() {
         block(&mut c, &mut m, &mut l, &mut r);
     }
     assert_ne!(
-        c.status().carts.load(Ordering::Acquire) & 1,
+        c.status().carts[0].load(Ordering::Acquire) & 1,
         0,
         "läuft weiter"
     );
@@ -780,6 +780,86 @@ fn running_cart_survives_cart_set_switch() {
     assert!(c.show().carts[0].is_some());
     assert!(c.cart_seconds(0).is_some());
     assert!(c.select_cart_set(9).is_err());
+}
+
+/// Moderator 22.12.2026: Ein Cart aus Satz 2 lief, und nach dem Satzwechsel leuchtete derselbe
+/// Platz im neuen Satz; ein Druck darauf hielt den Cart aus Satz 2 an. Jetzt gehört jeder Cart
+/// zu seinem Satz, und das Protokoll nennt die Datei, die wirklich läuft.
+#[test]
+fn a_running_cart_belongs_to_its_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (one, two) = (tmp.path().join("eins.wav"), tmp.path().join("zwei.wav"));
+    write_tone(&one, 2.0, 0.0, 0.1);
+    write_tone(&two, 2.0, 0.0, 0.1);
+    let (mut c, mut m) = Controller::new(RadioShow::default(), SR);
+    let mut l = vec![0.0f32; BLOCK];
+    let mut r = vec![0.0f32; BLOCK];
+    c.assign_cart(5, Some(one)).unwrap();
+    c.select_cart_set(1).unwrap();
+    c.assign_cart(5, Some(two)).unwrap();
+    c.trigger_cart(5);
+    block(&mut c, &mut m, &mut l, &mut r);
+    assert!(c.cart_playing(5));
+
+    // Satz 1: Platz 6 steht, obwohl der aus Satz 2 läuft.
+    c.select_cart_set(0).unwrap();
+    assert!(!c.cart_playing(5));
+    assert_eq!(c.cart_remaining(5), 0.0);
+    assert_eq!(c.carts_playing(1), 1 << 5);
+    let names = |c: &Controller| -> Vec<(usize, String)> {
+        c.carts_on_air()
+            .into_iter()
+            .map(|a| (a.set, a.title))
+            .collect()
+    };
+    assert_eq!(names(&c), [(1, "zwei".to_string())]);
+
+    // Der Druck startet den Cart aus Satz 1, der andere läuft weiter.
+    c.trigger_cart(5);
+    block(&mut c, &mut m, &mut l, &mut r);
+    assert!(c.cart_playing(5));
+    assert_eq!(
+        names(&c),
+        [(0, "eins".to_string()), (1, "zwei".to_string())]
+    );
+
+    // Ausblenden und Stopp treffen nur den gezeigten Satz.
+    c.fade_cart(5);
+    c.fade_cart(5);
+    block(&mut c, &mut m, &mut l, &mut r);
+    assert!(!c.cart_playing(5));
+    c.select_cart_set(1).unwrap();
+    assert!(c.cart_playing(5));
+    c.trigger_cart(5);
+    block(&mut c, &mut m, &mut l, &mut r);
+    assert!(c.carts_on_air().is_empty());
+    assert!(!c.anything_running());
+}
+
+/// Fade alles nimmt auch Carts aus nicht gezeigten Sätzen mit.
+#[test]
+fn fade_all_reaches_carts_of_other_sets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.wav");
+    write_tone(&a, 5.0, 0.0, 0.1);
+    let show = RadioShow {
+        fade_seconds: 0.1,
+        ..RadioShow::default()
+    };
+    let (mut c, mut m) = Controller::new(show, SR);
+    let mut l = vec![0.0f32; BLOCK];
+    let mut r = vec![0.0f32; BLOCK];
+    c.select_cart_set(4).unwrap();
+    c.assign_cart(15, Some(a)).unwrap();
+    c.trigger_cart(15);
+    block(&mut c, &mut m, &mut l, &mut r);
+    c.select_cart_set(0).unwrap();
+    assert!(c.anything_running(), "Cart aus Satz 5 läuft");
+    c.fade_all();
+    for _ in 0..(SR as usize * 2 / BLOCK) {
+        block(&mut c, &mut m, &mut l, &mut r);
+    }
+    assert!(!c.anything_running());
 }
 
 /// Moderator 05.11.2026: offenes, aber stilles Mikro hält die Musik nur 0,5 s unten; danach
@@ -894,4 +974,187 @@ fn mic_meter_shows_signal_while_closed() {
         "Anzeige bei geschlossenem Mikro still: {meter}"
     );
     assert!(out < 1e-6, "geschlossenes Mikro hörbar: {out}");
+}
+
+/// #655: Ein Satzwechsel, dessen Carts nicht im Zwischenspeicher liegen, lädt sie nicht am
+/// Stück (Sekunden Stillstand des Control-Threads), sondern nach und nach wie beim Öffnen;
+/// ein früher gedrückter Cart lädt sofort.
+#[test]
+fn cart_set_switch_defers_uncached_carts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.wav");
+    let b = tmp.path().join("b.wav");
+    write_tone(&a, 1.0, 0.0, 0.1);
+    write_tone(&b, 2.0, 0.0, 0.1);
+    let (mut c, _m) = Controller::new(RadioShow::default(), SR);
+    c.assign_cart(0, Some(a)).unwrap();
+    c.select_cart_set(1).unwrap();
+    c.assign_cart(0, Some(b)).unwrap();
+    // Frischer Controller: leerer Zwischenspeicher.
+    let (mut c, _m) = Controller::new(c.show().clone(), SR);
+    c.select_cart_set(0).unwrap();
+    assert!(c.cart_seconds(0).is_none(), "noch nicht geladen");
+    c.trigger_cart(0);
+    assert!(
+        (c.cart_seconds(0).unwrap() - 1.0).abs() < 0.01,
+        "Druck lädt sofort"
+    );
+    c.select_cart_set(1).unwrap();
+    assert!(c.cart_seconds(0).is_some(), "Satz 2 war noch im Speicher");
+    c.select_cart_set(0).unwrap();
+    assert!(c.cart_seconds(0).is_some(), "Satz 1 war noch im Speicher");
+    while c.load_next_audio() {}
+}
+
+/// #655: Im Betrieb dekodiert ein Hintergrund-Thread die Carts. Der Control-Thread gibt nur
+/// den Auftrag heraus, lädt Decks weiter selbst und setzt das Ergebnis ein, wenn der Platz noch
+/// darauf wartet. Ein veraltetes Ergebnis (Satz inzwischen gewechselt) landet nur im Speicher.
+#[test]
+fn carts_are_decoded_off_the_control_thread() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.wav");
+    let b = tmp.path().join("b.wav");
+    write_tone(&a, 1.0, 0.0, 0.1);
+    write_tone(&b, 2.0, 0.0, 0.1);
+    let (mut c, _m) = Controller::new(RadioShow::default(), SR);
+    c.assign_cart(0, Some(a.clone())).unwrap();
+    c.select_cart_set(1).unwrap();
+    c.assign_cart(0, Some(b.clone())).unwrap();
+    let (mut c, _m) = Controller::new_deferred(c.show().clone(), SR);
+    c.select_cart_set(0).unwrap();
+    assert!(c.cart_loading(0));
+    assert!(!c.load_next_deck(), "Carts lädt nicht der Control-Thread");
+    let (slot, path) = c.take_cart_job().unwrap();
+    assert_eq!((slot, &path), (0, &a));
+    assert!(
+        c.take_cart_job().is_none(),
+        "derselbe Auftrag nicht doppelt"
+    );
+    // Satz gewechselt, bevor das Ergebnis kommt: Platz 0 wartet jetzt auf b.
+    c.select_cart_set(1).unwrap();
+    let load = |p: &std::path::Path| woa_radio::audio::load_stereo(p, SR).map(|s| (s, None));
+    c.cart_decoded(slot, &path, load(&path));
+    assert!(
+        c.cart_seconds(0).is_none(),
+        "a gehört nicht mehr auf Platz 0"
+    );
+    let (slot, path) = c.take_cart_job().unwrap();
+    assert_eq!(path, b);
+    c.cart_decoded(slot, &path, load(&path));
+    assert!((c.cart_seconds(0).unwrap() - 2.0).abs() < 0.01);
+    assert!(!c.cart_loading(0));
+    // a liegt schon im Speicher: zurück zu Satz 1 ist sofort da.
+    c.select_cart_set(0).unwrap();
+    assert!((c.cart_seconds(0).unwrap() - 1.0).abs() < 0.01);
+}
+
+/// Review 22.12.2026: Im Betrieb liest ein Hintergrund-Thread das Deck; der Control-Thread
+/// legt es erst ein, wenn es fertig ist. Eine kleine Datei spielt beim Drücken sofort.
+#[test]
+fn decks_load_in_the_background() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.wav");
+    write_tone(&a, 1.0, 0.0, 0.1);
+    let (mut c, _m) = Controller::new_deferred(RadioShow::default(), SR);
+    c.set_background_loading(true);
+    c.deck_load(0, a.clone(), woa_radio::Cues::default())
+        .unwrap();
+    assert!(c.deck_loading(0), "liegt erst beim Hintergrund-Lader");
+    let t0 = std::time::Instant::now();
+    while c.deck_loading(0) {
+        assert!(t0.elapsed().as_secs() < 20, "Deck nie geladen");
+        c.load_next_deck();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(c.show().decks[0].is_some());
+    // Kleine Datei, noch nicht im Hintergrund fertig: Druck lädt sofort.
+    let b = tmp.path().join("b.wav");
+    write_tone(&b, 0.5, 0.0, 0.1);
+    c.deck_load(1, b, woa_radio::Cues::default()).unwrap();
+    c.deck_play(1);
+    assert!(!c.deck_loading(1), "kleine Datei spielt beim Drücken");
+    // Unlesbare Datei: Meldung statt endlosem Warten.
+    let bad = tmp.path().join("kaputt.wav");
+    std::fs::write(&bad, b"kein wav").unwrap();
+    c.deck_load(2, bad, woa_radio::Cues::default()).unwrap();
+    let t0 = std::time::Instant::now();
+    while c.deck_loading(2) {
+        assert!(t0.elapsed().as_secs() < 20, "Fehler nie gemeldet");
+        c.load_next_deck();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(c.show().decks[2].is_none());
+    assert!(c.take_message().is_some());
+}
+
+/// Review 22.12.2026: Ändert sich ein Deck von außen (radio.json), während WOA im Hintergrund
+/// lädt, darf das alte Deck nicht unter dem neuen Titel weiterspielen.
+#[test]
+fn deck_changed_outside_does_not_keep_the_old_buffer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.wav");
+    let b = tmp.path().join("b.wav");
+    write_tone(&a, 1.0, 0.0, 0.1);
+    write_tone(&b, 2.0, 0.0, 0.1);
+    let (mut c, _m) = Controller::new(RadioShow::default(), SR);
+    c.deck_load(0, a, woa_radio::Cues::default()).unwrap();
+    assert!(!c.deck_loading(0));
+    c.set_background_loading(true);
+    let mut show = c.show().clone();
+    show.decks[0] = Some(woa_radio::show::CartEntry::new(b));
+    c.replace_show(show);
+    assert!(c.deck_loading(0), "neue Datei lädt im Hintergrund");
+    c.deck_play(0);
+    // Das Deck ist leer, bis b geladen ist: nichts Altes läuft an.
+    let t0 = std::time::Instant::now();
+    while c.deck_loading(0) {
+        assert!(t0.elapsed().as_secs() < 20, "Deck nie geladen");
+        c.load_next_deck();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Eine radio.json von 0.42.72 (vor dem Update) behält ihre Werte; was es noch nicht gab, kommt
+/// mit der Vorgabe dazu.
+#[test]
+fn show_from_before_the_update_keeps_its_settings() {
+    let old = RadioShow::from_json(
+        r#"{"version":1,"duck_db":-9.0,"cart_duck":false,"target_lufs":-14.0,
+            "crossfade_seconds":4.5,"duck_hold_seconds":0.8,
+            "out_monitor":{"db":2.0,"mute":false},"out_stream":{"db":-1.5,"mute":false}}"#,
+    )
+    .unwrap();
+    assert_eq!((old.duck_db, old.target_lufs), (-9.0, -14.0));
+    assert_eq!((old.crossfade_seconds, old.duck_hold_seconds), (4.5, 0.8));
+    assert_eq!((old.out_monitor.db, old.out_stream.db), (2.0, -1.5));
+    assert!(!old.cart_duck);
+    assert!(old.carts_duck_carts);
+    assert_eq!(old.levels, woa_radio::show::SourceLevels::default());
+}
+
+/// Gespeicherte Regler wirken ab dem ersten Ton, nicht nur in der Anzeige. Neuladen der Sendung
+/// von außen verstellt das laufende Pult nicht.
+#[test]
+fn stored_source_faders_reach_the_mixer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("musik.wav");
+    write_tone(&a, 4.0, 0.0, 0.2);
+    let play = |db: f64| {
+        let mut show = show_of(std::slice::from_ref(&a), 3.0);
+        show.levels.music = db;
+        let outside = show_of(std::slice::from_ref(&a), 3.0);
+        let (mut c, mut m) = Controller::new(show, SR);
+        c.start();
+        let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+        for _ in 0..60 {
+            block(&mut c, &mut m, &mut l, &mut r);
+        }
+        c.replace_show(outside);
+        for _ in 0..60 {
+            block(&mut c, &mut m, &mut l, &mut r);
+        }
+        l[BLOCK - 1]
+    };
+    let ratio = play(-6.0206) / play(0.0);
+    assert!((ratio - 0.5).abs() < 0.01, "Musik bei -6 dB: {ratio}");
 }
