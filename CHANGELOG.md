@@ -4,6 +4,7 @@
 
 - **Abhängigkeit cookie 0.18.3 (RUSTSEC-2026-0594):** Die Bibliothek steht nur im `Cargo.lock` und wird nicht mitgebaut. An der App ändert sich nichts.
 - **CI wieder grün mit Rust 1.101:** Die heute erschienene Version von clippy meldet drei Stellen im Sendeprotokoll (`then` statt `then_some`) und ein Testmodul mitten in der Datei. Das Verhalten ist gleich geblieben.
+- **Bausteine der CI aktualisiert:** checkout v7, download-artifact v8, install-action 2.91.2. Betrifft nur Bau und Prüfung, nicht die App.
 
 ## 0.42.75 — 2026-12-24
 
