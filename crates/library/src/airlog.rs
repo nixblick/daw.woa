@@ -225,7 +225,7 @@ impl Library {
             f.seconds += r.play.seconds;
             f.music_seconds += r.play.seconds;
         }
-        f.listeners_avg = (time > 0.0).then(|| listeners / time);
+        f.listeners_avg = (time > 0.0).then_some(listeners / time);
         Ok(f)
     }
 
@@ -362,7 +362,7 @@ pub fn summary(rows: &[Airplay]) -> Summary {
             s.listeners_peak = Some(s.listeners_peak.map_or(peak, |m| m.max(peak)));
         }
     }
-    s.listeners_avg = (time > 0.0).then(|| weighted / time);
+    s.listeners_avg = (time > 0.0).then_some(weighted / time);
     s
 }
 
