@@ -210,7 +210,7 @@ impl Open {
             key: self.key,
             seconds: self.seconds,
             listeners_avg: (self.listener_time > 0.0)
-                .then(|| self.listener_seconds / self.listener_time),
+                .then_some(self.listener_seconds / self.listener_time),
             listeners_peak: self.peak,
         }
     }
