@@ -118,6 +118,63 @@ fn stopped_while_starting_it_does_not_stay_behind() {
     assert!(!is_alive(&link_path(dir)));
 }
 
+/// Der ganze Prozess steht 1,5 s, wie bei einem überlasteten Rechner: Danach nennt der Status
+/// Dauer und freien Speicher.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_frozen_process_reports_how_long_it_stood() {
+    use woa_stream::status::{read, status_path};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let pass = dir.join("source.pass");
+    std::fs::write(&pass, "test-kw\n").unwrap();
+    let stream = StreamConfig {
+        host: "127.0.0.1".into(),
+        port: 9,
+        password_file: pass,
+        ..StreamConfig::default()
+    };
+    let config = serde_json::json!({ "stream": stream });
+    std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+    let mut child = spawn(dir);
+    let pid = child.id().to_string();
+    let signal = |s: &str| {
+        assert!(
+            Command::new("kill")
+                .args([s, &pid])
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    let status = status_path(dir);
+    let t0 = Instant::now();
+    while read(&status).is_none() {
+        assert!(t0.elapsed().as_secs() < 60, "nie auf Sendung");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    signal("-STOP");
+    std::thread::sleep(Duration::from_millis(1500));
+    signal("-CONT");
+    let t0 = Instant::now();
+    let s = loop {
+        if let Some(s) = read(&status).filter(|s| s.gap_ms >= 1400) {
+            break s;
+        }
+        assert!(t0.elapsed().as_secs() < 60, "Pause nie gemeldet");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    println!(
+        "{} ms, Arbeit {} ms, frei {:?} MB",
+        s.gap_ms, s.gap_work_ms, s.gap_free_mb
+    );
+    assert!(s.gaps >= 1, "{s:?}");
+    assert!(s.gap_work_ms <= s.gap_ms, "{s:?}");
+    assert!(s.gap_free_mb.is_some_and(|mb| mb > 0), "{s:?}");
+}
+
 fn kill(pid: u32) {
     let pid = pid.to_string();
     let done = if cfg!(windows) {

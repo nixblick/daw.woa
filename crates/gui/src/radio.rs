@@ -7996,6 +7996,10 @@ fn stream_counters(status: &StreamStatus, now_unix: u64) -> Option<StreamCounter
         bytes_dropped: status.bytes_dropped,
         live_underruns: status.live_underruns.into(),
         stalls: status.stalls.into(),
+        gaps: status.gaps.into(),
+        gap_ms: status.gap_ms,
+        gap_work_ms: status.gap_work_ms,
+        gap_free_mb: status.gap_free_mb,
     })
 }
 
@@ -8032,6 +8036,10 @@ mod link_line_tests {
             bytes_dropped: 2,
             live_underruns: 3,
             stalls: 4,
+            gaps: 5,
+            gap_ms: 6,
+            gap_work_ms: 7,
+            gap_free_mb: Some(8),
             ..StreamStatus::default()
         };
         let c = stream_counters(&s, 101).unwrap();
@@ -8044,6 +8052,10 @@ mod link_line_tests {
                 c.stalls
             ),
             (7, 1, 2, 3, 4)
+        );
+        assert_eq!(
+            (c.gaps, c.gap_ms, c.gap_work_ms, c.gap_free_mb),
+            (5, 6, 7, Some(8))
         );
         assert_eq!(stream_counters(&s, 1_000), None);
     }

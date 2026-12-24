@@ -145,6 +145,12 @@ pub const STREAM_RECONNECTS: &str = "radio.stream.reconnects";
 pub const STREAM_BYTES_DROPPED: &str = "radio.stream.bytes_dropped";
 pub const STREAM_LIVE_UNDERRUNS: &str = "radio.stream.live_underruns";
 pub const STREAM_STALLS: &str = "radio.stream.stalls";
+/// Pausen des Sende-Takts ab 0,5 s, Wert = Zahl seit dessen Start.
+pub const STREAM_GAPS: &str = "radio.stream.gaps";
+/// Zu jeder Meldung von [`STREAM_GAPS`]: Dauer, davon eigene Arbeit, freier Speicher des Rechners.
+pub const STREAM_GAP_MS: &str = "radio.stream.gap_ms";
+pub const STREAM_GAP_WORK_MS: &str = "radio.stream.gap_work_ms";
+pub const STREAM_GAP_FREE_MB: &str = "radio.stream.gap_free_mb";
 
 /// Alle Codes oben (Test: jeder passiert den Scrubber und steht in `docs/telemetrie.md`).
 pub const ALL: &[&str] = &[
@@ -231,6 +237,10 @@ pub const ALL: &[&str] = &[
     STREAM_BYTES_DROPPED,
     STREAM_LIVE_UNDERRUNS,
     STREAM_STALLS,
+    STREAM_GAPS,
+    STREAM_GAP_MS,
+    STREAM_GAP_WORK_MS,
+    STREAM_GAP_FREE_MB,
     VOCAL_FOUND,
     VOCAL_NONE_LOW_RATE,
     VOCAL_NONE_QUIET,
@@ -259,6 +269,10 @@ pub struct StreamCounters {
     pub bytes_dropped: u64,
     pub live_underruns: u64,
     pub stalls: u64,
+    pub gaps: u64,
+    pub gap_ms: u64,
+    pub gap_work_ms: u64,
+    pub gap_free_mb: Option<u64>,
 }
 
 /// Höchstens so oft je Code: bei hängender Leitung wächst der Zähler bei jedem Lesen.
@@ -269,8 +283,8 @@ pub const STREAM_EVERY: Duration = Duration::from_secs(10);
 #[derive(Debug, Default)]
 pub struct StreamWatch {
     pid: u32,
-    sent: [u64; 4],
-    next: [Option<Instant>; 4],
+    sent: [u64; 5],
+    next: [Option<Instant>; 5],
 }
 
 impl StreamWatch {
@@ -286,6 +300,7 @@ impl StreamWatch {
             (STREAM_BYTES_DROPPED, c.bytes_dropped),
             (STREAM_LIVE_UNDERRUNS, c.live_underruns),
             (STREAM_STALLS, c.stalls),
+            (STREAM_GAPS, c.gaps),
         ];
         for (i, (art, v)) in values.into_iter().enumerate() {
             // Kleiner als gemeldet: Zähler haben neu begonnen.
@@ -300,6 +315,18 @@ impl StreamWatch {
                 );
                 self.sent[i] = v;
                 self.next[i] = Some(now + STREAM_EVERY);
+                if art == STREAM_GAPS {
+                    for (art, v) in [
+                        (STREAM_GAP_MS, Some(c.gap_ms)),
+                        (STREAM_GAP_WORK_MS, Some(c.gap_work_ms)),
+                        (STREAM_GAP_FREE_MB, c.gap_free_mb),
+                    ] {
+                        if let Some(v) = v {
+                            let wert = i64::try_from(v).unwrap_or(i64::MAX);
+                            tracing::info!(art = art, wert = wert, "stream gap");
+                        }
+                    }
+                }
             }
         }
     }

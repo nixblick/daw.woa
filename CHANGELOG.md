@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.74 — 2026-12-24
+
+- **Mehr Auskunft bei einem Hänger des Sendeprozesses:** In einer Probesendung stand er einmal kurz, und das Log sagte nur, dass es geschah. Jetzt meldet er jede Pause ab einer halben Sekunde mit Dauer, Anteil der eigenen Arbeit und freiem Arbeitsspeicher, auch wenn er sie ohne Tonverlust aufgeholt hat. Am Ton ändert sich nichts.
+
 ## 0.42.73 — 2026-12-23
 
 - **Jingle über Hintergrundmusik (Wunsch eines Moderators):** Läuft ein Cart und startet man einen zweiten, wird der erste leiser und kommt nach dem zweiten weich zurück. Der zuletzt gestartete Cart bleibt immer laut. Tiefe und Einblendung sind die vom Musik-Ducking. Spricht gleichzeitig jemand, wird nicht doppelt abgesenkt. Abschaltbar unter „Carts senken andere Carts ab“, ab Werk an.

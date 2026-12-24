@@ -291,13 +291,31 @@ fn stream_counters_are_codes_with_their_totals() {
         assert_eq!(values(&ev, codes::STREAM_BYTES_DROPPED), [9_000], "{ev:?}");
         assert_eq!(ev.len(), 1, "{ev:?}");
 
+        // Eine Pause kommt mit Dauer, Arbeitsanteil und freiem Speicher, einmal.
+        let gap = codes::StreamCounters {
+            gaps: 1,
+            gap_ms: 1_800,
+            gap_work_ms: 3,
+            gap_free_mb: Some(412),
+            ..more
+        };
+        w.observe(gap, at(12));
+        let ev = cap.drain();
+        assert_eq!(values(&ev, codes::STREAM_GAPS), [1], "{ev:?}");
+        assert_eq!(values(&ev, codes::STREAM_GAP_MS), [1_800]);
+        assert_eq!(values(&ev, codes::STREAM_GAP_WORK_MS), [3]);
+        assert_eq!(values(&ev, codes::STREAM_GAP_FREE_MB), [412]);
+        assert_no_text(&ev);
+        w.observe(gap, at(30));
+        assert!(cap.drain().is_empty(), "dieselbe Pause nur einmal");
+
         // Neuer woa-streamd: seine Zähler beginnen bei 0.
         let next = codes::StreamCounters {
             pid: 2,
             reconnects: 1,
             ..Default::default()
         };
-        w.observe(next, at(12));
+        w.observe(next, at(31));
         assert_eq!(values(&cap.drain(), codes::STREAM_RECONNECTS), [1]);
     });
 }
