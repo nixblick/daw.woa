@@ -667,13 +667,13 @@ impl RadioShow {
                 if path.is_file()
                     && let Err(e) = copy(path, &backup)
                 {
-                    tracing::warn!(error = %e, "radio.json backup failed");
+                    tracing::warn!(art = "radio.show_backup_failed", error = %e, "radio.json backup failed");
                 }
                 return (show, None);
             }
             Err(e) => e,
         };
-        tracing::error!(error = %error, "radio.json unreadable");
+        tracing::error!(art = "radio.show_unreadable", error = %error, "radio.json unreadable");
         let kept = copy(path, &beside(".kaputt")).is_ok();
         let restored = match std::fs::read_to_string(&backup) {
             Ok(t) => Self::from_json(&t).ok(),
@@ -684,7 +684,7 @@ impl RadioShow {
         };
         // Gleich zurückschreiben, aber nur, wenn der unlesbare Stand gesichert ist.
         if kept && let Err(e) = show.save(path) {
-            tracing::warn!(error = %e, "restored radio.json not written");
+            tracing::warn!(art = "radio.show_restore_failed", error = %e, "restored radio.json not written");
         }
         let note = format!(
             "Die Einstellungen der Sendung waren nicht lesbar. WOA hat den Stand vom letzten \

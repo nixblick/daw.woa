@@ -154,8 +154,7 @@ Zeilen der Meldungszeile, einmal je Erscheinen: `radio.notice.pult_lost`,
 `radio.notice.emergency_empty`, `radio.notice.stream`, `radio.notice.link`,
 `radio.notice.phone`, `radio.notice.output`, `radio.notice.save`, `radio.notice.other`.
 
-Sendung: Zähler aus dem Status von `woa-streamd` (#651). Der Stream-Prozess lädt selbst nichts
-hoch, die Oberfläche liest seine Status-Datei und meldet, wenn ein Zähler gewachsen ist, höchstens
+Sendung: Zähler aus dem Status von `woa-streamd` (#651). Die Oberfläche liest seine Status-Datei und meldet, wenn ein Zähler gewachsen ist, höchstens
 alle 10 s je Code. `wert` ist der Stand seit Start von `woa-streamd`, nicht die Zahl der Meldungen.
 Ohne laufende Oberfläche kommt nichts an.
 
@@ -174,6 +173,37 @@ Zu jeder Meldung von `radio.stream.gaps` gehören drei Werte der längsten Pause
 - Arbeit nahe 0: Der Prozess bekam keine Rechenzeit, der Rechner war überlastet oder stand.
 - Arbeit fast so lang wie die Pause: Der Takt hing in einem eigenen Schritt, oder er wurde mitten darin angehalten.
 - `stalls` ohne `gaps`: Der Rückstand wuchs langsam, viele kurze Verzögerungen statt einer Pause.
+
+Seit 0.42.75 lädt `woa-streamd` auch selbst hoch, mit derselben Zustimmung und Installations-ID aus
+`config.json`. Zieht der Nutzer sie zurück, hört er nach höchstens 5 s auf. Alle 2 min und am Ende
+der Sendung:
+
+| `art` | `wert` |
+|---|---|
+| `radio.stream.peak_permille` | höchste Spitze des Streams vor dem Encoder: 1000 = 0 dBFS, 891 = -1 dBFS; ab 1000 übersteuert es |
+| `radio.stream.lufs_tenths` | Lautheit in Zehnteln unter null: 140 = -14,0 LUFS; fehlt bei Stille |
+| `radio.machine.mem_free_mb`, `radio.machine.mem_used_pct` | wenigster freier Arbeitsspeicher in MB, höchste Belegung in Prozent |
+| `radio.machine.cpu_max_pct`, `radio.machine.cpu_avg_pct` | Last aller Kerne: höchste über 5 s, Mittel |
+| `radio.machine.disk_wait_ms` | längstes Schreiben der kleinen Status-Datei |
+
+Einzelne Ereignisse. Ohne Angabe ist `wert` 0.
+
+| `art` | Bedeutung, `wert` |
+|---|---|
+| `radio.streamd.connected` | Verbindung zum Sendeserver steht, 1 |
+| `radio.streamd.connect_failed`, `radio.streamd.connection_lost`, `radio.streamd.title_failed` | Verbindungsversuch gescheitert, Verbindung abgerissen, Titel nicht angenommen; 1 Server nicht erreichbar, 2 Kennwort abgelehnt, 3 Quelle belegt, 4 anders abgelehnt, 5 Leitung abgerissen |
+| `radio.streamd.loop_gap` | Pause des Sende-Takts ab 0,5 s, Millisekunden |
+| `radio.streamd.stalled` | Rückstand übersprungen, Blöcke zu 20 ms |
+| `radio.streamd.buffer_gap` | Puffer leer gelaufen oder gekürzt, wie oft seit der letzten Meldung |
+| `radio.streamd.emergency_on` | Notfall-Playlist beginnt: 1 Stille vom Pult, 2 Oberfläche weg |
+| `radio.streamd.emergency_off` | Notfall-Playlist vorbei, Dauer in Sekunden |
+| `radio.streamd.emergency_empty`, `radio.streamd.emergency_from_show` | Notfall-Playlist leer; stattdessen läuft die Sende-Playlist |
+| `radio.streamd.emergency_file`, `radio.streamd.emergency_folder`, `radio.streamd.show_unreadable` | Datei, Ordner oder Sendung für den Notfall nicht lesbar |
+| `radio.streamd.signed_off_without_ui` | Oberfläche blieb weg, Sendung beendet |
+| `radio.streamd.encode_failed`, `radio.streamd.thread_failed`, `radio.streamd.accept_failed`, `radio.streamd.bad_rate` | MP3-Encoder, Thread oder lokale Verbindung |
+| `radio.streamd.status_not_written`, `radio.streamd.airlog_not_written` | Status oder Sendeprotokoll nicht geschrieben |
+| `radio.streamd.config_unreadable`, `radio.streamd.failed` | Einstellungen nicht lesbar, Sendeprozess mit Fehler beendet |
+| `radio.streamd.link_lost`, `radio.streamd.stop_timeout`, `radio.streamd.killed`, `radio.streamd.not_ended` | aus Sicht der Oberfläche: Verbindung zum Sendeprozess weg, Prozess endet nicht |
 
 Gesangseinsatz (Ramp) je gemessenem Playlist-Titel, `wert` = wie oft seit Programmstart:
 

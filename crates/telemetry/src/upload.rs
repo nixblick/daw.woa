@@ -163,6 +163,8 @@ pub struct UploadConfig {
     pub queue_capacity: usize,
     /// HTTP-Timeout je Anfrage.
     pub timeout: Duration,
+    /// So lange wartet das Beenden höchstens auf den letzten Upload.
+    pub shutdown_wait: Duration,
 }
 
 impl Default for UploadConfig {
@@ -179,7 +181,42 @@ impl Default for UploadConfig {
             max_buffer: 2000,
             queue_capacity: 1024,
             timeout: Duration::from_secs(15),
+            shutdown_wait: SHUTDOWN_WAIT,
         }
+    }
+}
+
+/// Was ein Nebenprozess (woa-streamd) aus der `config.json` der App braucht.
+#[derive(serde::Deserialize)]
+#[serde(default)]
+struct AppConfig {
+    telemetry_enabled: Option<bool>,
+    telemetry_url: String,
+    install_id: String,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            telemetry_enabled: None,
+            telemetry_url: DEFAULT_INGEST_URL.into(),
+            install_id: String::new(),
+        }
+    }
+}
+
+impl UploadConfig {
+    /// Aus dem Text der `config.json`. `None` ohne Zustimmung des Nutzers, ohne
+    /// Installations-ID oder wenn die Datei nicht lesbar ist: im Zweifel nichts senden.
+    pub fn from_app_config(text: &str) -> Option<Self> {
+        let c: AppConfig = serde_json::from_str(text).ok()?;
+        let agreed = c.telemetry_enabled == Some(true) && !c.install_id.trim().is_empty();
+        agreed.then(|| Self {
+            enabled: true,
+            url: c.telemetry_url,
+            install_id: c.install_id,
+            ..Self::default()
+        })
     }
 }
 
@@ -213,6 +250,7 @@ pub struct Uploader {
     /// Schalter des Nutzers; Layer und Worker lesen ihn bei jedem Ereignis bzw. Senden.
     on: Arc<AtomicBool>,
     status: Arc<Mutex<UploadStatus>>,
+    shutdown_wait: Duration,
 }
 
 impl Uploader {
@@ -232,6 +270,7 @@ impl Uploader {
             return None;
         }
         let on = Arc::new(AtomicBool::new(cfg.enabled));
+        let shutdown_wait = cfg.shutdown_wait;
         let (tx, rx) = mpsc::sync_channel(cfg.queue_capacity.max(1));
         let worker_on = Arc::clone(&on);
         let status = Arc::new(Mutex::new(UploadStatus::default()));
@@ -245,6 +284,7 @@ impl Uploader {
                 handle: Some(h),
                 on,
                 status,
+                shutdown_wait,
             }),
             Err(e) => {
                 eprintln!("woa-telemetry: upload thread not started: {e}");
@@ -328,7 +368,7 @@ impl Drop for Uploader {
             let _ = tx.try_send(Msg::Shutdown);
         }
         if let Some(h) = self.handle.take() {
-            let until = Instant::now() + SHUTDOWN_WAIT;
+            let until = Instant::now() + self.shutdown_wait;
             while !h.is_finished() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(20));
             }

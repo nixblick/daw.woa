@@ -44,6 +44,19 @@ pub enum StreamError {
     Io(String),
 }
 
+impl StreamError {
+    /// Zahl fürs Log (`docs/telemetrie.md`): Der Text kann eine Adresse enthalten.
+    pub fn code(&self) -> i64 {
+        match self {
+            Self::Connect(_) => 1,
+            Self::AuthFailed => 2,
+            Self::InUse => 3,
+            Self::Refused(_) => 4,
+            Self::Io(_) => 5,
+        }
+    }
+}
+
 impl std::fmt::Display for StreamError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

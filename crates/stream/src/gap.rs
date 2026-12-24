@@ -65,26 +65,34 @@ impl GapWatch {
 }
 
 /// Freier Arbeitsspeicher des Rechners in MB, `None` wenn unbekannt.
-#[cfg(target_os = "linux")]
 pub fn free_memory_mb() -> Option<u64> {
-    available_mb(&std::fs::read_to_string("/proc/meminfo").ok()?)
+    memory().map(|(free, _)| free)
+}
+
+/// (frei, gesamt) in MB.
+#[cfg(target_os = "linux")]
+pub(crate) fn memory() -> Option<(u64, u64)> {
+    parse_meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
 }
 
 #[cfg(target_os = "linux")]
-fn available_mb(meminfo: &str) -> Option<u64> {
-    let line = meminfo.lines().find(|l| l.starts_with("MemAvailable:"))?;
-    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kb / 1024)
+fn parse_meminfo(meminfo: &str) -> Option<(u64, u64)> {
+    let mb = |key: &str| -> Option<u64> {
+        let line = meminfo.lines().find(|l| l.starts_with(key))?;
+        let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb / 1024)
+    };
+    Some((mb("MemAvailable:")?, mb("MemTotal:")?))
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-pub fn free_memory_mb() -> Option<u64> {
+pub(crate) fn memory() -> Option<(u64, u64)> {
     None
 }
 
-/// Freier Arbeitsspeicher des Rechners in MB, ohne neue Abhängigkeit (wie `woa-telemetry`).
+/// (frei, gesamt) in MB, ohne neue Abhängigkeit (wie `woa-telemetry`).
 #[cfg(windows)]
-pub fn free_memory_mb() -> Option<u64> {
+pub(crate) fn memory() -> Option<(u64, u64)> {
     /// `MEMORYSTATUSEX` (sysinfoapi.h).
     #[repr(C)]
     #[derive(Default)]
@@ -110,7 +118,8 @@ pub fn free_memory_mb() -> Option<u64> {
     // SAFETY: Die Struktur lebt bis zum Ende des Aufrufs, hat das SDK-Layout und `length`
     // nennt ihre Größe.
     let ok = unsafe { GlobalMemoryStatusEx(&raw mut m) };
-    (ok != 0).then_some(m.avail_phys / (1024 * 1024))
+    const MB: u64 = 1024 * 1024;
+    (ok != 0).then_some((m.avail_phys / MB, m.total_phys / MB))
 }
 
 #[cfg(test)]
@@ -172,7 +181,7 @@ mod tests {
     #[test]
     fn meminfo_is_read_in_mb() {
         let text = "MemTotal: 8000000 kB\nMemFree: 1 kB\nMemAvailable:  2048000 kB\n";
-        assert_eq!(available_mb(text), Some(2000));
-        assert_eq!(available_mb("MemTotal: 1 kB\n"), None);
+        assert_eq!(parse_meminfo(text), Some((2000, 7812)));
+        assert_eq!(parse_meminfo("MemTotal: 1 kB\n"), None);
     }
 }

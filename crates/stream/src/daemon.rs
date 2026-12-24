@@ -18,6 +18,7 @@ use woa_radio::preload::{Poll, Preloader};
 
 use crate::config::StreamConfig;
 use crate::gap::{Gap, GapWatch, free_memory_mb};
+use crate::health::{DiskWait, HealthWatch, Levels};
 use crate::jitter::LiveBuffer;
 use crate::kennwort::Kennwort;
 use crate::link::{
@@ -95,7 +96,7 @@ pub fn expand(entries: &[PathBuf]) -> Vec<PathBuf> {
                         .collect()
                 })
                 .unwrap_or_else(|err| {
-                    tracing::warn!(dir = %e.display(), error = %err, "notfall: ordner unlesbar");
+                    tracing::warn!(art = "radio.streamd.emergency_folder", dir = %e.display(), error = %err, "notfall: ordner unlesbar");
                     Vec::new()
                 });
             files.sort();
@@ -103,7 +104,7 @@ pub fn expand(entries: &[PathBuf]) -> Vec<PathBuf> {
         } else if is_supported(e) {
             out.push(e.clone());
         } else {
-            tracing::warn!(file = %e.display(), "notfall: format nicht lesbar, übersprungen");
+            tracing::warn!(art = "radio.streamd.emergency_file", file = %e.display(), "notfall: format nicht lesbar, übersprungen");
         }
     }
     out
@@ -113,7 +114,10 @@ impl Emergency {
     pub fn new(entries: &[PathBuf], rate: u32) -> Self {
         let files = expand(entries);
         if files.is_empty() {
-            tracing::warn!("notfall-playlist leer: bei Stille vom Pult wird Stille gesendet");
+            tracing::warn!(
+                art = "radio.streamd.emergency_empty",
+                "notfall-playlist leer: bei Stille vom Pult wird Stille gesendet"
+            );
         }
         let mut e = Self {
             files: Vec::new(),
@@ -199,7 +203,7 @@ impl Emergency {
                 self.failed_round = 0;
             }
             _ => {
-                tracing::warn!(file = %path.display(), "notfall: datei nicht spielbar");
+                tracing::warn!(art = "radio.streamd.emergency_file", file = %path.display(), "notfall: datei nicht spielbar");
                 self.failed_round += 1;
                 if self.failed_round >= self.files.len() {
                     // Keine Datei spielbar: 10 s Stille, dann neu versuchen.
@@ -230,7 +234,7 @@ impl Emergency {
         let next = self.files[self.idx % self.files.len()].clone();
         if !self.loader.is_ready(&next) && self.loader.poll(&next) == Poll::Failed {
             self.loader.take_failed(&next);
-            tracing::warn!(file = %next.display(), "notfall: datei nicht spielbar");
+            tracing::warn!(art = "radio.streamd.emergency_file", file = %next.display(), "notfall: datei nicht spielbar");
             self.idx = (self.idx + 1) % self.files.len();
             self.failed_round += 1;
         }
@@ -285,7 +289,7 @@ pub fn files_from_show(data_dir: &Path, last: Option<&str>) -> Vec<PathBuf> {
     let show = match woa_radio::RadioShow::load(&data_dir.join(woa_radio::RADIO_FILE)) {
         Ok(s) => s,
         Err(e) => {
-            tracing::warn!(error = %e, "notfall: sendung nicht lesbar");
+            tracing::warn!(art = "radio.streamd.show_unreadable", error = %e, "notfall: sendung nicht lesbar");
             return Vec::new();
         }
     };
@@ -317,7 +321,7 @@ struct Clerk {
 }
 
 impl Clerk {
-    fn spawn(data_dir: &Path, air_log: bool) -> Result<Self, String> {
+    fn spawn(data_dir: &Path, air_log: bool, disk: DiskWait) -> Result<Self, String> {
         let (tx, rx) = std::sync::mpsc::channel::<Paper>();
         let path = status::status_path(data_dir);
         let mut log = air_log.then(|| woa_radio::airlog::EmergencyLog::new(data_dir));
@@ -338,10 +342,12 @@ impl Clerk {
                             }
                         }
                     }
-                    if let Some(s) = newest
-                        && let Err(e) = status::write(&path, &s)
-                    {
-                        tracing::warn!(error = %e, "status not written");
+                    let Some(s) = newest else { continue };
+                    let t = Instant::now();
+                    let written = status::write(&path, &s);
+                    disk.note(t.elapsed());
+                    if let Err(e) = written {
+                        tracing::warn!(art = "radio.streamd.status_not_written", error = %e, "status not written");
                     }
                 }
                 if let Some(log) = log.as_mut() {
@@ -386,7 +392,7 @@ fn read_show(
     match spawned {
         Ok(_) => Some(rx),
         Err(e) => {
-            tracing::warn!(error = %e, "notfall: sendung nicht lesbar");
+            tracing::warn!(art = "radio.streamd.show_unreadable", error = %e, "notfall: sendung nicht lesbar");
             None
         }
     }
@@ -438,7 +444,10 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     let mut enc = Mp3Encoder::new(rate, cfg.bitrate_kbps).map_err(fail)?;
     let uplink = Uplink::spawn(cfg.clone(), kw).map_err(fail)?;
     let mut emergency = Emergency::new(&cfg.emergency, rate);
-    let clerk = Clerk::spawn(data_dir, cfg.air_log).map_err(fail)?;
+    let disk = DiskWait::default();
+    let clerk = Clerk::spawn(data_dir, cfg.air_log, disk.clone()).map_err(fail)?;
+    let health = HealthWatch::spawn(disk);
+    let mut levels = Levels::new(rate, Instant::now());
     let mut logged_play = false;
     tracing::info!(
         server = %cfg.label(),
@@ -482,7 +491,14 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
         let now = Instant::now();
         if let Some(g) = gap_watch.begin(now) {
             let free_mb = free_memory_mb();
-            tracing::warn!(ms = g.ms, work_ms = g.work_ms, free_mb, "stream loop gap");
+            tracing::warn!(
+                art = "radio.streamd.loop_gap",
+                wert = g.ms,
+                ms = g.ms,
+                work_ms = g.work_ms,
+                free_mb,
+                "stream loop gap"
+            );
             if gap_watch.keep(g, now) {
                 gap = Some((g, free_mb));
             }
@@ -495,7 +511,12 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             block as u64,
         );
         if skipped > 0 {
-            tracing::warn!(blocks = skipped, "stream stalled, skipping backlog");
+            tracing::warn!(
+                art = "radio.streamd.stalled",
+                wert = skipped,
+                blocks = skipped,
+                "stream stalled, skipping backlog"
+            );
             stalls = stalls.saturating_add(1);
             produced = caught;
             lock(&inbox).live.cut_to_target();
@@ -534,9 +555,20 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
                         } else {
                             "Oberfläche getrennt"
                         };
-                        tracing::warn!(reason, "emergency on");
+                        // 1 = Stille vom Pult, 2 = Oberfläche weg.
+                        let wert = if connected { 1 } else { 2 };
+                        tracing::warn!(
+                            art = "radio.streamd.emergency_on",
+                            wert = wert,
+                            reason,
+                            "emergency on"
+                        );
                     } else {
-                        tracing::info!("emergency off");
+                        tracing::info!(
+                            art = woa_radio::codes::STREAMD_EMERGENCY_OFF,
+                            wert = emergency_since.elapsed().as_secs(),
+                            "emergency off"
+                        );
                     }
                 }
                 (live_ok, ib.title.clone())
@@ -564,6 +596,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             }
             if let Some(files) = show_files.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 tracing::warn!(
+                    art = "radio.streamd.emergency_from_show",
                     files = files.len(),
                     "notfall-playlist leer, nehme die sende-playlist"
                 );
@@ -598,9 +631,12 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
                 ll[i] = ll[i] * g + el[i] * (1.0 - g);
                 lr[i] = lr[i] * g + er[i] * (1.0 - g);
             }
+            levels.push(&ll, &lr);
             match enc.encode(&ll, &lr) {
                 Ok(bytes) => uplink.send(bytes),
-                Err(e) => tracing::warn!(error = %e, "encode failed"),
+                Err(e) => {
+                    tracing::warn!(art = "radio.streamd.encode_failed", error = %e, "encode failed")
+                }
             }
             produced += block as u64;
 
@@ -629,6 +665,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             },
         ) {
             tracing::warn!(
+                art = "radio.streamd.signed_off_without_ui",
                 enabled = cfg.emergency_enabled,
                 max_minutes = cfg.emergency_max_minutes,
                 "no ui, notfall-playlist ends, signing off"
@@ -639,6 +676,8 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             next_jitter_log = Instant::now() + JITTER_LOG_EVERY;
             let level_ms = lock(&inbox).live.millis(rate);
             tracing::warn!(
+                art = "radio.streamd.buffer_gap",
+                wert = u64::from(live_underruns - logged.0) + u64::from(live_trims - logged.1),
                 underruns = live_underruns - logged.0,
                 trims = live_trims - logged.1,
                 total_underruns = live_underruns,
@@ -667,10 +706,13 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             }
             clerk.send(Paper::Status(Box::new(s)));
         }
+        levels.report(Instant::now(), false);
         gap_watch.rest(Instant::now());
         std::thread::sleep(Duration::from_millis(5));
     }
 
+    levels.report(Instant::now(), true);
+    drop(health);
     if let Ok(bytes) = enc.flush() {
         uplink.send(bytes);
     }
@@ -818,14 +860,14 @@ fn accept(
                     .name("woa-streamd-ui".into())
                     .spawn(move || serve(s, id, &token, rate, &inbox, &stop, &p));
                 if let Err(e) = spawned {
-                    tracing::warn!(error = %e, "ui thread failed");
+                    tracing::warn!(art = "radio.streamd.thread_failed", error = %e, "ui thread failed");
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(e) => {
-                tracing::warn!(error = %e, "accept failed");
+                tracing::warn!(art = "radio.streamd.accept_failed", error = %e, "accept failed");
                 std::thread::sleep(Duration::from_millis(200));
             }
         }
@@ -870,7 +912,12 @@ fn serve(
     };
     let mut buf = Vec::new();
     if !(8_000..=384_000).contains(&in_rate) {
-        tracing::warn!(rate = in_rate, "ui link: bad rate");
+        tracing::warn!(
+            art = "radio.streamd.bad_rate",
+            wert = in_rate,
+            rate = in_rate,
+            "ui link: bad rate"
+        );
         return;
     }
     let my_gen = {

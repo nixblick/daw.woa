@@ -161,7 +161,7 @@ fn run(cfg: StreamConfig, kw: Kennwort, rx: Receiver<Msg>, state: Arc<Mutex<Upli
         if source.is_none() && Instant::now() >= next_try {
             match Source::connect(&cfg, &kw) {
                 Ok(s) => {
-                    tracing::info!(server = %cfg.label(), "stream connected");
+                    tracing::info!(art = woa_radio::codes::STREAMD_CONNECTED, wert = 1, server = %cfg.label(), "stream connected");
                     source = Some(s);
                     accepted = true;
                     backoff = BACKOFF_MIN;
@@ -177,7 +177,7 @@ fn run(cfg: StreamConfig, kw: Kennwort, rx: Receiver<Msg>, state: Arc<Mutex<Upli
                 }
                 Err(e) => {
                     let rejected = matches!(e, StreamError::AuthFailed);
-                    tracing::warn!(error = %e, "stream connect failed");
+                    tracing::warn!(art = "radio.streamd.connect_failed", wert = e.code(), error = %e, "stream connect failed");
                     let wait = if rejected && !accepted {
                         BACKOFF_REJECTED
                     } else {
@@ -210,7 +210,7 @@ fn run(cfg: StreamConfig, kw: Kennwort, rx: Receiver<Msg>, state: Arc<Mutex<Upli
                     set(&state, |s| s.bytes_sent += sent as u64);
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, "stream lost, reconnecting");
+                    tracing::warn!(art = "radio.streamd.connection_lost", wert = e.code(), error = %e, "stream lost, reconnecting");
                     source = None;
                     next_try = Instant::now() + backoff;
                     set(&state, |s| {
@@ -260,7 +260,7 @@ fn meta(cfg: &StreamConfig, kw: &Kennwort, rx: &Receiver<Job>, state: &Mutex<Upl
         if let Some(t) = title
             && let Err(e) = set_title(cfg, kw, &t)
         {
-            tracing::warn!(error = %e, "title update failed");
+            tracing::warn!(art = "radio.streamd.title_failed", wert = e.code(), error = %e, "title update failed");
             set(state, |s| s.last_error = Some(e.to_string()));
         }
         if poll {
