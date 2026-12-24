@@ -165,6 +165,15 @@ Ohne laufende Oberfläche kommt nichts an.
 | `radio.stream.bytes_dropped` | verworfene Bytes, weil sie nicht rausgingen | Leitung oder Server |
 | `radio.stream.live_underruns` | kein Sendemix im Puffer trotz verbundener Oberfläche | Oberfläche lieferte `woa-streamd` zu spät |
 | `radio.stream.stalls` | `woa-streamd` stand selbst und hat Rückstand übersprungen, für den kein Ton mehr im Puffer lag oder der über 3 s war („stream stalled, skipping backlog“) | der Rechner, nicht die Leitung |
+| `radio.stream.gaps` | Pausen des Sende-Takts ab 0,5 s, auch solche, die er ohne Tonverlust aufgeholt hat | siehe unten |
+
+Zu jeder Meldung von `radio.stream.gaps` gehören drei Werte der längsten Pause der letzten 30 s:
+`radio.stream.gap_ms` (Dauer), `radio.stream.gap_work_ms` (davon in der eigenen Runde verbracht) und
+`radio.stream.gap_free_mb` (freier Arbeitsspeicher des Rechners direkt danach).
+
+- Arbeit nahe 0: Der Prozess bekam keine Rechenzeit, der Rechner war überlastet oder stand.
+- Arbeit fast so lang wie die Pause: Der Takt hing in einem eigenen Schritt, oder er wurde mitten darin angehalten.
+- `stalls` ohne `gaps`: Der Rückstand wuchs langsam, viele kurze Verzögerungen statt einer Pause.
 
 Gesangseinsatz (Ramp) je gemessenem Playlist-Titel, `wert` = wie oft seit Programmstart:
 

@@ -50,6 +50,12 @@ pub struct StreamStatus {
     pub live_trims: u32,
     /// So oft stand woa-streamd selbst und hat Rückstand übersprungen (#651).
     pub stalls: u32,
+    /// Pausen des Sende-Takts ab 0,5 s, auch aufgeholte ohne Tonverlust (siehe `gap`).
+    pub gaps: u32,
+    /// Die längste der letzten: Dauer, davon eigene Arbeit, danach freier Speicher des Rechners.
+    pub gap_ms: u64,
+    pub gap_work_ms: u64,
+    pub gap_free_mb: Option<u64>,
     /// Warum die Notfall-Playlist sendet (leer, solange `emergency` falsch ist), #400.
     pub emergency_reason: String,
     /// Wie lange schon (Sekunden), #400.

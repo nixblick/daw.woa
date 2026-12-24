@@ -17,6 +17,7 @@ use woa_radio::audio::{Stereo, is_supported};
 use woa_radio::preload::{Poll, Preloader};
 
 use crate::config::StreamConfig;
+use crate::gap::{Gap, GapWatch, free_memory_mb};
 use crate::jitter::LiveBuffer;
 use crate::kennwort::Kennwort;
 use crate::link::{
@@ -471,11 +472,21 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     let (mut live_underruns, mut live_trims) = (0u32, 0u32);
     let mut logged = (0u32, 0u32);
     let mut stalls = 0u32;
+    let mut gap_watch = GapWatch::default();
+    let mut gap: Option<(Gap, Option<u64>)> = None;
     let mut next_jitter_log = Instant::now();
     // Seit wann die Oberfläche fehlt (für Abmelden ohne Notfall-Playlist bzw. nach dem Zeitlimit).
     let mut ui_gone_since: Option<Instant> = None;
 
     while !stop.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if let Some(g) = gap_watch.begin(now) {
+            let free_mb = free_memory_mb();
+            tracing::warn!(ms = g.ms, work_ms = g.work_ms, free_mb, "stream loop gap");
+            if gap_watch.keep(g, now) {
+                gap = Some((g, free_mb));
+            }
+        }
         let due = (started.elapsed().as_secs_f64() * f64::from(rate)) as u64;
         let (caught, skipped) = catch_up(
             produced,
@@ -643,6 +654,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             s.live_underruns = live_underruns;
             s.live_trims = live_trims;
             s.stalls = stalls;
+            put_gap(&mut s, gap_watch.count, gap);
             s.emergency_files = if from_show {
                 emergency.len() as u32
             } else {
@@ -655,6 +667,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             }
             clerk.send(Paper::Status(Box::new(s)));
         }
+        gap_watch.rest(Instant::now());
         std::thread::sleep(Duration::from_millis(5));
     }
 
@@ -665,6 +678,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     s.live_underruns = live_underruns;
     s.live_trims = live_trims;
     s.stalls = stalls;
+    put_gap(&mut s, gap_watch.count, gap);
     if logged_play {
         // Laufenden Notfall-Titel jetzt abschließen: Das Abmelden kann bei gestörter Leitung so
         // lange dauern, dass die Oberfläche den Prozess vorher beendet.
@@ -753,6 +767,10 @@ fn build_status(
         live_underruns: 0,
         live_trims: 0,
         stalls: 0,
+        gaps: 0,
+        gap_ms: 0,
+        gap_work_ms: 0,
+        gap_free_mb: None,
         emergency_reason: String::new(),
         emergency_seconds: 0,
         emergency_files: 0,
@@ -918,6 +936,15 @@ fn serve(
     if ib.generation == my_gen {
         ib.ui_connected = false;
         tracing::info!("ui disconnected");
+    }
+}
+
+fn put_gap(s: &mut StreamStatus, count: u32, gap: Option<(Gap, Option<u64>)>) {
+    s.gaps = count;
+    if let Some((g, free_mb)) = gap {
+        s.gap_ms = g.ms;
+        s.gap_work_ms = g.work_ms;
+        s.gap_free_mb = free_mb;
     }
 }
 
