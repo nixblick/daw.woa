@@ -152,6 +152,21 @@ pub const STREAM_GAP_MS: &str = "radio.stream.gap_ms";
 pub const STREAM_GAP_WORK_MS: &str = "radio.stream.gap_work_ms";
 pub const STREAM_GAP_FREE_MB: &str = "radio.stream.gap_free_mb";
 
+/// Pegel des Streams je 2 min: höchste Spitze, 1000 = 0 dBFS.
+pub const STREAM_PEAK: &str = "radio.stream.peak_permille";
+/// Lautheit des Streams je 2 min, 140 = -14,0 LUFS.
+pub const STREAM_LOUDNESS: &str = "radio.stream.lufs_tenths";
+/// Verbindung zum Sendeserver steht.
+pub const STREAMD_CONNECTED: &str = "radio.streamd.connected";
+/// Notfall-Playlist vorbei, Wert = Sekunden.
+pub const STREAMD_EMERGENCY_OFF: &str = "radio.streamd.emergency_off";
+/// Rechner während der Sendung, je 2 min der schlechteste Wert.
+pub const MACHINE_MEM_FREE_MB: &str = "radio.machine.mem_free_mb";
+pub const MACHINE_MEM_USED_PCT: &str = "radio.machine.mem_used_pct";
+pub const MACHINE_CPU_MAX_PCT: &str = "radio.machine.cpu_max_pct";
+pub const MACHINE_CPU_AVG_PCT: &str = "radio.machine.cpu_avg_pct";
+pub const MACHINE_DISK_WAIT_MS: &str = "radio.machine.disk_wait_ms";
+
 /// Alle Codes oben (Test: jeder passiert den Scrubber und steht in `docs/telemetrie.md`).
 pub const ALL: &[&str] = &[
     MSG_COMMAND_LOST,
@@ -241,6 +256,15 @@ pub const ALL: &[&str] = &[
     STREAM_GAP_MS,
     STREAM_GAP_WORK_MS,
     STREAM_GAP_FREE_MB,
+    STREAM_PEAK,
+    STREAM_LOUDNESS,
+    STREAMD_CONNECTED,
+    STREAMD_EMERGENCY_OFF,
+    MACHINE_MEM_FREE_MB,
+    MACHINE_MEM_USED_PCT,
+    MACHINE_CPU_MAX_PCT,
+    MACHINE_CPU_AVG_PCT,
+    MACHINE_DISK_WAIT_MS,
     VOCAL_FOUND,
     VOCAL_NONE_LOW_RATE,
     VOCAL_NONE_QUIET,

@@ -431,7 +431,7 @@ impl EmergencyLog {
             // Einmal melden, nicht je Titel.
             if !self.failed {
                 self.failed = true;
-                tracing::error!(error = %e, "notfall-sendeprotokoll nicht geschrieben");
+                tracing::error!(art = "radio.streamd.airlog_not_written", error = %e, "notfall-sendeprotokoll nicht geschrieben");
             }
         } else {
             self.failed = false;

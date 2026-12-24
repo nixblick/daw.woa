@@ -17,6 +17,7 @@
 pub mod config;
 pub mod daemon;
 pub mod gap;
+pub mod health;
 pub mod jitter;
 pub mod kennwort;
 pub mod link;

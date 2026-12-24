@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.42.75 — 2026-12-24
+
+Enthält alles aus 0.42.74, das nicht veröffentlicht wurde. Am Ton und an der Bedienung ändert sich nichts.
+
+- **Der Sendeprozess meldet seine Fehler:** Bisher blieben seine Warnungen auf dem Rechner des Nutzers. Wer „Fehlercodes senden“ eingeschaltet hat, schickt jetzt auch sie, jede mit festem Code: Verbindung verloren, Notfall-Playlist an und aus, Datei nicht lesbar, Lücke im Puffer, Hänger. Wer die Zustimmung während der Sendung zurückzieht, sendet nach spätestens fünf Sekunden nichts mehr.
+- **Pegel des Streams:** alle zwei Minuten die höchste Spitze und die Lautheit. Ein zu lauter Stream fällt so schon bei der Probe auf.
+- **Zustand des Rechners während der Sendung:** alle zwei Minuten freier Speicher, Prozessorlast und die längste Wartezeit beim Schreiben auf die Platte.
+- **Prüfung gegen neue Lücken:** Eine Warnung ohne Code auf dem Sendeweg lässt die Tests scheitern.
+- Weiterhin gehen nur Codes und Zahlen raus, nie Titel, Dateinamen oder Adressen.
+
 ## 0.42.74 — 2026-12-24
 
 - **Mehr Auskunft bei einem Hänger des Sendeprozesses:** In einer Probesendung stand er einmal kurz, und das Log sagte nur, dass es geschah. Jetzt meldet er jede Pause ab einer halben Sekunde mit Dauer, Anteil der eigenen Arbeit und freiem Arbeitsspeicher, auch wenn er sie ohne Tonverlust aufgeholt hat. Am Ton ändert sich nichts.

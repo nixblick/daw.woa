@@ -119,9 +119,13 @@ impl OwnStreamd {
             std::thread::sleep(Duration::from_millis(20));
         }
         if matches!(child.try_wait(), Ok(None)) {
-            tracing::warn!(pid, "streamd still running after stop, ending it");
+            tracing::warn!(
+                art = "radio.streamd.killed",
+                pid,
+                "streamd still running after stop, ending it"
+            );
             if let Err(e) = child.kill() {
-                tracing::warn!(pid, error = %e, "streamd not ended");
+                tracing::warn!(art = "radio.streamd.not_ended", pid, error = %e, "streamd not ended");
             }
             // Mit Frist: Hängt er in einem toten Netzlaufwerk, hinge sonst die Oberfläche mit.
             let deadline = Instant::now() + Duration::from_secs(1);

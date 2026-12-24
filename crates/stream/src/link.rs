@@ -480,7 +480,11 @@ fn stop_daemon_with(link: &Path, rate: u32, mut conn: Option<LocalStream>, wait:
     }
     let gone = !same();
     if !gone {
-        tracing::warn!(pid = target.pid, "streamd did not stop in time");
+        tracing::warn!(
+            art = "radio.streamd.stop_timeout",
+            pid = target.pid,
+            "streamd did not stop in time"
+        );
     }
     gone
 }
@@ -689,7 +693,7 @@ fn feed(
             for part in samples.chunks(MAX_AUDIO_SAMPLES) {
                 audio_payload(part, &mut bytes);
                 if let Err(e) = write_frame(s, KIND_AUDIO, &bytes) {
-                    tracing::warn!(error = %e, "streamd link lost");
+                    tracing::warn!(art = "radio.streamd.link_lost", error = %e, "streamd link lost");
                     conn = None;
                     lost_at = Some(Instant::now());
                     connected.store(false, Ordering::Relaxed);
