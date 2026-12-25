@@ -56,6 +56,7 @@ Notfall-Playlist laufen als eigener Prozess (`apps/woa-streamd`).
    Gerät mit „Geht“ abgenommene Punkte je id+version aus (`abnahme-erledigt.json` im Datenordner).
    Tests senden nie an den echten Feedback-Server (`feedback::may_send`).
 8. Nach jeder Änderung: `CHANGELOG.md` und Workspace-Version nachziehen, commit, push.
+   **Fällt ein Dauertest durch**, wird er ohne Rückfrage in der nächsten Nacht wiederholt (André, 25.12.2026).
 9. Crate-Versionen und Pflegestand vor dem Einbinden prüfen; die Liste im Konzept ist nicht frisch recherchiert.
 
 ## Geheimnisse

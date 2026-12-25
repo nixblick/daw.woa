@@ -498,6 +498,7 @@ fn cmd_mcp_http(path: &std::path::Path, bind: std::net::IpAddr, port: u16) -> Re
 }
 
 fn main() -> ExitCode {
+    woa_radio::warm::return_freed_memory();
     let cli = Cli::parse();
     // Zusatzbänke (Paket J7) liegen im Datenordner, wie in der App.
     woa_engine::banks::set_bank_dir(woa_radio::data_dir().join("banks"));

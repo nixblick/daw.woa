@@ -40,6 +40,7 @@ pub mod show;
 pub mod station;
 pub mod transition;
 pub mod voicetrack;
+pub mod warm;
 
 pub use control::{Controller, render};
 pub use cues::Cues;

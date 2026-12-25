@@ -157,7 +157,25 @@ fn memory_note() -> String {
                 .map(|l| l.trim_start_matches("VmSwap:").trim().to_owned())
         })
         .unwrap_or_else(|| "?".into());
-    format!("Speicher: majflt={majflt} VmSwap={swap}")
+    let clock = thread_faults(CLOCK_THREAD).map_or_else(|| "?".into(), |n| n.to_string());
+    format!("Speicher: majflt={majflt} takt={clock} VmSwap={swap}")
+}
+
+/// Name des Takt-Threads (höchstens 15 Zeichen, sonst kürzt Linux ihn).
+const CLOCK_THREAD: &str = "woa-takt";
+
+/// Seitenfehler mit Plattenzugriff eines einzelnen Threads (nur Linux): So oft musste genau
+/// dieser Thread auf ausgelagerten Speicher warten.
+fn thread_faults(name: &str) -> Option<u64> {
+    for t in std::fs::read_dir("/proc/self/task").ok()?.flatten() {
+        let comm = std::fs::read_to_string(t.path().join("comm")).unwrap_or_default();
+        if comm.trim_end() == name {
+            let stat = std::fs::read_to_string(t.path().join("stat")).ok()?;
+            let rest = stat.rsplit_once(')')?.1;
+            return rest.split_whitespace().nth(9)?.parse().ok();
+        }
+    }
+    None
 }
 
 /// Kindprozess: Sendemixer im Takt, Null-Ausgabe, Sendemix an `link`.
@@ -196,7 +214,7 @@ pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> R
     let ticker = {
         let clock = Arc::clone(&clock);
         std::thread::Builder::new()
-            .name("woa-takt".into())
+            .name(CLOCK_THREAD.into())
             .spawn(move || run_clock(mixer, rate, total, &clock, late_tx))
             .map_err(|e| format!("Takt-Thread: {e}"))?
     };
@@ -206,6 +224,7 @@ pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> R
     let mut next_report = start + Duration::from_secs(5);
     let mut title = String::new();
     let mut last_turn = Instant::now();
+    let mut next_note = start + Duration::from_secs(60);
     loop {
         c.load_next_deck();
         c.pump();
@@ -256,7 +275,8 @@ pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> R
                 ),
             );
         }
-        if any_late {
+        if any_late || Instant::now() >= next_note {
+            next_note = Instant::now() + Duration::from_secs(60);
             ui_log(start, &memory_note());
         }
         let now = Instant::now();

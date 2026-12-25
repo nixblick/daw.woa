@@ -166,6 +166,9 @@ pub const MACHINE_MEM_USED_PCT: &str = "radio.machine.mem_used_pct";
 pub const MACHINE_CPU_MAX_PCT: &str = "radio.machine.cpu_max_pct";
 pub const MACHINE_CPU_AVG_PCT: &str = "radio.machine.cpu_avg_pct";
 pub const MACHINE_DISK_WAIT_MS: &str = "radio.machine.disk_wait_ms";
+/// Bevorstehender Ton war ausgelagert und wurde rechtzeitig zurückgeholt, Wert = Millisekunden
+/// der längsten Runde ([`crate::warm`]).
+pub const MEMORY_PAGED_MS: &str = "radio.memory.paged_ms";
 
 /// Alle Codes oben (Test: jeder passiert den Scrubber und steht in `docs/telemetrie.md`).
 pub const ALL: &[&str] = &[
@@ -265,6 +268,7 @@ pub const ALL: &[&str] = &[
     MACHINE_CPU_MAX_PCT,
     MACHINE_CPU_AVG_PCT,
     MACHINE_DISK_WAIT_MS,
+    MEMORY_PAGED_MS,
     VOCAL_FOUND,
     VOCAL_NONE_LOW_RATE,
     VOCAL_NONE_QUIET,

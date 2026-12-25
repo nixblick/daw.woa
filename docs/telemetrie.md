@@ -185,6 +185,7 @@ der Sendung:
 | `radio.machine.mem_free_mb`, `radio.machine.mem_used_pct` | wenigster freier Arbeitsspeicher in MB, höchste Belegung in Prozent |
 | `radio.machine.cpu_max_pct`, `radio.machine.cpu_avg_pct` | Last aller Kerne: höchste über 5 s, Mittel |
 | `radio.machine.disk_wait_ms` | längstes Schreiben der kleinen Status-Datei |
+| `radio.memory.paged_ms` | bevorstehender Ton war ausgelagert (Speicher knapp) und kam rechtzeitig zurück, Dauer der längsten Runde in ms, höchstens einmal je Minute |
 
 Einzelne Ereignisse. Ohne Angabe ist `wert` 0.
 
