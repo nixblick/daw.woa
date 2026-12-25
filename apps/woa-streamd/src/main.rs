@@ -19,6 +19,7 @@ use woa_telemetry::UploadConfig;
 const CONSENT_EVERY: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
+    woa_radio::warm::return_freed_memory();
     let mut config = woa_radio::config_dir().join("config.json");
     let mut data_dir = woa_radio::data_dir();
     let mut args = std::env::args().skip(1);

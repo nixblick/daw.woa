@@ -25,6 +25,7 @@ pub mod dj;
 mod duo;
 use crate::pfl::{PflCmd, PflHandle};
 use crate::show::{CartEntry, PlaylistEntry, RadioShow};
+use crate::warm::{Role, Warmer};
 use crate::{CARTS, RECORDINGS_DIR};
 pub use dj::{Band, DjCommand, DjDeckView, DjMarksChange, DjTrackInfo, DjView};
 pub use duo::{PartyDuoView, PartySideView};
@@ -239,6 +240,10 @@ pub struct Controller {
     /// Im Betrieb (Station): Decks, Carts und Vorhören dekodieren Hintergrund-Threads, der
     /// Control-Thread wartet nie auf eine Datei. Offline (Tests, Render) lädt er selbst.
     background: bool,
+    /// Hält den bevorstehenden Ton im Arbeitsspeicher (im Betrieb).
+    warm: Option<Warmer>,
+    /// Wann `warm` zuletzt die geladenen Carts bekam.
+    warm_carts_at: Option<std::time::Instant>,
     /// Lädt Decks vorab (im Betrieb).
     deck_preload: Preloader,
     /// Lädt fürs Vorhören (in der Rate des Kopfhörer-Ausgangs, ohne Messen).
@@ -476,6 +481,8 @@ impl Controller {
             codes: Codes::default(),
             pfl: None,
             background: false,
+            warm: None,
+            warm_carts_at: None,
             deck_preload: Preloader::new(rate.max(1)),
             pfl_loader: None,
             pfl_wanted: None,
@@ -801,6 +808,57 @@ impl Controller {
     /// Schaltet das Laden im Hintergrund ein (die Station tut das beim Start).
     pub fn set_background_loading(&mut self, on: bool) {
         self.background = on;
+        if !on {
+            self.warm = None;
+        } else if self.warm.is_none() {
+            match Warmer::spawn(Arc::clone(&self.status), self.rate) {
+                Ok(w) => {
+                    // Was der Mixer schon hat (Start vor dem Einschalten).
+                    for (uid, buf) in &self.queued_bufs {
+                        w.adopt(Role::Music(*uid), buf);
+                    }
+                    for (k, buf) in self.decks.iter().enumerate() {
+                        if let Some(buf) = buf {
+                            w.adopt(Role::Deck(k), buf);
+                        }
+                    }
+                    self.warm = Some(w);
+                }
+                Err(e) => {
+                    tracing::warn!(art = "radio.warm_failed", error = %e, "warm thread failed");
+                }
+            }
+        }
+    }
+
+    /// Wie viele Puffer `warm` gerade im Speicher hält.
+    #[cfg(test)]
+    pub(crate) fn warm_count(&self) -> usize {
+        self.warm.as_ref().map_or(0, Warmer::count)
+    }
+
+    /// Nennt `warm` jede Sekunde die geladenen Carts, damit sie auf Tastendruck sofort klingen.
+    fn warm_tick(&mut self) {
+        let Some(w) = &self.warm else {
+            return;
+        };
+        if self
+            .warm_carts_at
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1))
+        {
+            return;
+        }
+        self.warm_carts_at = Some(std::time::Instant::now());
+        w.set_carts(
+            self.carts
+                .iter()
+                .zip(&self.show.carts)
+                .filter_map(|(buf, entry)| {
+                    let (buf, e) = (buf.as_ref()?, entry.as_ref()?);
+                    Some((buf.clone(), e.cues.frames(self.rate, buf.frames()).start))
+                })
+                .collect(),
+        );
     }
 
     /// Ist Deck `deck` belegt, aber noch nicht geladen?
@@ -809,6 +867,9 @@ impl Controller {
     }
 
     fn send(&mut self, cmd: Cmd) {
+        if let Some(w) = &self.warm {
+            w.note(&cmd);
+        }
         if self.cmds.push(cmd).is_err() {
             tracing::warn!(art = "radio.queue_full", "radio command queue full");
             self.say(
@@ -3125,6 +3186,7 @@ impl Controller {
         self.party_tick();
         self.dj_tick();
         self.drop_played_bufs();
+        self.warm_tick();
     }
 
     /// Hält nur die Puffer fest, die der Mixer noch braucht (läuft, liegt bereit, pausiert).

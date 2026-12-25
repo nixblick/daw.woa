@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.42.77 — 2026-12-25
+
+Noch nicht veröffentlicht: Der achtstündige Dauertest mit dieser Fassung steht aus.
+
+- **Weniger Aussetzer, wenn dem Rechner der Arbeitsspeicher ausgeht:** Titel liegen fertig im Speicher. Wird er knapp, lagert das Betriebssystem ungenutzte Teile auf die Platte aus, auch Musik, die gleich gespielt wird, und der Ton wartete dann auf die Platte. WOA hält jetzt die nächsten 30 Sekunden jedes laufenden Titels und den Anfang jedes geladenen Carts im Speicher. Gemessen mit künstlich knappem Speicher: Der Ton musste 232-mal statt 5530-mal auf die Platte warten (65 Sekunden, Linux).
+- **Notfall-Playlist:** Der Sendeprozess hält auch den Notfall-Titel bereit, damit er im Ernstfall nicht erst von der Platte kommt.
+- **Weniger Speicherverbrauch unter Linux:** WOA gibt den Speicher gespielter Titel sofort zurück. Im Sendetest sank der Verbrauch von 795 auf 434 MB.
+- **Neuer Fehlercode `radio.memory.paged_ms`** (nur mit Zustimmung): meldet, dass Musik ausgelagert war und rechtzeitig zurückkam.
+
 ## 0.42.76 — 2026-12-24
 
 - **Abhängigkeit cookie 0.18.3 (RUSTSEC-2026-0594):** Die Bibliothek steht nur im `Cargo.lock` und wird nicht mitgebaut. An der App ändert sich nichts.

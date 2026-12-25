@@ -52,6 +52,7 @@ fn main() -> ExitCode {
         println!("{text}");
         return ExitCode::SUCCESS;
     }
+    woa_radio::warm::return_freed_memory();
     let config_dir = woa_radio::config_dir();
     let data_dir = woa_radio::data_dir();
     // Fassung 8: ein zweiter Start holt den laufenden nach vorn und endet, bevor Audio, MIDI

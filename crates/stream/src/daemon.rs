@@ -73,7 +73,9 @@ pub struct Emergency {
     loader: Preloader,
     rate: u32,
     idx: usize,
-    cur: Option<Stereo>,
+    cur: Option<Arc<Stereo>>,
+    /// Hält das Nächste von `cur` im Arbeitsspeicher, auch solange kein Notfall ist.
+    warm: EmergencyWarm,
     /// Datei von `cur` und die Nummer ihres Ladens (fürs Sendeprotokoll).
     cur_path: PathBuf,
     loads: u64,
@@ -81,6 +83,56 @@ pub struct Emergency {
     title: String,
     failed_round: usize,
     pause_until: Option<Instant>,
+}
+
+/// Titel und Abspielstelle (Frames).
+type WarmItem = (Arc<Stereo>, usize);
+
+/// Fasst den Notfall-Titel in einem eigenen Thread regelmäßig an ([`woa_radio::warm`]). Er liegt
+/// sonst stundenlang unberührt, wird ausgelagert und stockt genau dann, wenn er einspringen soll.
+struct EmergencyWarm {
+    /// Der Sende-Takt hält die Sperre nur zum Eintragen, der Thread nur zum
+    /// Abholen.
+    slot: Arc<Mutex<Option<WarmItem>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl EmergencyWarm {
+    fn spawn(rate: u32) -> Self {
+        let slot: Arc<Mutex<Option<WarmItem>>> = Arc::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawned = {
+            let (slot, stop) = (Arc::clone(&slot), Arc::clone(&stop));
+            let frames = woa_radio::warm::AHEAD_SECONDS * rate as usize;
+            std::thread::Builder::new()
+                .name("woa-streamd-warm".into())
+                .spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let item = slot.lock().ok().and_then(|g| g.clone());
+                        if let Some((buf, pos)) = item {
+                            woa_radio::warm::touch(&buf, pos, frames);
+                        }
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                })
+        };
+        if let Err(e) = spawned {
+            tracing::warn!(art = "radio.streamd.thread_failed", error = %e, "warm thread failed");
+        }
+        Self { slot, stop }
+    }
+
+    fn set(&self, cur: Option<&Arc<Stereo>>, pos: usize) {
+        if let Ok(mut g) = self.slot.lock() {
+            *g = cur.map(|c| (Arc::clone(c), pos));
+        }
+    }
+}
+
+impl Drop for EmergencyWarm {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Ordner werden zu ihren lesbaren Dateien (sortiert), Dateien bleiben.
@@ -125,6 +177,7 @@ impl Emergency {
             rate,
             idx: 0,
             cur: None,
+            warm: EmergencyWarm::spawn(rate),
             cur_path: PathBuf::new(),
             loads: 0,
             pos: 0,
@@ -141,6 +194,7 @@ impl Emergency {
         self.files = files;
         self.idx = 0;
         self.cur = None;
+        self.warm.set(None, 0);
         self.title.clear();
         self.failed_round = 0;
         self.pause_until = None;
@@ -196,7 +250,7 @@ impl Emergency {
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.cur = Some(s);
+                self.cur = Some(Arc::new(s));
                 self.cur_path = path;
                 self.loads += 1;
                 self.pos = 0;
@@ -219,6 +273,7 @@ impl Emergency {
     fn prepare(&mut self) {
         if self.cur.is_none() {
             self.load_next();
+            self.warm.set(self.cur.as_ref(), self.pos);
         }
     }
 
@@ -279,6 +334,7 @@ impl Emergency {
         }
         l[i..n].fill(0.0);
         r[i..n].fill(0.0);
+        self.warm.set(self.cur.as_ref(), self.pos);
         self.look_ahead();
     }
 }
