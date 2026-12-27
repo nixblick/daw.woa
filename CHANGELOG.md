@@ -8,6 +8,7 @@ Noch nicht veröffentlicht: Der achtstündige Dauertest mit dieser Fassung steht
 - **Notfall-Playlist:** Der Sendeprozess hält auch den Notfall-Titel bereit, damit er im Ernstfall nicht erst von der Platte kommt.
 - **Weniger Speicherverbrauch unter Linux:** WOA gibt den Speicher gespielter Titel sofort zurück. Im Sendetest sank der Verbrauch von 795 auf 434 MB.
 - **Neuer Fehlercode `radio.memory.paged_ms`** (nur mit Zustimmung): meldet, dass Musik ausgelagert war und rechtzeitig zurückkam.
+- **Neustart im Produzent-Modus während der Sendung:** Läuft der Sendeprozess noch, öffnet WOA beim Start das Sendepult in jedem Modus und hängt sich wieder an. Vorher bekamen die Hörer die Notfall-Playlist, bis jemand in den Radio- oder Party-Modus wechselte (#673).
 
 ## 0.42.76 — 2026-12-24
 

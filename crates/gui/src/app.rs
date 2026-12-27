@@ -111,6 +111,12 @@ use crate::controls::{
 };
 use crate::feedback::{FeedbackDialog, GuiConfig, Mode, Phase, encode_png};
 use crate::radio::RadioDesk;
+
+/// #673: Beim Start öffnet das Sendepult im Radio-/Party-Modus immer, im Produzent-Modus nur,
+/// wenn woa-streamd noch läuft (sonst bekämen die Hörer die Notfall-Playlist).
+fn desk_needed_at_start(mode: Mode, streamd_alive: bool) -> bool {
+    mode.uses_desk() || streamd_alive
+}
 use crate::state::{AppState, Status};
 use crate::timeline::{Clipboard, Snap, TimeUnit, ruler_ticks};
 use woa_io::controller::{Layout, Target};
@@ -810,6 +816,13 @@ impl WoaApp {
             }
         }
         let t_audio_ms = t.elapsed().as_millis();
+        // #673: Läuft woa-streamd noch (Absturz, Neustart mitten in der Sendung), öffnet das
+        // Sendepult in jedem Modus und hängt sich wieder an (`RadioDesk::reattach`).
+        let streamd_alive =
+            woa_stream::link::is_alive(&woa_stream::link::link_path(&self.data_dir));
+        if desk_needed_at_start(self.config.mode, streamd_alive) {
+            self.ensure_radio();
+        }
         if self.config.midi_input.is_some() {
             self.midi.select(self.config.midi_input.clone());
         }
@@ -2870,6 +2883,17 @@ mod tests {
 
     use super::*;
     use woa_model::{AutoMode, AutoTarget};
+
+    /// #673: Läuft woa-streamd beim Start, öffnet das Sendepult in jedem Modus.
+    #[test]
+    fn desk_opens_at_start_when_streamd_runs() {
+        for mode in [Mode::Produzent, Mode::Radio, Mode::Party] {
+            assert!(desk_needed_at_start(mode, true), "{mode:?} mit streamd");
+        }
+        assert!(!desk_needed_at_start(Mode::Produzent, false));
+        assert!(desk_needed_at_start(Mode::Radio, false));
+        assert!(desk_needed_at_start(Mode::Party, false));
+    }
 
     /// #279: Das Audiogerät öffnet erst nach dem ersten Bild, nicht im Konstruktor.
     #[test]
