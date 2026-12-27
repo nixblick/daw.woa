@@ -134,6 +134,7 @@ pub enum SettingId {
     MicChain,
     WishFolder,
     /// Sendeprotokoll führen (#636).
+    AutoRecord,
     AirLog,
     /// Zahlen und Anleitung für GEMA und GVL (#636), Vorgabe aus.
     Meldehilfe,
@@ -463,6 +464,15 @@ pub const REGISTRY: &[Entry] = &[
         "wunsch wunschtitel ordner hörer",
     )
     .fields(&["wish_folder"]),
+    row(
+        S::AutoRecord,
+        A::Radio,
+        "Mitschnitt",
+        "Sendung automatisch aufnehmen",
+        "REC beginnt mit ON AIR und endet mit der Sendung, auch nach einem Neustart von WOA. Eine Stunde braucht rund 0,7 GB",
+        "mitschnitt aufnahme aufnehmen rec automatisch on air sendung aufheben archiv",
+    )
+    .fields(&["auto_record"]),
     row(
         S::AirLog,
         A::Radio,

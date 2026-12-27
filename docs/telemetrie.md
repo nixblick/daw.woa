@@ -136,7 +136,7 @@ Meldungen auf dem Schirm, `wert` = Anzahl:
 | `radio.msg.voice_check`, `radio.msg.voice_skipped`, `radio.msg.voice_load_failed`, `radio.msg.voice_empty` | Voice-Track: bitte prüfen, übersprungen, nicht ladbar, leer |
 | `radio.msg.event_missed`, `radio.msg.event_load_failed` | Zeit-Event verpasst, Datei nicht ladbar |
 | `radio.msg.guests_no_network`, `radio.msg.guests_failed`, `radio.msg.guest_notice` | Browser-Gäste |
-| `radio.msg.recording_failed`, `radio.msg.recording_stopped`, `radio.msg.recording_dropped` | Mitschnitt |
+| `radio.msg.recording_failed`, `radio.msg.recording_stopped`, `radio.msg.recording_dropped`, `radio.msg.recording_space` | Mitschnitt gescheitert, angehalten, Ton verloren, wenig Platz |
 | `radio.msg.party_failed`, `radio.msg.party_load_failed` | Party-Betrieb |
 | `radio.msg.open_failed`, `radio.msg.pfl_off`, `radio.msg.pfl_failed` | Fehler beim Öffnen des Pults, Vorhören aus bzw. gescheitert |
 | `radio.msg.trigger_failed`, `radio.msg.trigger_lost` | Ducking-Auslöser |

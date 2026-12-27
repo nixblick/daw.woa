@@ -33,6 +33,7 @@ pub mod mixer;
 pub mod ordner;
 pub mod party;
 pub mod pfl;
+pub mod platz;
 pub mod playlists;
 pub mod preload;
 pub mod routing;

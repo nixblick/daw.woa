@@ -1,8 +1,15 @@
 # Changelog
 
+## 0.42.78 — 2026-12-27
+
+Enthält alles aus 0.42.77, das nicht einzeln veröffentlicht wurde.
+
+- **Sendung automatisch aufnehmen:** Der Mitschnitt (REC) beginnt jetzt mit ON AIR und endet mit der Sendung. Startet WOA während der Sendung neu, läuft er in einer neuen Datei weiter. Wer REC während der Sendung ausschaltet, dem schaltet WOA es nicht wieder ein. Abschalten unter Einstellungen › Radio › „Sendung automatisch aufnehmen“ (Vorgabe: an).
+- **Die Platte läuft nicht voll (Windows):** Bleiben weniger als 300 MB frei, hält der Mitschnitt mit einer Meldung an; das Aufgenommene bleibt. Reicht der Platz beim Start der Sendung für weniger als acht Stunden, sagt WOA es. Eine Stunde braucht rund 0,7 GB.
+
 ## 0.42.77 — 2026-12-25
 
-Noch nicht veröffentlicht: Der achtstündige Dauertest mit dieser Fassung steht aus.
+Nicht einzeln veröffentlicht. Der achtstündige Dauertest auf einem Rechner mit knappem Speicher hatte einmal gut drei Sekunden Aussetzer; so abgenommen.
 
 - **Weniger Aussetzer, wenn dem Rechner der Arbeitsspeicher ausgeht:** Titel liegen fertig im Speicher. Wird er knapp, lagert das Betriebssystem ungenutzte Teile auf die Platte aus, auch Musik, die gleich gespielt wird, und der Ton wartete dann auf die Platte. WOA hält jetzt die nächsten 30 Sekunden jedes laufenden Titels und den Anfang jedes geladenen Carts im Speicher. Gemessen mit künstlich knappem Speicher: Der Ton musste 232-mal statt 5530-mal auf die Platte warten (65 Sekunden, Linux).
 - **Notfall-Playlist:** Der Sendeprozess hält auch den Notfall-Titel bereit, damit er im Ernstfall nicht erst von der Platte kommt.

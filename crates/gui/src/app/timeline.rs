@@ -1852,6 +1852,13 @@ impl WoaApp {
                     self.save_config();
                 }
             }
+            S::AutoRecord => {
+                let mut on = self.config.auto_record;
+                if crate::radio::toggle(ui, &mut on, "Sendung automatisch aufnehmen").changed() {
+                    self.config.auto_record = on;
+                    self.save_config();
+                }
+            }
             S::AirLog => {
                 let mut on = self.config.stream.air_log;
                 if crate::radio::toggle(ui, &mut on, "Sendeprotokoll führen").changed() {

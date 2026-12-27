@@ -836,12 +836,60 @@ struct Parts {
     levels: woa_radio::show::SourceLevels,
 }
 
+/// Reicht der Platz beim Start nicht für so viele Stunden, sagt WOA es.
+const AUTO_REC_HOURS: u64 = 8;
+
+/// Was der Mitschnitt jetzt tun soll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutoRecAct {
+    Nothing,
+    Start,
+    Stop,
+}
+
+/// Mitschnitt mit ON AIR (André 27.12.2026: „automatische Aufnahme“). Nur Übergänge zählen: Wer REC
+/// während der Sendung von Hand ausschaltet, bekommt es nicht wieder eingeschaltet.
+#[derive(Debug, Default)]
+struct AutoRec {
+    enabled: bool,
+    /// Der laufende Mitschnitt gehört zur Sendung und endet mit ihr.
+    follows: bool,
+    was_wanted: bool,
+    was_on_air: bool,
+}
+
+impl AutoRec {
+    fn step(&mut self, on_air: bool, recording: bool) -> AutoRecAct {
+        let wanted = self.enabled && on_air;
+        let start = wanted && !self.was_wanted;
+        let over = !on_air && self.was_on_air;
+        self.was_wanted = wanted;
+        self.was_on_air = on_air;
+        if start && !recording {
+            self.follows = true;
+            AutoRecAct::Start
+        } else if over && std::mem::take(&mut self.follows) && recording {
+            AutoRecAct::Stop
+        } else {
+            AutoRecAct::Nothing
+        }
+    }
+
+    /// REC von Hand. Während der Sendung wieder eingeschaltet, endet es auch mit ihr; vorher
+    /// eingeschaltet, bleibt es, bis jemand es ausschaltet.
+    fn by_hand(&mut self, on: bool, on_air: bool) {
+        self.follows = on && on_air && self.enabled;
+    }
+}
+
 /// Die laufende Sendung samt Gerät.
 pub struct RadioDesk {
     /// Laufende Fade-Blenden (FadeButton, eingestellte Dauer) für die Anzeige.
     fades: crate::widgets::fade::Fades,
     /// Beginn des laufenden Mitschnitts (Dauer im REC-Tooltip).
     rec_since: Option<std::time::Instant>,
+    /// Mitschnitt folgt der Sendung (Einstellungen › Radio).
+    auto_rec: AutoRec,
     radio_path: PathBuf,
     data_dir: PathBuf,
     station: Option<Station>,
@@ -1988,6 +2036,7 @@ impl RadioDesk {
         }
         Self {
             rec_since: None,
+            auto_rec: AutoRec::default(),
             radio_path,
             data_dir,
             station,
@@ -2192,6 +2241,46 @@ impl RadioDesk {
         self.air_log.enabled = on;
     }
 
+    /// Mitschnitt beginnt und endet mit der Sendung oder nicht (Einstellungen › Radio).
+    pub fn set_auto_record(&mut self, on: bool) {
+        self.auto_rec.enabled = on;
+    }
+
+    /// Folgt der Sendung: Auch nach einem Neustart von WOA mitten in der Sendung hängt sich die
+    /// Oberfläche wieder an (`reattach`), und der Mitschnitt läuft in einer neuen Datei weiter.
+    fn tick_auto_record(&mut self) {
+        let recording = self.recording().is_some();
+        match self.auto_rec.step(self.feeder.is_some(), recording) {
+            AutoRecAct::Start => {
+                tracing::info!("mitschnitt follows the broadcast");
+                self.set_recording(true);
+                self.warn_little_space();
+            }
+            AutoRecAct::Stop => self.set_recording(false),
+            AutoRecAct::Nothing => {}
+        }
+    }
+
+    /// Sagt beim Start, wenn der Platz für eine lange Sendung nicht reicht.
+    fn warn_little_space(&mut self) {
+        let dir = self.recordings_dir();
+        // Der Ordner entsteht erst beim Schreiben; gefragt wird der nächste vorhandene darüber.
+        let there = dir.ancestors().find(|p| p.exists());
+        let Some(free) = there.and_then(woa_radio::platz::free_bytes) else {
+            return;
+        };
+        let hours = woa_radio::platz::hours_left(free, self.rate);
+        if hours < AUTO_REC_HOURS {
+            self.fail(
+                codes::MSG_RECORDING_SPACE,
+                format!(
+                    "Wenig Platz für den Mitschnitt, er reicht für etwa {hours} Stunden: {}",
+                    dir.display()
+                ),
+            );
+        }
+    }
+
     fn tick_stream(&mut self) {
         let now = Instant::now();
         if now.duration_since(self.stream_checked_at).as_millis() >= 500 {
@@ -2390,6 +2479,7 @@ impl RadioDesk {
             ));
         }
         self.tick_stream();
+        self.tick_auto_record();
         let now = Instant::now();
         if let Some(n) = self
             .mic_fault_log
@@ -3515,24 +3605,29 @@ impl RadioDesk {
 
     /// Ordner der Mitschnitte.
     pub fn recordings_dir(&self) -> PathBuf {
+        // Tests schreiben nie in den Musikordner des Nutzers.
+        if cfg!(test) {
+            return self.data_dir.join(woa_radio::RECORDINGS_DIR);
+        }
         crate::ordner::dir(crate::ordner::Art::Mitschnitte)
     }
 
     /// Startet oder beendet den Mitschnitt der Sendesumme (REC in der Kopfleiste).
     pub fn toggle_recording(&mut self) {
-        let on = self.view.recording_on || self.view.recording.is_some();
-        self.rec_since = if on {
-            None
-        } else {
-            Some(std::time::Instant::now())
-        };
+        let on = self.recording().is_some();
+        self.auto_rec.by_hand(!on, self.feeder.is_some());
+        self.set_recording(!on);
+    }
+
+    fn set_recording(&mut self, on: bool) {
+        self.rec_since = on.then(std::time::Instant::now);
         if on {
+            let dir = self.recordings_dir();
+            self.with(move |c| c.start_recording_in(&dir));
+        } else {
             self.with(|c| {
                 c.stop_recording();
             });
-        } else {
-            let dir = self.recordings_dir();
-            self.with(move |c| c.start_recording_in(&dir));
         }
     }
 
@@ -8917,6 +9012,91 @@ mod design3_tests {
             w.bottom() <= 990.0,
             "Wunschtitel bei {w:?} unter dem Fensterrand"
         );
+    }
+
+    #[test]
+    fn recording_follows_the_broadcast() {
+        use super::AutoRecAct::{Nothing, Start, Stop};
+        let on = || super::AutoRec {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut a = on();
+        assert_eq!(a.step(false, false), Nothing);
+        assert_eq!(a.step(true, false), Start);
+        assert_eq!(a.step(true, true), Nothing);
+        assert_eq!(a.step(false, true), Stop);
+        // Schon vorher von Hand an: läuft über das Ende hinaus.
+        let mut a = on();
+        a.by_hand(true, false);
+        assert_eq!(a.step(true, true), Nothing);
+        assert_eq!(a.step(false, true), Nothing);
+        // Während der Sendung aus: bleibt aus. Wieder an: endet mit ihr.
+        let mut a = on();
+        assert_eq!(a.step(true, false), Start);
+        a.by_hand(false, true);
+        assert_eq!(a.step(true, false), Nothing);
+        a.by_hand(true, true);
+        assert_eq!(a.step(true, true), Nothing);
+        assert_eq!(a.step(false, true), Stop);
+        // Schalter während der Sendung: an nimmt sofort auf, aus bricht nichts ab.
+        let mut a = super::AutoRec::default();
+        assert_eq!(a.step(true, false), Nothing);
+        a.enabled = true;
+        assert_eq!(a.step(true, false), Start);
+        a.enabled = false;
+        assert_eq!(a.step(true, true), Nothing);
+        assert_eq!(a.step(false, true), Stop);
+        // Mitschnitt endete von selbst (Platte voll): kein Neustart in Schleife.
+        let mut a = on();
+        assert_eq!(a.step(true, false), Start);
+        assert_eq!(a.step(true, false), Nothing);
+        assert_eq!(a.step(false, false), Nothing);
+    }
+
+    /// Wie nach einem Absturz: Das Pult öffnet neu, die Sendung läuft noch, der Mitschnitt geht in
+    /// einer zweiten Datei weiter. Am Ende sind beide lesbar.
+    #[test]
+    fn recording_resumes_in_a_new_file_when_the_desk_reattaches() {
+        let dir = tempfile::tempdir().unwrap();
+        let wait = |d: &mut RadioDesk, want: bool| {
+            let end = Instant::now() + Duration::from_secs(8);
+            while (d.view.recording.is_some() != want || d.view.recording_on != want)
+                && Instant::now() < end
+            {
+                d.tick(false);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(d.view.recording.is_some(), want, "{:?}", d.view.messages);
+        };
+        for _ in 0..2 {
+            let mut d = RadioDesk::headless(dir.path());
+            d.set_auto_record(true);
+            d.tick(false);
+            assert!(d.recording().is_none());
+            d.attach_feeder();
+            wait(&mut d, true);
+            d.feeder = None;
+            wait(&mut d, false);
+        }
+        let files: Vec<_> = std::fs::read_dir(d_rec(dir.path()))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 2, "{files:?}");
+        for f in files {
+            let head = std::fs::read(&f).unwrap();
+            let data = u32::from_le_bytes(head[40..44].try_into().unwrap()) as usize;
+            assert!(
+                data > 0 && data + 44 == head.len(),
+                "{f:?}: {data} von {}",
+                head.len()
+            );
+        }
+    }
+
+    fn d_rec(data: &Path) -> PathBuf {
+        data.join(woa_radio::RECORDINGS_DIR)
     }
 
     /// #496: Mit vier Gästen bleibt die Playlist im Fenster (mindestens PLAYLIST_MIN_H hoch);

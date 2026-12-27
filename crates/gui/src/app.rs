@@ -2087,6 +2087,7 @@ impl eframe::App for WoaApp {
         let player_active = self.player.as_ref().is_some_and(Player::is_active);
         if let Some(r) = self.radio.as_mut() {
             r.set_air_log(self.config.stream.air_log);
+            r.set_auto_record(self.config.auto_record);
             r.tick(player_active);
             if let Some(dir) = r.take_wish_choice() {
                 self.config.wish_folder = Some(dir);

@@ -81,9 +81,28 @@ struct Recording {
     frames_in_file: u64,
     rate: u32,
     files: Vec<PathBuf>,
+    /// Freier Platz im Zielordner (Tests setzen eine eigene Funktion ein).
+    free: fn(&Path) -> Option<u64>,
+    /// Eine Datei je so vielen Frames ([`RECORD_FILE_SECONDS`]).
+    file_frames: u64,
+    /// Frames bis zur nächsten Frage nach dem freien Platz.
+    until_check: u64,
 }
 
 impl Recording {
+    /// Alle zehn Sekunden Ton: Bleibt weniger als die Reserve frei, endet der Mitschnitt, bevor
+    /// die Platte voll ist und auch das Speichern der Sendung scheitert.
+    fn check_space(&mut self) -> Result<(), String> {
+        self.until_check = u64::from(self.rate) * 10;
+        match (self.free)(&self.dir) {
+            Some(b) if b < crate::platz::RESERVE_BYTES => Err(format!(
+                "Die Platte ist fast voll ({} MB frei). Das Aufgenommene ist gespeichert",
+                b / (1024 * 1024)
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn open_file(&mut self) -> Result<(), String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         let stamp = crate::utc_now_stamp();
@@ -122,12 +141,16 @@ impl Recording {
 
     /// Schreibt alles, was im Ring liegt.
     fn drain(&mut self) -> Result<(), String> {
-        let limit = RECORD_FILE_SECONDS * u64::from(self.rate);
+        let limit = self.file_frames;
         while self.consumer.slots() >= 2 {
             if self.writer.is_none() || self.frames_in_file >= limit {
                 self.close_file()?;
                 self.open_file()?;
             }
+            if self.until_check == 0 {
+                self.check_space()?;
+            }
+            self.until_check -= 1;
             let (Ok(l), Ok(r)) = (self.consumer.pop(), self.consumer.pop()) else {
                 break;
             };
@@ -3134,6 +3157,9 @@ impl Controller {
             frames_in_file: 0,
             rate: self.rate,
             files: Vec::new(),
+            free: crate::platz::free_bytes,
+            file_frames: RECORD_FILE_SECONDS * u64::from(self.rate),
+            until_check: 0,
         });
         let owned = Owned::new(&self.collector.handle(), producer);
         tracing::info!("mitschnitt start");
@@ -4512,4 +4538,72 @@ impl CartCache {
 
 pub(crate) fn cart_vocal_start(s: &Stereo, rate: u32) -> Option<f64> {
     woa_dsp::analysis::vocal::detect_vocal_start(&s.left, &s.right, rate)
+}
+
+#[cfg(test)]
+mod recording_tests {
+    use super::*;
+
+    fn recording(dir: &Path, free: fn(&Path) -> Option<u64>) -> (rtrb::Producer<f32>, Recording) {
+        let (p, consumer) = rtrb::RingBuffer::new(4_000);
+        let r = Recording {
+            dir: dir.to_path_buf(),
+            consumer,
+            writer: None,
+            frames_in_file: 0,
+            rate: 8,
+            files: Vec::new(),
+            free,
+            file_frames: 500,
+            until_check: 0,
+        };
+        (p, r)
+    }
+
+    /// Beim Wechsel zur nächsten Datei fehlt kein Sample und keins ist doppelt.
+    #[test]
+    fn the_next_file_continues_without_a_gap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut p, mut r) = recording(tmp.path(), |_| None);
+        for i in 0..1_200i32 {
+            p.push(i as f32 / 32_767.0).unwrap();
+            p.push(-i as f32 / 32_767.0).unwrap();
+        }
+        r.drain().unwrap();
+        r.close_file().unwrap();
+        assert_eq!(r.files.len(), 3);
+        let mut left = Vec::new();
+        for f in &r.files {
+            let s: Vec<i16> = hound::WavReader::open(f)
+                .unwrap()
+                .into_samples::<i16>()
+                .map(Result::unwrap)
+                .collect();
+            left.extend(s.chunks(2).map(|c| i32::from(c[0])));
+        }
+        assert_eq!(left, (0..1_200).collect::<Vec<i32>>());
+    }
+
+    /// Kurz vor voller Platte endet der Mitschnitt mit Meldung, die Datei bleibt lesbar.
+    #[test]
+    fn a_nearly_full_disk_ends_the_recording_with_a_readable_file() {
+        use std::sync::atomic::AtomicU32;
+        static ASKED: AtomicU32 = AtomicU32::new(0);
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut p, mut r) = recording(tmp.path(), |_| {
+            // Beim zweiten Fragen (nach zehn Sekunden Ton) ist die Platte fast voll.
+            Some(if ASKED.fetch_add(1, Ordering::Relaxed) == 0 {
+                u64::MAX
+            } else {
+                1024 * 1024
+            })
+        });
+        for _ in 0..400 {
+            p.push(0.5).unwrap();
+        }
+        let e = r.drain().unwrap_err();
+        assert!(e.contains("fast voll"), "{e}");
+        r.close_file().unwrap();
+        assert_eq!(hound::WavReader::open(&r.files[0]).unwrap().duration(), 80);
+    }
 }
