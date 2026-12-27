@@ -96,7 +96,7 @@ impl Recording {
         self.until_check = u64::from(self.rate) * 10;
         match (self.free)(&self.dir) {
             Some(b) if b < crate::platz::RESERVE_BYTES => Err(format!(
-                "Die Platte ist fast voll ({} MB frei). Das Aufgenommene ist gespeichert",
+                "Die Platte ist fast voll ({} MB frei)",
                 b / (1024 * 1024)
             )),
             _ => Ok(()),
@@ -143,12 +143,13 @@ impl Recording {
     fn drain(&mut self) -> Result<(), String> {
         let limit = self.file_frames;
         while self.consumer.slots() >= 2 {
+            // Vor dem Öffnen: Auf einer vollen Platte entsteht keine leere Datei.
+            if self.until_check == 0 {
+                self.check_space()?;
+            }
             if self.writer.is_none() || self.frames_in_file >= limit {
                 self.close_file()?;
                 self.open_file()?;
-            }
-            if self.until_check == 0 {
-                self.check_space()?;
             }
             self.until_check -= 1;
             let (Ok(l), Ok(r)) = (self.consumer.pop(), self.consumer.pop()) else {
@@ -3299,11 +3300,21 @@ impl Controller {
             && let Err(e) = r.drain()
         {
             tracing::warn!(art = "radio.recording_stopped", error = %e, "mitschnitt failed, stopped");
+            // Nicht `stop_recording`: Das schriebe den Rest des Rings auf die volle Platte.
+            self.send(Cmd::Record(None));
+            let kept = self
+                .recording
+                .take()
+                .is_some_and(|mut r| r.close_file().is_ok() && !r.files.is_empty());
+            let kept = if kept {
+                ". Das Aufgenommene ist gespeichert"
+            } else {
+                ""
+            };
             self.say(
                 codes::MSG_RECORDING_STOPPED,
-                format!("Mitschnitt angehalten: {e}"),
+                format!("Mitschnitt angehalten: {e}{kept}"),
             );
-            self.stop_recording();
         }
         let dropped = self.status.record_dropped.load(Ordering::Relaxed);
         if dropped > self.record_dropped_seen {
@@ -4605,5 +4616,35 @@ mod recording_tests {
         assert!(e.contains("fast voll"), "{e}");
         r.close_file().unwrap();
         assert_eq!(hound::WavReader::open(&r.files[0]).unwrap().duration(), 80);
+    }
+
+    /// Der ganze Weg im Betrieb: Ist kein Platz, entsteht keine Datei; wird er knapp, endet die
+    /// Datei dort und der Rest des Rings wird nicht mehr geschrieben.
+    #[test]
+    fn the_running_recording_stops_on_a_nearly_full_disk() {
+        for (first, frames) in [(0, None), (u64::MAX, Some(80))] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut c, _mixer) = Controller::new(RadioShow::default(), 48_000);
+            let (mut p, mut r) =
+                recording(tmp.path(), if first == 0 { |_| Some(0) } else { |_| None });
+            if first != 0 {
+                // Die erste Frage ist beantwortet, die nächste kommt nach 80 Frames.
+                r.until_check = 80;
+                r.free = |_| Some(0);
+            }
+            for _ in 0..400 {
+                p.push(0.5).unwrap();
+            }
+            c.recording = Some(r);
+            c.pump();
+            assert!(!c.is_recording());
+            assert!(c.take_message().is_some_and(|m| m.contains("fast voll")));
+            let files: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().flatten().collect();
+            assert_eq!(files.len(), usize::from(frames.is_some()));
+            for f in files {
+                let w = hound::WavReader::open(f.path()).unwrap();
+                assert_eq!(Some(w.duration()), frames);
+            }
+        }
     }
 }

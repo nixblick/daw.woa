@@ -839,6 +839,24 @@ struct Parts {
 /// Reicht der Platz beim Start nicht für so viele Stunden, sagt WOA es.
 const AUTO_REC_HOURS: u64 = 8;
 
+/// So lange gilt nach einem Befehl der Befehl, nicht der ältere Schnappschuss. Sonst sähe ON AIR
+/// gleich nach einem Hand-Stopp noch den alten Mitschnitt und nähme die Sendung nicht auf.
+const REC_SETTLE: Duration = Duration::from_secs(1);
+
+/// Was ein neu geöffnetes Pult vom alten übernimmt (Gerätewechsel mitten in der Sendung).
+pub(crate) struct RecHandover {
+    auto_rec: AutoRec,
+    recording: bool,
+    on_air: bool,
+}
+
+impl RecHandover {
+    /// Ohne neues Pult endete die Sendung oder der Mitschnitt, auch im Produzent-Modus.
+    pub(crate) fn needs_desk(&self) -> bool {
+        self.recording || self.on_air
+    }
+}
+
 /// Was der Mitschnitt jetzt tun soll.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AutoRecAct {
@@ -849,7 +867,7 @@ enum AutoRecAct {
 
 /// Mitschnitt mit ON AIR (André 27.12.2026: „automatische Aufnahme“). Nur Übergänge zählen: Wer REC
 /// während der Sendung von Hand ausschaltet, bekommt es nicht wieder eingeschaltet.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct AutoRec {
     enabled: bool,
     /// Der laufende Mitschnitt gehört zur Sendung und endet mit ihr.
@@ -890,6 +908,8 @@ pub struct RadioDesk {
     rec_since: Option<std::time::Instant>,
     /// Mitschnitt folgt der Sendung (Einstellungen › Radio).
     auto_rec: AutoRec,
+    /// Letzter Befehl an den Mitschnitt, bis der Schnappschuss ihn zeigt ([`REC_SETTLE`]).
+    rec_sent: Option<(bool, Instant)>,
     radio_path: PathBuf,
     data_dir: PathBuf,
     station: Option<Station>,
@@ -2037,6 +2057,7 @@ impl RadioDesk {
         Self {
             rec_since: None,
             auto_rec: AutoRec::default(),
+            rec_sent: None,
             radio_path,
             data_dir,
             station,
@@ -2249,7 +2270,7 @@ impl RadioDesk {
     /// Folgt der Sendung: Auch nach einem Neustart von WOA mitten in der Sendung hängt sich die
     /// Oberfläche wieder an (`reattach`), und der Mitschnitt läuft in einer neuen Datei weiter.
     fn tick_auto_record(&mut self) {
-        let recording = self.recording().is_some();
+        let recording = self.recording_wanted();
         match self.auto_rec.step(self.feeder.is_some(), recording) {
             AutoRecAct::Start => {
                 tracing::info!("mitschnitt follows the broadcast");
@@ -2264,9 +2285,7 @@ impl RadioDesk {
     /// Sagt beim Start, wenn der Platz für eine lange Sendung nicht reicht.
     fn warn_little_space(&mut self) {
         let dir = self.recordings_dir();
-        // Der Ordner entsteht erst beim Schreiben; gefragt wird der nächste vorhandene darüber.
-        let there = dir.ancestors().find(|p| p.exists());
-        let Some(free) = there.and_then(woa_radio::platz::free_bytes) else {
+        let Some(free) = woa_radio::platz::free_bytes(&dir) else {
             return;
         };
         let hours = woa_radio::platz::hours_left(free, self.rate);
@@ -3614,12 +3633,37 @@ impl RadioDesk {
 
     /// Startet oder beendet den Mitschnitt der Sendesumme (REC in der Kopfleiste).
     pub fn toggle_recording(&mut self) {
-        let on = self.recording().is_some();
+        let on = self.recording_wanted();
         self.auto_rec.by_hand(!on, self.feeder.is_some());
         self.set_recording(!on);
     }
 
+    /// Läuft der Mitschnitt, den letzten Befehl schon eingerechnet?
+    fn recording_wanted(&self) -> bool {
+        match self.rec_sent {
+            Some((on, at)) if at.elapsed() < REC_SETTLE => on,
+            _ => self.recording().is_some(),
+        }
+    }
+
+    pub(crate) fn rec_handover(&self) -> RecHandover {
+        RecHandover {
+            auto_rec: self.auto_rec.clone(),
+            recording: self.recording_wanted(),
+            on_air: self.feeder.is_some(),
+        }
+    }
+
+    /// Nimmt weiter auf, wenn das alte Pult aufnahm, und lässt aus, was von Hand aus war.
+    pub(crate) fn rec_take_over(&mut self, h: RecHandover) {
+        self.auto_rec = h.auto_rec;
+        if h.recording {
+            self.set_recording(true);
+        }
+    }
+
     fn set_recording(&mut self, on: bool) {
+        self.rec_sent = Some((on, Instant::now()));
         self.rec_since = on.then(std::time::Instant::now);
         if on {
             let dir = self.recordings_dir();
@@ -9093,6 +9137,59 @@ mod design3_tests {
                 head.len()
             );
         }
+    }
+
+    /// Befehl und Sendung im selben Moment: Der Schnappschuss ist noch der alte.
+    #[test]
+    fn an_outdated_view_does_not_lose_the_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = RadioDesk::headless(dir.path());
+        d.set_auto_record(true);
+        // Soundcheck aus, sofort auf Sendung.
+        d.toggle_recording();
+        d.view.recording_on = true;
+        d.toggle_recording();
+        d.attach_feeder();
+        d.tick_auto_record();
+        assert!(d.recording_wanted() && d.auto_rec.follows);
+        // Sendung gleich wieder aus: Der Mitschnitt endet mit.
+        d.view.recording_on = false;
+        d.feeder = None;
+        d.tick_auto_record();
+        assert!(!d.recording_wanted());
+        // Von Hand an, sofort auf Sendung: bleibt nach der Sendung an.
+        d.toggle_recording();
+        d.attach_feeder();
+        d.tick_auto_record();
+        d.feeder = None;
+        d.tick_auto_record();
+        assert!(d.recording_wanted());
+    }
+
+    /// Gerätewechsel mitten in der Sendung öffnet das Pult neu.
+    #[test]
+    fn a_reopened_desk_keeps_what_the_recording_was_doing() {
+        let dir = tempfile::tempdir().unwrap();
+        let reopen = |old: RadioDesk| {
+            let h = old.rec_handover();
+            assert!(h.needs_desk());
+            drop(old);
+            let mut d = RadioDesk::headless(dir.path());
+            d.rec_take_over(h);
+            d.attach_feeder();
+            d.tick_auto_record();
+            d
+        };
+        let mut d = RadioDesk::headless(dir.path());
+        d.set_auto_record(true);
+        d.attach_feeder();
+        d.tick_auto_record();
+        let mut d2 = reopen(d);
+        assert!(d2.recording_wanted() && d2.auto_rec.follows);
+        // Von Hand aus bleibt auch danach aus.
+        d2.toggle_recording();
+        let d3 = reopen(d2);
+        assert!(!d3.recording_wanted());
     }
 
     fn d_rec(data: &Path) -> PathBuf {
