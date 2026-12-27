@@ -28,6 +28,7 @@ pub const MSG_GUEST_NOTICE: &str = "radio.msg.guest_notice";
 pub const MSG_RECORDING_FAILED: &str = "radio.msg.recording_failed";
 pub const MSG_RECORDING_STOPPED: &str = "radio.msg.recording_stopped";
 pub const MSG_RECORDING_DROPPED: &str = "radio.msg.recording_dropped";
+pub const MSG_RECORDING_SPACE: &str = "radio.msg.recording_space";
 pub const MSG_EVENT_MISSED: &str = "radio.msg.event_missed";
 pub const MSG_EVENT_LOAD_FAILED: &str = "radio.msg.event_load_failed";
 pub const MSG_VOICE_CHECK: &str = "radio.msg.voice_check";
@@ -194,6 +195,7 @@ pub const ALL: &[&str] = &[
     MSG_RECORDING_FAILED,
     MSG_RECORDING_STOPPED,
     MSG_RECORDING_DROPPED,
+    MSG_RECORDING_SPACE,
     MSG_EVENT_MISSED,
     MSG_EVENT_LOAD_FAILED,
     MSG_VOICE_CHECK,

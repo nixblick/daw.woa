@@ -1133,10 +1133,7 @@ impl WoaApp {
         let running = self.radio.as_ref().is_some_and(RadioDesk::is_on_air);
         if routing && self.radio.is_some() && !running {
             self.routing_switch.pending = false;
-            self.radio = None;
-            if self.config.mode.uses_desk() {
-                self.ensure_radio();
-            }
+            self.reopen_radio();
         } else if routing && self.radio.is_some() {
             // #399: Pult-Modus sofort im Mixer umschalten; die Ausgänge folgen, sobald nichts
             // mehr läuft (vorher ging die Änderung bis zum Neustart verloren).
@@ -1393,17 +1390,31 @@ impl WoaApp {
                 r.set_phone_config(self.config.phone.clone());
                 r.set_mic_config(self.config.mic.clone());
                 r.set_wish_folder(self.config.wish_folder.clone());
+                r.set_auto_record(self.config.auto_record);
             }
         }
     }
 
-    /// Öffnet die Radio-Ausgabe neu, damit die Vorhören-Wahl greift. Nur ohne laufende Sendung.
-    fn reopen_radio_for_pfl(&mut self) {
-        tracing::info!(choice = ?self.config.pfl_output, "pfl: reopening radio output");
+    /// Schließt und öffnet das Pult. Läuft gerade eine Sendung oder ein Mitschnitt, geht beides
+    /// danach weiter, der Mitschnitt in einer neuen Datei.
+    fn reopen_radio(&mut self) {
+        let rec = self.radio.as_ref().map(RadioDesk::rec_handover);
         self.radio = None;
-        if self.config.mode.uses_desk() {
+        let needed = rec
+            .as_ref()
+            .is_some_and(crate::radio::RecHandover::needs_desk);
+        if needed || self.config.mode.uses_desk() {
             self.ensure_radio();
         }
+        if let (Some(r), Some(h)) = (self.radio.as_mut(), rec) {
+            r.rec_take_over(h);
+        }
+    }
+
+    /// Öffnet die Radio-Ausgabe neu, damit die Vorhören-Wahl greift. Nur ohne laufende Playlist.
+    fn reopen_radio_for_pfl(&mut self) {
+        tracing::info!(choice = ?self.config.pfl_output, "pfl: reopening radio output");
+        self.reopen_radio();
         if let Some(note) = self.radio.as_ref().and_then(RadioDesk::pfl_note)
             && note != crate::radio::PFL_OFF
         {
@@ -2100,6 +2111,7 @@ impl eframe::App for WoaApp {
         let player_active = self.player.as_ref().is_some_and(Player::is_active);
         if let Some(r) = self.radio.as_mut() {
             r.set_air_log(self.config.stream.air_log);
+            r.set_auto_record(self.config.auto_record);
             r.tick(player_active);
             if let Some(dir) = r.take_wish_choice() {
                 self.config.wish_folder = Some(dir);
