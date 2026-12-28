@@ -1,5 +1,9 @@
 # Changelog
 
+## Unveröffentlicht
+
+- **Abhängigkeiten:** zbus 5.19.1 (Sicherheitshinweis RUSTSEC-2026-0724); zbus 4 bleibt über keyring und ist in deny.toml begründet ausgenommen.
+
 ## 0.42.78 — 2026-12-27
 
 Enthält alles aus 0.42.77, das nicht einzeln veröffentlicht wurde.

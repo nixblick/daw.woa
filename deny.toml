@@ -9,6 +9,7 @@ yanked = "deny"
 # kuenftigen eframe/winit-Versionen; bei jedem eframe-Update neu pruefen.
 ignore = [
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained, via winit/sctk-adwaita" },
+    { id = "RUSTSEC-2026-0724", reason = "zbus 4.4.0 haengt fest an keyring 3.6.3/secret-service 4 (^4); zbus 5 ist gefixt; D-Bus-Client im Desktop, bei keyring-Update neu pruefen" },
     { id = "RUSTSEC-2026-0370", reason = "zbus split crate unmaintained, via accesskit_unix" },
     { id = "RUSTSEC-2026-0371", reason = "zbus split crate unmaintained, via accesskit_unix" },
     { id = "RUSTSEC-2026-0372", reason = "zbus split crate unmaintained, via accesskit_unix" },
