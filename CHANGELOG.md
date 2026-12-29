@@ -8,6 +8,7 @@ Umbau nach der überlasteten Probesendung (#681): WOA wartet nicht mehr auf die 
 - **Mehr Vorrat auf Rechnern mit viel Speicher:** Der Zwischenspeicher für Carts wächst mit dem freien Speicher (768 MB bis 4 GB). Ab 6 GB frei liegen bei laufender Sendung bis zu vier weitere Titel bereit. Kleine Rechner behalten die bisherigen Werte.
 - **Weniger Plattenzugriffe:** Steht die Sendung, fragt WOA nicht mehr hundertmal in der Sekunde nach der Größe des nächsten Titels.
 - **Genauere Messwerte** (nur mit Zustimmung, nur Codes und Zahlen): Rechenzeit des Sendeprozesses zu jeder Pause im Stream, langsame Schreibvorgänge des Mitschnitts.
+- **Für Entwickler:** `broadcast-test --record` lässt im Dauertest den Mitschnitt mitlaufen und prüft seine Länge. `scripts/schnelltest.sh` testet auf Rechnern mit wenig Kernen deutlich schneller.
 
 ## 0.42.79 — 2026-12-29
 

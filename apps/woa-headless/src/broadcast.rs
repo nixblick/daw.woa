@@ -185,7 +185,13 @@ fn thread_faults(name: &str) -> Option<u64> {
 /// Feeder, Bericht). Bis 0.5.1 lief beides in einer Schleife; das Dekodieren beim Neustart
 /// der Playlist (rund 250 ms für 3 min MP3) hielt den Takt an, daher die Bündel zu später
 /// Blöcke im Dauertest vom 30.10.2026.
-pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> Result<(), String> {
+pub fn cmd_broadcast_ui(
+    radio: &Path,
+    link: &Path,
+    rate: u32,
+    seconds: f64,
+    record: Option<&Path>,
+) -> Result<(), String> {
     let show = RadioShow::load(radio)?;
     if show.playlist.is_empty() {
         return Err(format!("{}: Playlist ist leer", radio.display()));
@@ -198,6 +204,9 @@ pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> R
     let (producer, consumer) = rtrb::RingBuffer::new(rate as usize * 4);
     c.set_stream_output(Some(producer));
     let feeder = Feeder::spawn(consumer, rate, link.to_path_buf())?;
+    if let Some(dir) = record {
+        c.start_recording_in(dir);
+    }
     c.start();
     if let Some(m) = c.take_message() {
         return Err(m);
@@ -306,6 +315,10 @@ pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> R
     if ticker.join().is_err() {
         return Err("Takt-Thread abgestürzt".into());
     }
+    c.finish_recording(Duration::from_secs(30));
+    if let Some(m) = c.take_message() {
+        ui_log(start, &m);
+    }
     // Nur den Feeder lösen: Der Sendeprozess gehört dem Test.
     drop(feeder);
     Ok(())
@@ -334,6 +347,24 @@ fn hourly_event(files: &[PathBuf]) -> woa_radio::events::EventTable {
     }
 }
 
+/// Länge aller Mitschnitt-Dateien in `dir` in Sekunden; ein Fehler nennt die kaputte Datei.
+fn recorded_seconds(dir: &Path) -> Result<f64, String> {
+    let mut sum = 0.0;
+    for f in std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .flatten()
+    {
+        // Hart beendet, bevor das erste Mal geschrieben wurde: kein Ton, aber auch nicht kaputt.
+        if f.metadata().is_ok_and(|m| m.len() == 0) {
+            continue;
+        }
+        let r =
+            hound::WavReader::open(f.path()).map_err(|e| format!("{}: {e}", f.path().display()))?;
+        sum += f64::from(r.duration()) / f64::from(r.spec().sample_rate.max(1));
+    }
+    Ok(sum)
+}
+
 /// Einstellungen von `broadcast-test`.
 #[derive(Debug, Clone)]
 pub struct TestPlan {
@@ -344,6 +375,8 @@ pub struct TestPlan {
     pub cfg: StreamConfig,
     /// Ordner für Link, Status und Log; Vorgabe ist ein Temp-Ordner.
     pub data: PathBuf,
+    /// Mitschnitt laufen lassen und am Ende seine Länge prüfen.
+    pub record: bool,
     /// Bericht als JSON (optional).
     pub report: Option<PathBuf>,
     /// Frist für die erste Übernahme durch die Oberfläche.
@@ -369,6 +402,8 @@ pub struct Report {
     pub live_trims: u64,
     pub reconnects: u32,
     pub bytes_sent: u64,
+    /// Länge aller Mitschnitt-Dateien (nur mit `--record`).
+    pub recorded_seconds: Option<f64>,
     pub ui_killed: bool,
     /// Messdauer der ersten und der neu gestarteten Oberfläche (zählt in keine Frist).
     pub measure_ms: Option<u64>,
@@ -379,6 +414,11 @@ pub struct Report {
     pub passed: bool,
 }
 
+/// Ordner der Mitschnitte dieses Tests.
+fn record_dir(plan: &TestPlan) -> PathBuf {
+    plan.data.join(woa_radio::RECORDINGS_DIR)
+}
+
 fn spawn_ui(
     plan: &TestPlan,
     link: &Path,
@@ -387,8 +427,15 @@ fn spawn_ui(
     base: UiCounts,
 ) -> Result<(Child, Arc<OnceLock<u64>>), String> {
     let exe = std::env::current_exe().map_err(|e| format!("eigenes Programm: {e}"))?;
-    let mut child = Command::new(exe)
-        .arg("broadcast-ui")
+    let mut cmd = Command::new(exe);
+    if plan.record {
+        cmd.arg("broadcast-ui")
+            .arg("--record")
+            .arg(record_dir(plan));
+    } else {
+        cmd.arg("broadcast-ui");
+    }
+    let mut child = cmd
         .arg(&plan.radio)
         .arg("--link")
         .arg(link)
@@ -634,6 +681,22 @@ pub fn cmd_broadcast_test(plan: &TestPlan) -> Result<Report, String> {
             "{} Verbindungsabbrüche zum Server",
             report.reconnects
         ));
+    }
+    if plan.record {
+        // Beim harten Ende fehlen bis zu 5 s in der Datei und bis zu 5 s in der Zählung.
+        let slack = if report.ui_killed { 10.0 } else { 1.0 };
+        let sent = c.frames as f64 / f64::from(plan.cfg.sample_rate.max(1));
+        match recorded_seconds(&record_dir(plan)) {
+            Ok(s) => {
+                report.recorded_seconds = Some(s);
+                if s + slack < sent {
+                    report
+                        .problems
+                        .push(format!("Mitschnitt {s:.1} s von {sent:.1} s gesendet"));
+                }
+            }
+            Err(e) => report.problems.push(format!("Mitschnitt: {e}")),
+        }
     }
     report.passed = report.problems.is_empty();
     if let Some(p) = &plan.report {

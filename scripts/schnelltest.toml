@@ -1,0 +1,37 @@
+# Bauprofil für scripts/schnelltest.sh: Rechner mit wenig Kernen.
+# Optimiert wird nur, was in den Tests rechnet (Dekoder, Klang, Encoder). Alles andere bleibt wie
+# in Cargo.toml, damit die vielen Fremdpakete nicht doppelt gebaut werden. Prüfungen wie
+# Überlauf und `debug_assert` bleiben an.
+[profile.dev]
+debug = 0
+[profile.test]
+debug = 0
+[profile.dev.package]
+basedrop = { opt-level = 2 }
+easyfft = { opt-level = 2 }
+hound = { opt-level = 2 }
+mp3lame-encoder = { opt-level = 2 }
+mp3lame-sys = { opt-level = 3 }
+nnnoiseless = { opt-level = 2 }
+realfft = { opt-level = 2 }
+rtrb = { opt-level = 2 }
+rustfft = { opt-level = 2 }
+rustysynth = { opt-level = 2 }
+symphonia = { opt-level = 2 }
+symphonia-bundle-flac = { opt-level = 2 }
+symphonia-bundle-mp3 = { opt-level = 2 }
+symphonia-codec-aac = { opt-level = 2 }
+symphonia-codec-alac = { opt-level = 2 }
+symphonia-codec-pcm = { opt-level = 2 }
+symphonia-codec-vorbis = { opt-level = 2 }
+symphonia-common = { opt-level = 2 }
+symphonia-core = { opt-level = 2 }
+symphonia-format-caf = { opt-level = 2 }
+symphonia-format-isomp4 = { opt-level = 2 }
+symphonia-format-ogg = { opt-level = 2 }
+symphonia-format-riff = { opt-level = 2 }
+symphonia-metadata = { opt-level = 2 }
+woa-dsp = { opt-level = 2 }
+woa-engine = { opt-level = 2 }
+woa-radio = { opt-level = 2 }
+woa-stream = { opt-level = 2 }
