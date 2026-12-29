@@ -20,6 +20,7 @@ use std::path::PathBuf;
 
 pub mod airlog;
 pub mod audio;
+mod budget;
 pub mod cart_sets;
 pub mod codes;
 pub mod control;

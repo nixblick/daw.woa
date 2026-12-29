@@ -136,8 +136,53 @@ fn parse_self_stat(stat: &str) -> Option<Duration> {
     Some(Duration::from_millis((user + kernel) * 10))
 }
 
+/// Rechenzeit des aufrufenden Threads seit seinem Start. Liegt sie weit unter der vergangenen
+/// Zeit, hat er gewartet oder bekam keinen Kern.
+#[cfg(target_os = "linux")]
+pub fn thread_cpu() -> Option<Duration> {
+    /// `struct timespec` auf 64-Bit-Linux.
+    #[repr(C)]
+    #[derive(Default)]
+    struct TimeSpec {
+        seconds: i64,
+        nanos: i64,
+    }
+    const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+    unsafe extern "C" {
+        fn clock_gettime(clock: i32, time: *mut TimeSpec) -> i32;
+    }
+    let mut t = TimeSpec::default();
+    // SAFETY: Die Struktur lebt bis zum Ende des Aufrufs und hat das Layout der libc.
+    let ok = unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &raw mut t) };
+    if ok != 0 {
+        return None;
+    }
+    Some(Duration::new(
+        t.seconds.try_into().ok()?,
+        t.nanos.try_into().ok()?,
+    ))
+}
+
+#[cfg(windows)]
+pub fn thread_cpu() -> Option<Duration> {
+    windows_times(Times::Thread)
+}
+
 #[cfg(windows)]
 fn cpu_time() -> Option<Duration> {
+    windows_times(Times::Process)
+}
+
+#[cfg(windows)]
+enum Times {
+    Process,
+    Thread,
+}
+
+/// Rechenzeit (Kernel und Programm) des eigenen Prozesses oder Threads.
+#[cfg(windows)]
+fn windows_times(of: Times) -> Option<Duration> {
+    use std::ffi::c_void;
     /// `FILETIME` (minwindef.h), Einheit 100 ns.
     #[repr(C)]
     #[derive(Default)]
@@ -150,11 +195,26 @@ fn cpu_time() -> Option<Duration> {
             u64::from(self.high) << 32 | u64::from(self.low)
         }
     }
+    type Query = unsafe extern "system" fn(
+        *mut c_void,
+        *mut FileTime,
+        *mut FileTime,
+        *mut FileTime,
+        *mut FileTime,
+    ) -> i32;
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetCurrentThread() -> *mut c_void;
         fn GetProcessTimes(
-            process: *mut std::ffi::c_void,
+            process: *mut c_void,
+            created: *mut FileTime,
+            ended: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+        fn GetThreadTimes(
+            thread: *mut c_void,
             created: *mut FileTime,
             ended: *mut FileTime,
             kernel: *mut FileTime,
@@ -163,11 +223,15 @@ fn cpu_time() -> Option<Duration> {
     }
     let (mut created, mut ended) = (FileTime::default(), FileTime::default());
     let (mut kernel, mut user) = (FileTime::default(), FileTime::default());
-    // SAFETY: Pseudo-Handle des eigenen Prozesses; die vier Strukturen leben bis zum Ende des
-    // Aufrufs und haben das SDK-Layout.
+    // SAFETY: Pseudo-Handle des eigenen Prozesses bzw. Threads; die vier Strukturen leben bis zum
+    // Ende des Aufrufs und haben das SDK-Layout.
     let ok = unsafe {
-        GetProcessTimes(
-            GetCurrentProcess(),
+        let (query, own): (Query, _) = match of {
+            Times::Process => (GetProcessTimes, GetCurrentProcess()),
+            Times::Thread => (GetThreadTimes, GetCurrentThread()),
+        };
+        query(
+            own,
             &raw mut created,
             &raw mut ended,
             &raw mut kernel,
@@ -179,6 +243,11 @@ fn cpu_time() -> Option<Duration> {
 
 #[cfg(not(any(target_os = "linux", windows)))]
 fn cpu_time() -> Option<Duration> {
+    None
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+pub fn thread_cpu() -> Option<Duration> {
     None
 }
 
@@ -295,6 +364,59 @@ pub fn clock_pct() -> Option<u64> {
     None
 }
 
+/// Arbeitsspeicher des Rechners (frei, gesamt) in MB, `None` wenn unbekannt.
+#[cfg(target_os = "linux")]
+pub fn memory() -> Option<(u64, u64)> {
+    parse_meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_meminfo(meminfo: &str) -> Option<(u64, u64)> {
+    let mb = |key: &str| -> Option<u64> {
+        let line = meminfo.lines().find(|l| l.starts_with(key))?;
+        let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb / 1024)
+    };
+    Some((mb("MemAvailable:")?, mb("MemTotal:")?))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+pub fn memory() -> Option<(u64, u64)> {
+    None
+}
+
+/// (frei, gesamt) in MB, ohne neue Abhängigkeit (wie `woa-telemetry`).
+#[cfg(windows)]
+pub fn memory() -> Option<(u64, u64)> {
+    /// `MEMORYSTATUSEX` (sysinfoapi.h).
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryStatus {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatus) -> i32;
+    }
+    let mut m = MemoryStatus {
+        length: std::mem::size_of::<MemoryStatus>() as u32,
+        ..MemoryStatus::default()
+    };
+    // SAFETY: Die Struktur lebt bis zum Ende des Aufrufs, hat das SDK-Layout und `length`
+    // nennt ihre Größe.
+    let ok = unsafe { GlobalMemoryStatusEx(&raw mut m) };
+    const MB: u64 = 1024 * 1024;
+    (ok != 0).then_some((m.avail_phys / MB, m.total_phys / MB))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,5 +466,27 @@ mod tests {
     fn a_program_name_with_spaces_does_not_shift_the_fields() {
         let s = "42 (woa (x) y) S 1 2 3 4 5 6 7 8 9 10 250 50 0 0 20 0 9 0";
         assert_eq!(parse_self_stat(s), Some(Duration::from_secs(3)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn meminfo_is_read_in_mb() {
+        let text = "MemTotal: 8000000 kB\nMemFree: 1 kB\nMemAvailable:  2048000 kB\n";
+        assert_eq!(parse_meminfo(text), Some((2000, 7812)));
+        assert_eq!(parse_meminfo("MemTotal: 1 kB\n"), None);
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn thread_time_counts_work_but_not_sleep() {
+        let start = thread_cpu().unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(thread_cpu().unwrap() - start < Duration::from_millis(50));
+        let mut x = 1u64;
+        while thread_cpu().unwrap() < start + Duration::from_millis(100) {
+            for i in 0..100_000u64 {
+                x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(i));
+            }
+        }
     }
 }

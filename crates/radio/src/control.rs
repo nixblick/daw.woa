@@ -15,6 +15,7 @@ use crate::codes::{self, Codes};
 use basedrop::{Collector, Owned, Shared};
 
 use crate::audio::{Measured, Stereo, load_stereo, measure};
+use crate::budget::Budget;
 use crate::cues::{CueEdit, CueHistory, Cues};
 use crate::events::{Action, EventClock, EventTable, MissedWhy};
 use crate::level::{auto_gain_db, db_to_gain};
@@ -128,6 +129,11 @@ pub struct Controller {
     /// Schon dekodierte Carts (auch aus anderen Sätzen), damit ein Satzwechsel nicht jedes Mal
     /// alle Dateien neu liest (Rückmeldung 21.12.2026).
     cart_cache: CartCache,
+    /// Wie viel Ton der Rechner im Speicher halten darf, und wann zuletzt gefragt.
+    budget: Budget,
+    budget_at: Option<std::time::Instant>,
+    /// Wann zuletzt ein Titel auf Vorrat angefordert wurde.
+    spare_at: Option<std::time::Instant>,
     /// Carts, die gerade ein Hintergrund-Thread dekodiert (Platz, Pfad).
     cart_inflight: Vec<(usize, PathBuf)>,
     /// Gedrückte Carts, deren Datei noch lädt: starten von selbst, sobald sie da ist.
@@ -387,6 +393,9 @@ impl Controller {
             cart_vocal: vec![None; CARTS],
             carts_on_air: vec![None; CART_VOICES],
             cart_cache: CartCache::default(),
+            budget: Budget::SMALL,
+            budget_at: None,
+            spare_at: None,
             cart_inflight: Vec::new(),
             cart_armed: Vec::new(),
             decks: vec![None; crate::DECKS],
@@ -3161,7 +3170,9 @@ impl Controller {
     /// Zeit-Events mit einer simulierten Uhr.
     pub fn pump_at(&mut self, now: f64) {
         self.sync_voices();
+        self.budget_tick();
         self.preload_tick();
+        self.spare_tick();
         self.pump_queue();
         self.wanted_tick();
         self.resume_tick();
@@ -3202,18 +3213,21 @@ impl Controller {
         } else {
             want.first().copied()
         };
-        if !self.shuffle
-            && let Some(n) = from.and_then(|i| self.show.next_music(i))
-            // Im Stand keinen langen Mix auf Verdacht: Er belegt Lader und Speicher.
-            && (self.running || !is_long(&self.show.playlist[n].path))
-        {
-            want.push(n);
-        }
-        let key: Vec<u32> = want.iter().map(|&i| self.show.playlist[i].uid).collect();
+        let next = from
+            .filter(|_| !self.shuffle)
+            .and_then(|i| self.show.next_music(i));
+        want.extend(next);
+        let mut key: Vec<u32> = want.iter().map(|&i| self.show.playlist[i].uid).collect();
+        key.push(u32::from(self.running));
         if key == self.preload_key {
             return;
         }
         self.preload_key = key;
+        // Im Stand keinen langen Mix auf Verdacht: Er belegt Lader und Speicher. Erst hier
+        // gefragt, nicht in jedem Takt: Das liest von der Platte.
+        if !self.running && next.is_some_and(|n| is_long(&self.show.playlist[n].path)) {
+            want.pop();
+        }
         for i in want {
             let Some(e) = self.show.playlist.get(i) else {
                 continue;
@@ -3224,6 +3238,65 @@ impl Controller {
             }
             let path = e.path.clone();
             self.preload.request(&path);
+        }
+    }
+
+    /// Fragt ab und zu nach dem freien Speicher und passt die Vorräte an (nur im Betrieb).
+    fn budget_tick(&mut self) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+        if !self.background || self.budget_at.is_some_and(|t| t.elapsed() < EVERY) {
+            return;
+        }
+        self.budget_at = Some(std::time::Instant::now());
+        let free = crate::process::memory().map(|(free, _)| free);
+        self.set_budget(Budget::for_free_mb(free, self.cart_cache.bytes()));
+    }
+
+    pub(crate) fn set_budget(&mut self, b: Budget) {
+        self.cart_cache.set_limit(b.cart_bytes);
+        if b.spare_titles != self.budget.spare_titles {
+            tracing::info!(spare_titles = b.spare_titles, "titles kept in reserve");
+            self.preload
+                .set_capacity(crate::preload::MAX_READY + b.spare_titles);
+        }
+        self.budget = b;
+    }
+
+    /// Der nächste Takt darf wieder einen Titel auf Vorrat laden.
+    #[cfg(test)]
+    pub(crate) fn spare_now(&mut self) {
+        self.spare_at = None;
+    }
+
+    /// Lädt bei laufender Sendung weitere Titel auf Vorrat: Hängt oder verschwindet das Laufwerk
+    /// mit der Musik, geht die Sendung aus dem Speicher weiter. Einer nach dem anderen mit
+    /// Abstand, damit der Vorrat keine Lastspitze macht.
+    fn spare_tick(&mut self) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+        /// Längere Titel (Mixe) kosten zu viel Speicher.
+        const LONGEST_SECONDS: f64 = 600.0;
+        if self.budget.spare_titles == 0 || !self.running || self.shuffle || self.duo.is_some() {
+            return;
+        }
+        if self.spare_at.is_some_and(|t| t.elapsed() < EVERY) {
+            return;
+        }
+        self.spare_at = Some(std::time::Instant::now());
+        // Der nächste Titel gehört `preload_tick`, der Vorrat beginnt dahinter.
+        let mut at = self.current_index().and_then(|i| self.show.next_music(i));
+        for _ in 0..self.budget.spare_titles {
+            at = at.and_then(|i| self.show.next_music(i));
+            let Some(e) = at.and_then(|i| self.show.playlist.get(i)) else {
+                return;
+            };
+            if e.seconds.is_some_and(|s| s <= LONGEST_SECONDS)
+                && !self.event_runs.contains_key(&e.uid)
+                && !self.preload.knows(&e.path)
+            {
+                let path = e.path.clone();
+                self.preload.request(&path);
+                return;
+            }
         }
     }
 
@@ -4415,15 +4488,22 @@ fn is_quick(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.len() <= limit)
 }
 
-/// So viel dekodiertes Audio hält der Cart-Zwischenspeicher höchstens (Bytes).
-const CART_CACHE_BYTES: usize = 768 << 20;
-
-/// Dekodierte Carts nach Pfad und Dateistand, begrenzt auf [`CART_CACHE_BYTES`]; was am
+/// Dekodierte Carts nach Pfad und Dateistand, begrenzt auf `limit` Bytes ([`Budget`]); was am
 /// längsten nicht gebraucht wurde, fällt zuerst heraus.
-#[derive(Default)]
 struct CartCache {
     items: Vec<CartCached>,
     tick: u64,
+    limit: usize,
+}
+
+impl Default for CartCache {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            tick: 0,
+            limit: Budget::SMALL.cart_bytes,
+        }
+    }
 }
 
 struct CartCached {
@@ -4453,7 +4533,7 @@ impl CartCache {
 
     fn put(&mut self, path: &Path, buf: Shared<Stereo>, vocal: Option<f64>) {
         self.items.retain(|c| c.path != path);
-        if stereo_bytes(&buf) > CART_CACHE_BYTES {
+        if stereo_bytes(&buf) > self.limit {
             return;
         }
         self.tick += 1;
@@ -4464,13 +4544,20 @@ impl CartCache {
             vocal,
             used: self.tick,
         });
-        while self
-            .items
-            .iter()
-            .map(|c| stereo_bytes(&c.buf))
-            .sum::<usize>()
-            > CART_CACHE_BYTES
-        {
+        self.shrink();
+    }
+
+    fn bytes(&self) -> usize {
+        self.items.iter().map(|c| stereo_bytes(&c.buf)).sum()
+    }
+
+    fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+        self.shrink();
+    }
+
+    fn shrink(&mut self) {
+        while self.bytes() > self.limit {
             let Some(oldest) = self
                 .items
                 .iter()
@@ -4487,4 +4574,32 @@ impl CartCache {
 
 pub(crate) fn cart_vocal_start(s: &Stereo, rate: u32) -> Option<f64> {
     woa_dsp::analysis::vocal::detect_vocal_start(&s.left, &s.right, rate)
+}
+
+#[cfg(test)]
+mod cart_cache_tests {
+    use super::*;
+
+    /// Schrumpft die Grenze, weil der Rechner knapp wird, fällt das am längsten Ungenutzte heraus.
+    #[test]
+    fn a_smaller_limit_drops_the_oldest() {
+        let collector = Collector::new();
+        let buf = || {
+            let half = vec![0.0f32; 1_000];
+            let s = Stereo {
+                left: half.clone(),
+                right: half,
+            };
+            Shared::new(&collector.handle(), s)
+        };
+        let mut c = CartCache::default();
+        for name in ["a", "b", "c"] {
+            c.put(Path::new(name), buf(), None);
+        }
+        assert_eq!(c.bytes(), 24_000);
+        assert!(c.get(Path::new("a")).is_some());
+        c.set_limit(16_000);
+        assert!(c.get(Path::new("b")).is_none());
+        assert!(c.get(Path::new("a")).is_some() && c.get(Path::new("c")).is_some());
+    }
 }

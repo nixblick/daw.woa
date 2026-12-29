@@ -177,6 +177,9 @@ pub const STREAMD_CPU: &str = "radio.streamd.cpu_permille";
 /// Millisekunden und Zahl der in dieser Runde kodierten Blöcke zu 20 ms.
 pub const STREAMD_GAP_LOCK_MS: &str = "radio.streamd.loop_gap_lock_ms";
 pub const STREAMD_GAP_BLOCKS: &str = "radio.streamd.loop_gap_blocks";
+/// Dazu die eigene Rechenzeit des Sende-Takts in Millisekunden: viel weniger als die Pause heißt,
+/// er bekam keinen Kern oder wartete auf ausgelagerten Speicher.
+pub const STREAMD_GAP_CPU_MS: &str = "radio.streamd.loop_gap_cpu_ms";
 /// Mitschnitt beginnt (1) bzw. endet (Sekunden).
 pub const RECORDING_START: &str = "radio.recording.start";
 pub const RECORDING_STOP: &str = "radio.recording.stop";
@@ -292,6 +295,7 @@ pub const ALL: &[&str] = &[
     STREAMD_CPU,
     STREAMD_GAP_LOCK_MS,
     STREAMD_GAP_BLOCKS,
+    STREAMD_GAP_CPU_MS,
     RECORDING_START,
     RECORDING_STOP,
     RECORDING_SLOW_MS,

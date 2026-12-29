@@ -12,7 +12,7 @@ use std::time::Instant;
 use crate::audio::{Measured, Stereo, file_stamp, load_stereo, measure};
 
 /// Höchstens so viele fertige Titel liegen im Speicher (Cue-Titel, nächster, ein Reserve).
-const MAX_READY: usize = 3;
+pub(crate) const MAX_READY: usize = 3;
 
 /// Stand eines Auftrags ([`Preloader::poll`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +148,22 @@ impl Preloader {
         Poll::Pending
     }
 
+    /// Platz für `capacity` Dateien; was darüber liegt, fällt heraus, Ältestes zuerst.
+    pub(crate) fn set_capacity(&mut self, capacity: usize) {
+        self.capacity = capacity.max(1);
+        if let Ok(mut c) = self.cache.lock() {
+            while c.order.len() > self.capacity {
+                let old = c.order.remove(0);
+                c.slots.remove(&old);
+            }
+        }
+    }
+
+    /// Ist `path` fertig, in Arbeit oder als unlesbar bekannt?
+    pub(crate) fn knows(&self, path: &Path) -> bool {
+        self.cache.lock().is_ok_and(|c| c.slots.contains_key(path))
+    }
+
     /// Verwirft alles außer `paths`. Was gerade gelesen wird, landet danach nirgends.
     pub(crate) fn keep_only(&self, paths: &[PathBuf]) {
         if let Ok(mut c) = self.cache.lock() {
@@ -168,11 +184,16 @@ impl Preloader {
     /// wird neu versucht.
     pub fn request(&mut self, path: &Path) {
         let (state, tries) = {
-            let Ok(c) = self.cache.lock() else {
+            let Ok(mut c) = self.cache.lock() else {
                 return;
             };
             match c.slots.get(path) {
-                Some(Slot::Ready { .. }) => return,
+                Some(Slot::Ready { .. }) => {
+                    // Wieder gewünscht: Er soll nicht als Ältester herausfallen.
+                    c.order.retain(|p| p != path);
+                    c.order.push(path.to_path_buf());
+                    return;
+                }
                 Some(Slot::Pending(g, n)) => (Some(*g), *n),
                 _ => (None, 0),
             }

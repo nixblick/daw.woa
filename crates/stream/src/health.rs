@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use woa_dsp::analysis::loudness::LoudnessMeter;
 use woa_radio::{codes, process};
 
-use crate::gap::memory;
+use woa_radio::process::memory;
 
 /// Zeitraum einer Meldung.
 pub const REPORT_EVERY: Duration = Duration::from_secs(120);

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.43.0 — unveröffentlicht
+
+Umbau nach der überlasteten Probesendung (#681): WOA wartet nicht mehr auf die Platte und nutzt vorhandenen Speicher.
+
+- **Eine hängende Platte hält das Pult nicht mehr an:** Der Mitschnitt schreibt in einem eigenen Thread. Bis 20 Sekunden Hänger fehlt auch in der Aufnahme nichts. Beim Beenden wartet WOA höchstens 3 Sekunden auf die Datei.
+- **Mehr Vorrat auf Rechnern mit viel Speicher:** Der Zwischenspeicher für Carts wächst mit dem freien Speicher (768 MB bis 4 GB). Ab 6 GB frei liegen bei laufender Sendung bis zu vier weitere Titel bereit. Kleine Rechner behalten die bisherigen Werte.
+- **Weniger Plattenzugriffe:** Steht die Sendung, fragt WOA nicht mehr hundertmal in der Sekunde nach der Größe des nächsten Titels.
+- **Genauere Messwerte** (nur mit Zustimmung, nur Codes und Zahlen): Rechenzeit des Sendeprozesses zu jeder Pause im Stream, langsame Schreibvorgänge des Mitschnitts.
+
 ## 0.42.79 — 2026-12-29
 
 Für Rechner, die während der Sendung am Anschlag laufen. Anlass war eine Probesendung, in der dem Stream eine Minute Ton fehlte.
