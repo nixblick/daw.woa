@@ -91,8 +91,14 @@ fn emergency_only(air_log: bool) -> Option<Vec<woa_radio::airlog::EmergencyPlay>
         let (data, stop) = (data.clone(), Arc::clone(&stop));
         std::thread::spawn(move || daemon::run(cfg, &data, stop))
     };
-    assert!(wait_for(Duration::from_secs(10), || {
-        status_of(&data).emergency_seconds >= 4
+    // Ab dem Moment zählen, in dem die Datei spielt: Vorher wird sie noch dekodiert, auf einem
+    // ausgelasteten Rechner mehrere Sekunden lang.
+    assert!(wait_for(Duration::from_secs(60), || {
+        status_of(&data).title == "Lang"
+    }));
+    let playing = status_of(&data).emergency_seconds;
+    assert!(wait_for(Duration::from_secs(30), || {
+        status_of(&data).emergency_seconds >= playing + 4
     }));
     stop.store(true, Ordering::Relaxed);
     assert!(daemon.join().unwrap().is_ok());

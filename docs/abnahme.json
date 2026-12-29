@@ -1542,10 +1542,10 @@
     {
       "id": "mitschnitt-mit-on-air",
       "ansicht": "Radio",
-      "titel": "Mitschnitt beginnt mit ON AIR",
-      "tun": "ON AIR drücken, eine Minute Musik spielen und sprechen (mit Pult: „Sendung kommt vom Pult“ an). WOA während der Sendung schließen und neu starten, noch kurz senden, dann die Sendung beenden.",
+      "titel": "Mitschnitt beginnt mit ON AIR, wenn eingeschaltet",
+      "tun": "Einstellungen › Radio › „Sendung automatisch aufnehmen“ einschalten. ON AIR drücken, eine Minute Musik spielen und sprechen (mit Pult: „Sendung kommt vom Pult“ an). WOA während der Sendung schließen und neu starten, noch kurz senden, dann die Sendung beenden.",
       "erwartet": "REC leuchtet mit ON AIR auf, ohne Klick, auch nach dem Neustart, und geht mit der Sendung aus. Im Ordner Mitschnitte liegen zwei Dateien, beide lassen sich abspielen und enthalten Musik und Stimme.",
-      "version": "0.42.78"
+      "version": "0.42.79"
     }
   ]
 }

@@ -2,6 +2,8 @@
 Aufruf: python3 -m unittest discover -s server/hoerer"""
 
 import json
+import os
+import tempfile
 import threading
 import unittest
 import urllib.error
@@ -58,6 +60,19 @@ class Tests(unittest.TestCase):
         self.assertTrue(s[0]["laeuft"])
         self.assertEqual((s[1]["dauer_s"], s[1]["spitze"], s[1]["durchschnitt"]), (60, 6, 4.0))
         self.assertFalse(s[1]["laeuft"])
+
+    def test_eigener_mitschnitt_zaehlt_nicht_als_hoerer(self):
+        probe = {"aktuell": 3, "quelle": True, "spitze": 5, "eindeutig": None}
+        with tempfile.NamedTemporaryFile() as f:
+            os.utime(f.name, (1000, 1000))
+            ab = hoerer.ohne_mitschnitt(probe, f.name, 1010)
+            self.assertEqual(ab, {"aktuell": 2, "quelle": True, "spitze": 4, "eindeutig": None})
+            leer = {"aktuell": 0, "quelle": True, "spitze": 0, "eindeutig": 0}
+            self.assertEqual(hoerer.ohne_mitschnitt(leer, f.name, 1010), leer)
+            # Liegen geblieben: Der Mitschnitt ist abgestürzt und hört nicht mehr zu.
+            self.assertEqual(hoerer.ohne_mitschnitt(probe, f.name, 1100), probe)
+        self.assertEqual(hoerer.ohne_mitschnitt(probe, "", 1010), probe)
+        self.assertEqual(hoerer.ohne_mitschnitt(probe, "/gibt/es/nicht", 1010), probe)
 
     def test_ausduennen(self):
         w = [(i, i) for i in range(1000)]

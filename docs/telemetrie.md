@@ -88,7 +88,7 @@ Alle 120 Sekunden statt alle 5 Minuten (André 30.10.). Weiter nur Bezeichner un
 | `log.warn.<datei>.<zeile>`, `log.error.<datei>.<zeile>` | 0 | jede Warnung/jeder Fehler ohne eigenes `art`; der Code-Ort statt der Nachricht |
 | `span.<name>` | Dauer in ms | jede Aktion mit `#[tracing::instrument]`, die 20 ms oder länger dauert (z. B. `span.playlist_add`, `span.audio_load`, `span.show_load`, `span.dawproject_import`, `span.decode_file`, `span.ffmpeg_decode`, `span.export`, `span.render_stems`, `span.render_clips`, `span.load_wav`) |
 | `ui.frame_slow` | längster Frame in ms | Oberfläche ruckelt (Frame ≥ 100 ms), höchstens einmal je Sekunde |
-| Zusammenfassung alle 120 s | Zahl | `ui.frames`, `ui.fps`, `ui.frame_avg_ms`, `ui.frame_max_ms`, `ui.frames_slow`, `app.uptime_s`, `proc.rss_mb` und `proc.threads` (Linux und Windows), `project.tracks`, `project.clips`, `project.midi_notes`, `project.inserts`, `project.automation_points`, `soundfont.banks`, `soundfont.mb` (Samples der geladenen SoundFont-Bänke), `project.dirty`, `ui.zoom_pct`, `player.open`, `radio.underruns_total` |
+| Zusammenfassung alle 120 s | Zahl | `ui.frames`, `ui.fps`, `ui.frame_avg_ms`, `ui.frame_max_ms`, `ui.frames_slow`, `app.uptime_s`, `proc.rss_mb` und `proc.threads` (Linux und Windows), `proc.cpu_permille` (eigene Last der App, 1000 = alle Kerne voll), `project.tracks`, `project.clips`, `project.midi_notes`, `project.inserts`, `project.automation_points`, `soundfont.banks`, `soundfont.mb` (Samples der geladenen SoundFont-Bänke), `project.dirty`, `ui.zoom_pct`, `player.open`, `radio.underruns_total` |
 | `audio.xruns`, `audio.cb_avg_pct`, `audio.cb_max_pct` | Zahl bzw. Prozent | mit der Zusammenfassung alle 120 s (#582): Aussetzer aller Ausgänge im Zeitraum, höchste mittlere und höchste Callback-Last (Prozent der Pufferzeit) über alle Ausgänge; im Log je Ausgang eine Zeile `audio summary` (`output`, `xruns`, `late`, `driver`, `cb_avg_pct`, `cb_max_pct`, `buffer_frames`, `rate`, `device`) |
 | `audio.xrun` | neue Aussetzer | ein Ausgang hatte Aussetzer (Callback länger als sein Puffer oder Unterlauf vom Treiber), sofort, danach höchstens alle 10 s je Ausgang; im Log `WARN audio xrun` mit Ausgang, Abspielposition `beat` (Player), `playing`, aktiven Spuren und Inserts, Last, Puffer, Rate, Gerät |
 | `ui.hang_open` | Dauer in ms | ein Frame hängt seit 2 s, danach alle 10 s erneut, auch wenn das Fenster nie mehr reagiert (Logzeile `ui stall`) |
@@ -185,7 +185,15 @@ der Sendung:
 | `radio.machine.mem_free_mb`, `radio.machine.mem_used_pct` | wenigster freier Arbeitsspeicher in MB, höchste Belegung in Prozent |
 | `radio.machine.cpu_max_pct`, `radio.machine.cpu_avg_pct` | Last aller Kerne: höchste über 5 s, Mittel |
 | `radio.machine.disk_wait_ms` | längstes Schreiben der kleinen Status-Datei |
+| `radio.machine.cores` | Zahl der Kerne, mit Hyper-Threading |
+| `radio.machine.on_mains` | 1 = am Netz, 0 = Akku; fehlt, wenn unbekannt |
+| `radio.machine.clock_pct` | Takt in Prozent des Nenntakts, Mittel aller Kerne; fehlt, wenn unbekannt |
+| `radio.streamd.cpu_permille` | eigene Last des Sendeprozesses, 1000 = alle Kerne voll |
 | `radio.memory.paged_ms` | bevorstehender Ton war ausgelagert (Speicher knapp) und kam rechtzeitig zurück, Dauer der längsten Runde in ms, höchstens einmal je Minute |
+
+Woher die Last kommt, zeigt der Vergleich: `radio.machine.cpu_avg_pct` gegen `proc.cpu_permille` und
+`radio.streamd.cpu_permille`, beide durch zehn geteilt. Bleibt viel übrig, rechnet ein anderes
+Programm. Volle Last bei niedrigem `clock_pct` heißt, dass sich der Rechner selbst bremst.
 
 Einzelne Ereignisse. Ohne Angabe ist `wert` 0.
 
@@ -194,6 +202,10 @@ Einzelne Ereignisse. Ohne Angabe ist `wert` 0.
 | `radio.streamd.connected` | Verbindung zum Sendeserver steht, 1 |
 | `radio.streamd.connect_failed`, `radio.streamd.connection_lost`, `radio.streamd.title_failed` | Verbindungsversuch gescheitert, Verbindung abgerissen, Titel nicht angenommen; 1 Server nicht erreichbar, 2 Kennwort abgelehnt, 3 Quelle belegt, 4 anders abgelehnt, 5 Leitung abgerissen |
 | `radio.streamd.loop_gap` | Pause des Sende-Takts ab 0,5 s, Millisekunden |
+| `radio.streamd.loop_gap_lock_ms` | zu jeder Pause: Warten auf den Empfang vom Pult, Millisekunden |
+| `radio.streamd.loop_gap_blocks` | zu jeder Pause: in dieser Runde kodierte Blöcke zu 20 ms; viele heißt, er holte Rückstand auf |
+| `radio.recording.start`, `radio.recording.stop` | Mitschnitt beginnt, 1; endet, aufgenommene Sekunden |
+| `radio.process.throttled`, `radio.process.priority_failed` | Windows: Energiesparen nicht abgeschaltet, Vorrang nicht erhöht |
 | `radio.streamd.stalled` | Rückstand übersprungen, Blöcke zu 20 ms |
 | `radio.streamd.buffer_gap` | Puffer leer gelaufen oder gekürzt, wie oft seit der letzten Meldung |
 | `radio.streamd.emergency_on` | Notfall-Playlist beginnt: 1 Stille vom Pult, 2 Oberfläche weg |

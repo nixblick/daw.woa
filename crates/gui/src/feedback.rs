@@ -114,8 +114,9 @@ pub struct GuiConfig {
     /// Hilfe zur Meldung an GEMA und GVL im Sendeprotokoll (#636). Vorgabe: aus.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub meldehilfe: bool,
-    /// Mitschnitt beginnt mit ON AIR und endet mit der Sendung. Vorgabe: an, damit ihn niemand
-    /// vergisst.
+    /// Mitschnitt beginnt mit ON AIR und endet mit der Sendung. Vorgabe: aus, denn auf einem
+    /// ausgelasteten Rechner kostet er Reserven, die die Sendung braucht.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub auto_record: bool,
 }
 
@@ -214,7 +215,7 @@ impl Default for GuiConfig {
             monitor_volume: 1.0,
             settings_size: None,
             meldehilfe: false,
-            auto_record: true,
+            auto_record: false,
         }
     }
 }
@@ -1126,10 +1127,7 @@ mod tests {
         std::fs::write(&p, r#"{"mode":"radio","auto_update":false}"#).unwrap();
         let c = GuiConfig::load(&p);
         assert!(c.ordner.is_default());
-        assert!(
-            c.auto_record,
-            "alte Konfiguration: automatische Aufnahme an"
-        );
+        assert!(!c.auto_record, "ohne Angabe: keine automatische Aufnahme");
         assert_eq!(c.mode, Mode::Radio);
         c.save(&p).unwrap();
         assert!(!std::fs::read_to_string(&p).unwrap().contains("ordner"));

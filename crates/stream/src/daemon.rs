@@ -539,6 +539,8 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     let mut stalls = 0u32;
     let mut gap_watch = GapWatch::default();
     let mut gap: Option<(Gap, Option<u64>)> = None;
+    // Je Runde: Warten auf `inbox` und kodierte Blöcke, damit eine Pause ihren Schritt nennt.
+    let (mut lock_wait, mut round_blocks) = (Duration::ZERO, 0u64);
     let mut next_jitter_log = Instant::now();
     // Seit wann die Oberfläche fehlt (für Abmelden ohne Notfall-Playlist bzw. nach dem Zeitlimit).
     let mut ui_gone_since: Option<Instant> = None;
@@ -552,18 +554,33 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
                 wert = g.ms,
                 ms = g.ms,
                 work_ms = g.work_ms,
+                lock_ms = lock_wait.as_millis() as u64,
+                blocks = round_blocks,
                 free_mb,
                 "stream loop gap"
+            );
+            tracing::info!(
+                art = woa_radio::codes::STREAMD_GAP_LOCK_MS,
+                wert = lock_wait.as_millis() as u64,
+                "stream loop gap: waited for inbox"
+            );
+            tracing::info!(
+                art = woa_radio::codes::STREAMD_GAP_BLOCKS,
+                wert = round_blocks,
+                "stream loop gap: blocks encoded"
             );
             if gap_watch.keep(g, now) {
                 gap = Some((g, free_mb));
             }
         }
+        (lock_wait, round_blocks) = (Duration::ZERO, 0);
         let due = (started.elapsed().as_secs_f64() * f64::from(rate)) as u64;
         let (caught, skipped) = catch_up(
             produced,
             due,
-            lock(&inbox).live.catch_up_frames(rate),
+            lock_timed(&inbox, &mut lock_wait)
+                .live
+                .catch_up_frames(rate),
             block as u64,
         );
         if skipped > 0 {
@@ -575,15 +592,12 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             );
             stalls = stalls.saturating_add(1);
             produced = caught;
-            lock(&inbox).live.cut_to_target();
+            lock_timed(&inbox, &mut lock_wait).live.cut_to_target();
         }
         while produced + block as u64 <= due {
             // Sendemix holen.
             let (live_ok, ui_title) = {
-                let mut ib = match inbox.lock() {
-                    Ok(g) => g,
-                    Err(p) => p.into_inner(),
-                };
+                let mut ib = lock_timed(&inbox, &mut lock_wait);
                 let live_ok = ib
                     .last_sound
                     .map_or(started.elapsed() < silence, |t| t.elapsed() < silence);
@@ -695,6 +709,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
                 }
             }
             produced += block as u64;
+            round_blocks += 1;
 
             let title = if live_ok {
                 ui_title.unwrap_or_else(|| cfg.name.clone())
@@ -730,7 +745,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
         }
         if (live_underruns, live_trims) != logged && Instant::now() >= next_jitter_log {
             next_jitter_log = Instant::now() + JITTER_LOG_EVERY;
-            let level_ms = lock(&inbox).live.millis(rate);
+            let level_ms = lock_timed(&inbox, &mut lock_wait).live.millis(rate);
             tracing::warn!(
                 art = "radio.streamd.buffer_gap",
                 wert = u64::from(live_underruns - logged.0) + u64::from(live_trims - logged.1),
@@ -744,7 +759,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
         }
         if Instant::now() >= next_status {
             next_status = Instant::now() + STATUS_EVERY;
-            let ui = inbox.lock().map(|i| i.ui_connected).unwrap_or(false);
+            let ui = lock_timed(&inbox, &mut lock_wait).ui_connected;
             let mut s = build_status(&cfg, &uplink, started, live_now, ui, &sent_title, "");
             s.live_underruns = live_underruns;
             s.live_trims = live_trims;
@@ -937,6 +952,17 @@ fn lock(inbox: &Mutex<Inbox>) -> std::sync::MutexGuard<'_, Inbox> {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     }
+}
+
+/// Wie [`lock`], zählt die Wartezeit auf `waited`.
+fn lock_timed<'a>(
+    inbox: &'a Mutex<Inbox>,
+    waited: &mut Duration,
+) -> std::sync::MutexGuard<'a, Inbox> {
+    let t = Instant::now();
+    let guard = lock(inbox);
+    *waited += t.elapsed();
+    guard
 }
 
 /// Eine Verbindung der Oberfläche. Nach gültigem `Hello` löst sie jede ältere ab, es gibt

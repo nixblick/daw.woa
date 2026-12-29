@@ -1,7 +1,14 @@
 # Changelog
 
-## Unveröffentlicht
+## 0.42.79 — 2026-12-29
 
+Für Rechner, die während der Sendung am Anschlag laufen. Anlass war eine Probesendung, in der dem Stream eine Minute Ton fehlte.
+
+- **Automatische Aufnahme ist ab Werk aus:** „Sendung automatisch aufnehmen“ (Einstellungen › Radio) schaltet man jetzt selbst ein. Wer 0.42.78 benutzt hat, bei dem kann der Schalter noch an sein.
+- **Tasten hängen seltener an der Platte:** Der Mitschnitt schreibt alle 5 Sekunden statt rund 100-mal in der Sekunde. Ist die Platte träge, wartet WOA deshalb viel seltener. Stürzt der Rechner ab, fehlen höchstens die letzten 5 Sekunden der Aufnahme.
+- **Der Sendeprozess bekommt mehr Vorrang (Windows):** Windows drosselt ihn nicht mehr als Hintergrundprogramm und lässt ihn vor normalen Programmen rechnen. So reißt der Stream seltener ab, wenn der Rechner ausgelastet ist.
+- **Mehr Messwerte** (nur mit Zustimmung, nur Codes und Zahlen): eigene Prozessorlast von WOA und vom Sendeprozess, Zahl der Kerne, Takt, Netz oder Akku, Beginn und Ende der Aufnahme. Zu jeder Pause im Stream kommen zwei Werte, die zeigen, worauf er gewartet hat.
+- **Hörerzahl ohne den eigenen Mitschnitt (Server):** Schneidet der Sendeserver den Stream selbst mit, zählt der Sammler diese Verbindung nicht als Hörer (`HOERER_ABZUG_DATEI`).
 - **Abhängigkeiten:** zbus 5.19.1 (Sicherheitshinweis RUSTSEC-2026-0724); zbus 4 bleibt über keyring und ist in deny.toml begründet ausgenommen.
 
 ## 0.42.78 — 2026-12-27
