@@ -2,7 +2,10 @@
 //!
 //! `stalls` zählt nur Rückstand, der Ton gekostet hat, und sagt nicht, woran es lag. Hier zählt
 //! jede Pause ab [`GAP`]. Ist fast nichts davon Arbeit, bekam der Prozess vom Rechner keine
-//! Rechenzeit; ist fast alles Arbeit, stand der Takt in einem eigenen Schritt.
+//! Rechenzeit; ist fast alles Arbeit, stand der Takt in einem eigenen Schritt oder wurde mitten
+//! darin angehalten: „Arbeit“ ist vergangene Zeit, nicht Rechenzeit. Welcher Schritt es war,
+//! zeigen die Zusatzwerte [`woa_radio::codes::STREAMD_GAP_LOCK_MS`] und
+//! [`woa_radio::codes::STREAMD_GAP_BLOCKS`].
 
 use std::time::{Duration, Instant};
 

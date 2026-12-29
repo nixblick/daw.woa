@@ -13,6 +13,8 @@ Umgebung (alle mit Vorgabe):
   HOERER_BIND    Adresse des Endpunkts             127.0.0.1 (hinter dem Reverse-Proxy)
   HOERER_ZAHL_OEFFENTLICH  1 = Hörerzahl öffentlich zeigen (hoerer und spitze in
                  /api/jetzt, damit auch auf der Hörer-Seite)        aus
+  HOERER_ABZUG_DATEI  Datei, die ein eigener Mitschnitt frisch hält, solange er am Stream
+                 hängt. Er ist dann ein Hörer und zählt nicht mit    leer
 
 Titel (POST /api/titel, nur wenn beide Dateien lesbar sind, sonst 503):
   HOERER_TITEL_QUELL_KW   Datei mit dem Shoutcast-Quellkennwort (Anmeldung der App)
@@ -47,6 +49,8 @@ USER_AGENT = "Mozilla/5.0 (WOA hoerer)"
 LUECKE = 120
 # Jünger als das gilt eine Probe als „jetzt“.
 FRISCH = 120
+# Älter als das gilt die Datei eines eigenen Mitschnitts als liegen geblieben.
+ABZUG_FRISCH = 60
 # Höchstens so viele Punkte im Verlauf.
 VERLAUF_MAX = 360
 # Vorgabe-Zeitraum der Sendungsliste.
@@ -113,6 +117,18 @@ def lese(quelle, sid, timeout=5):
             return parse_seven(r.read(4096).decode("utf-8", "replace"))
     except Exception:  # noqa: BLE001 - Netz, HTTP, Zeitüberschreitung: alles still
         return None
+
+
+def ohne_mitschnitt(probe, pfad, jetzt):
+    """Zieht den eigenen Mitschnitt ab, solange seine Datei frisch ist."""
+    try:
+        frisch = bool(pfad) and jetzt - os.stat(pfad).st_mtime <= ABZUG_FRISCH
+    except OSError:
+        frisch = False
+    if not frisch:
+        return probe
+    zaehler = {k: probe[k] for k in ("aktuell", "spitze", "eindeutig")}
+    return {**probe, **{k: v if v is None else max(0, v - 1) for k, v in zaehler.items()}}
 
 
 def lies_kennwort(pfad):
@@ -343,12 +359,13 @@ def auswertung(db, von, bis, jetzt):
     return {"jetzt": jetzt_d, "verlauf": verlauf, "sendungen": liste}
 
 
-def sammler(db, quelle, sid, takt, stop):
+def sammler(db, quelle, sid, takt, stop, abzug=""):
     """Schreibt mit eigener Verbindung; Leser blockieren ihn nicht (WAL)."""
     while not stop.is_set():
         probe = lese(quelle, sid)
         if probe is not None:
-            speichere(db, time.time(), probe)
+            jetzt = time.time()
+            speichere(db, jetzt, ohne_mitschnitt(probe, abzug, jetzt))
         stop.wait(takt)
 
 
@@ -473,7 +490,8 @@ def main():
     port = int(os.environ.get("HOERER_PORT", "8082"))
     takt = float(os.environ.get("HOERER_TAKT", "30"))
     stop = threading.Event()
-    threading.Thread(target=sammler, args=(db, quelle, sid, takt, stop), daemon=True).start()
+    abzug = os.environ.get("HOERER_ABZUG_DATEI", "")
+    threading.Thread(target=sammler, args=(db, quelle, sid, takt, stop, abzug), daemon=True).start()
     titel = {
         "quelle": quelle,
         "sid": sid,

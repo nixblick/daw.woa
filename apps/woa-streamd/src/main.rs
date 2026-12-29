@@ -56,6 +56,10 @@ fn main() -> ExitCode {
             None
         }
     };
+    // Ohne Fenster gilt der Prozess für Windows als Hintergrund: Auf einem ausgelasteten Rechner
+    // bekam er bis zu 20 s keine Rechenzeit, und in der Sendung fehlte Ton.
+    woa_radio::process::no_throttling();
+    woa_radio::process::raise_priority();
     let cfg = match StreamConfig::load_from(&config) {
         Ok(c) => c,
         Err(e) => {

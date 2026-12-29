@@ -71,6 +71,12 @@ impl Repeat {
     }
 }
 
+/// So oft kommt der Mitschnitt auf die Platte. Dazwischen liegt er im Speicher: Hängt die Platte,
+/// wartet der Control-Thread und mit ihm jede Taste, also selten schreiben statt bei jeder Runde.
+const RECORD_FLUSH_SECONDS: u64 = 5;
+/// Fasst mehr als [`RECORD_FLUSH_SECONDS`] bei 48 kHz (0,96 MB), damit nichts vorher schreibt.
+const RECORD_BUFFER_BYTES: usize = 1024 * 1024;
+
 type WavOut = hound::WavWriter<std::io::BufWriter<std::fs::File>>;
 
 /// Ein laufender Mitschnitt.
@@ -93,7 +99,8 @@ impl Recording {
     /// Alle zehn Sekunden Ton: Bleibt weniger als die Reserve frei, endet der Mitschnitt, bevor
     /// die Platte voll ist und auch das Speichern der Sendung scheitert.
     fn check_space(&mut self) -> Result<(), String> {
-        self.until_check = u64::from(self.rate) * 10;
+        // Zwei Schreibvorgänge lang, so fällt die Frage mit jedem zweiten zusammen.
+        self.until_check = u64::from(self.rate) * RECORD_FLUSH_SECONDS * 2;
         match (self.free)(&self.dir) {
             Some(b) if b < crate::platz::RESERVE_BYTES => Err(format!(
                 "Die Platte ist fast voll ({} MB frei)",
@@ -123,8 +130,11 @@ impl Recording {
             .create_new(true)
             .open(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        let w = hound::WavWriter::new(std::io::BufWriter::new(file), spec)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let w = hound::WavWriter::new(
+            std::io::BufWriter::with_capacity(RECORD_BUFFER_BYTES, file),
+            spec,
+        )
+        .map_err(|e| format!("{}: {e}", path.display()))?;
         tracing::info!(file = %path.display(), "mitschnitt file opened");
         self.files.push(path.clone());
         self.writer = Some((path, w));
@@ -139,10 +149,22 @@ impl Recording {
         Ok(())
     }
 
-    /// Schreibt alles, was im Ring liegt.
+    fn flush(&mut self) -> Result<(), String> {
+        match self.writer.as_mut() {
+            Some((p, w)) => w.flush().map_err(|e| format!("{}: {e}", p.display())),
+            None => Ok(()),
+        }
+    }
+
+    /// Übernimmt alles, was im Ring liegt; alle [`RECORD_FLUSH_SECONDS`] kommt es samt gültigem
+    /// Dateikopf auf die Platte. So viel fehlt höchstens nach einem Absturz.
     fn drain(&mut self) -> Result<(), String> {
         let limit = self.file_frames;
+        let flush_every = u64::from(self.rate) * RECORD_FLUSH_SECONDS;
         while self.consumer.slots() >= 2 {
+            if self.until_check.is_multiple_of(flush_every) {
+                self.flush()?;
+            }
             // Vor dem Öffnen: Auf einer vollen Platte entsteht keine leere Datei.
             if self.until_check == 0 {
                 self.check_space()?;
@@ -164,10 +186,13 @@ impl Recording {
             }
             self.frames_in_file += 1;
         }
-        if let Some((p, w)) = self.writer.as_mut() {
-            w.flush().map_err(|e| format!("{}: {e}", p.display()))?;
-        }
         Ok(())
+    }
+
+    /// Bisher aufgenommene Sekunden, über alle Dateien.
+    fn seconds(&self) -> u64 {
+        let full = (self.files.len() as u64).saturating_sub(1) * self.file_frames;
+        (full + self.frames_in_file) / u64::from(self.rate.max(1))
     }
 }
 
@@ -3163,7 +3188,7 @@ impl Controller {
             until_check: 0,
         });
         let owned = Owned::new(&self.collector.handle(), producer);
-        tracing::info!("mitschnitt start");
+        tracing::info!(art = codes::RECORDING_START, wert = 1, "mitschnitt start");
         self.send(Cmd::Record(Some(owned)));
     }
 
@@ -3173,8 +3198,13 @@ impl Controller {
         let Some(mut r) = self.recording.take() else {
             return Vec::new();
         };
-        tracing::info!("mitschnitt stop");
-        if let Err(e) = r.drain().and_then(|()| r.close_file()) {
+        let written = r.drain().and_then(|()| r.close_file());
+        tracing::info!(
+            art = codes::RECORDING_STOP,
+            wert = r.seconds(),
+            "mitschnitt stop"
+        );
+        if let Err(e) = written {
             tracing::warn!(art = "radio.recording_failed", error = %e, "mitschnitt failed");
             self.say(codes::MSG_RECORDING_FAILED, e);
         }
@@ -4593,6 +4623,28 @@ mod recording_tests {
             left.extend(s.chunks(2).map(|c| i32::from(c[0])));
         }
         assert_eq!(left, (0..1_200).collect::<Vec<i32>>());
+    }
+
+    /// Eine träge Platte hält jede Taste auf: Die Datei wächst nur alle fünf Sekunden und ist
+    /// danach auch ohne Stopp lesbar.
+    #[test]
+    fn the_disk_is_touched_every_five_seconds_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut p, mut r) = recording(tmp.path(), |_| None);
+        let mut sizes = Vec::new();
+        // 16 Sekunden bei 8 Hz, eine Runde je Frame.
+        for _ in 0..16 * 8 {
+            p.push(0.5).unwrap();
+            p.push(0.5).unwrap();
+            r.drain().unwrap();
+            sizes.push(std::fs::metadata(&r.files[0]).unwrap().len());
+        }
+        sizes.dedup();
+        // Leer, dann 5, 10 und 15 Sekunden zu 4 Byte je Frame.
+        assert_eq!(sizes, [0, 44 + 160, 44 + 320, 44 + 480]);
+        let w = hound::WavReader::open(&r.files[0]).unwrap();
+        assert_eq!(w.duration(), 15 * 8);
+        assert_eq!(r.seconds(), 16);
     }
 
     /// Kurz vor voller Platte endet der Mitschnitt mit Meldung, die Datei bleibt lesbar.

@@ -36,6 +36,7 @@ pub mod pfl;
 pub mod platz;
 pub mod playlists;
 pub mod preload;
+pub mod process;
 pub mod routing;
 pub mod show;
 pub mod station;

@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use woa_dsp::analysis::loudness::LoudnessMeter;
-use woa_radio::codes;
+use woa_radio::{codes, process};
 
 use crate::gap::memory;
 
@@ -81,6 +81,8 @@ struct Machine {
     cpu_max: Option<u64>,
     cpu_sum: u64,
     cpu_n: u64,
+    clock_sum: u64,
+    clock_n: u64,
 }
 
 impl Machine {
@@ -100,6 +102,11 @@ impl Machine {
         self.cpu_n += 1;
     }
 
+    fn clock(&mut self, pct: u64) {
+        self.clock_sum += pct;
+        self.clock_n += 1;
+    }
+
     fn report(&self, disk_ms: u64) {
         if let Some(v) = self.free_mb {
             metric(codes::MACHINE_MEM_FREE_MB, v);
@@ -112,6 +119,13 @@ impl Machine {
         }
         if let Some(v) = self.cpu_sum.checked_div(self.cpu_n) {
             metric(codes::MACHINE_CPU_AVG_PCT, v);
+        }
+        if let Some(v) = self.clock_sum.checked_div(self.clock_n) {
+            metric(codes::MACHINE_CLOCK_PCT, v);
+        }
+        metric(codes::MACHINE_CORES, process::cores());
+        if let Some(on) = process::on_mains() {
+            metric(codes::MACHINE_ON_MAINS, u64::from(on));
         }
         metric(codes::MACHINE_DISK_WAIT_MS, disk_ms);
     }
@@ -175,6 +189,8 @@ fn watch(stop: &Receiver<()>, disk: &DiskWait) {
     let mut m = Machine::default();
     let mut since = Instant::now();
     let mut cpu = cpu_times();
+    let mut own = process::CpuMeter::default();
+    own.permille();
     loop {
         let ended = matches!(
             stop.recv_timeout(SAMPLE_EVERY),
@@ -188,10 +204,16 @@ fn watch(stop: &Receiver<()>, disk: &DiskWait) {
         if let (false, Some(pct)) = (ended, cpu.zip(now).and_then(|(a, b)| load_pct(a, b))) {
             m.cpu(pct);
         }
+        if let Some(pct) = process::clock_pct() {
+            m.clock(pct);
+        }
         cpu = now;
         let min = if ended { REPORT_MIN } else { REPORT_EVERY };
         if since.elapsed() >= min {
             m.report(disk.take());
+            if let Some(v) = own.permille() {
+                metric(codes::STREAMD_CPU, v);
+            }
             m = Machine::default();
             since = Instant::now();
         }

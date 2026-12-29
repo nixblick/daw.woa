@@ -308,6 +308,8 @@ pub struct WoaApp {
     frame_watch: woa_telemetry::FrameWatch,
     /// `WARN audio xrun` je Ausgang höchstens alle 10 s (#582).
     xrun_gates: std::collections::HashMap<&'static str, crate::xrun::XrunGate>,
+    /// Eigene Prozessorlast zwischen zwei Zusammenfassungen.
+    cpu: woa_radio::process::CpuMeter,
     /// Zählerstand je Ausgang bei der letzten `audio summary` (#582).
     audio_prev: std::collections::HashMap<&'static str, woa_engine::load::LoadSnapshot>,
     protokoll: crate::protokoll::ProtokollWindow,
@@ -681,6 +683,7 @@ impl WoaApp {
             frame_watch: woa_telemetry::FrameWatch::new(),
             xrun_gates: Default::default(),
             audio_prev: Default::default(),
+            cpu: Default::default(),
             protokoll: Default::default(),
             settings: Default::default(),
             service_keys: Default::default(),
@@ -1977,6 +1980,9 @@ impl WoaApp {
         metric("soundfont.banks", banks.len() as u64);
         metric("soundfont.mb", banks.iter().map(|b| b.1).sum());
         metric("project.dirty", u64::from(self.state.session().is_dirty()));
+        if let Some(p) = self.cpu.permille() {
+            metric("proc.cpu_permille", p);
+        }
         metric("ui.zoom_pct", (self.zoom * 100.0) as u64);
         metric("player.open", u64::from(self.player.is_some()));
         self.audio_summary();

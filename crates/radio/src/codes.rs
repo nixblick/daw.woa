@@ -167,6 +167,19 @@ pub const MACHINE_MEM_USED_PCT: &str = "radio.machine.mem_used_pct";
 pub const MACHINE_CPU_MAX_PCT: &str = "radio.machine.cpu_max_pct";
 pub const MACHINE_CPU_AVG_PCT: &str = "radio.machine.cpu_avg_pct";
 pub const MACHINE_DISK_WAIT_MS: &str = "radio.machine.disk_wait_ms";
+/// Zahl der Kerne; 1 = am Netz, 0 = Akku; Takt in Prozent des Nenntakts (Mittel).
+pub const MACHINE_CORES: &str = "radio.machine.cores";
+pub const MACHINE_ON_MAINS: &str = "radio.machine.on_mains";
+pub const MACHINE_CLOCK_PCT: &str = "radio.machine.clock_pct";
+/// Eigene Last des Sendeprozesses je 2 min, 1000 = alle Kerne voll.
+pub const STREAMD_CPU: &str = "radio.streamd.cpu_permille";
+/// Zu jeder Pause des Sende-Takts (`radio.streamd.loop_gap`): Warten auf den Empfang vom Pult in
+/// Millisekunden und Zahl der in dieser Runde kodierten Blöcke zu 20 ms.
+pub const STREAMD_GAP_LOCK_MS: &str = "radio.streamd.loop_gap_lock_ms";
+pub const STREAMD_GAP_BLOCKS: &str = "radio.streamd.loop_gap_blocks";
+/// Mitschnitt beginnt (1) bzw. endet (Sekunden).
+pub const RECORDING_START: &str = "radio.recording.start";
+pub const RECORDING_STOP: &str = "radio.recording.stop";
 /// Bevorstehender Ton war ausgelagert und wurde rechtzeitig zurückgeholt, Wert = Millisekunden
 /// der längsten Runde ([`crate::warm`]).
 pub const MEMORY_PAGED_MS: &str = "radio.memory.paged_ms";
@@ -270,6 +283,14 @@ pub const ALL: &[&str] = &[
     MACHINE_CPU_MAX_PCT,
     MACHINE_CPU_AVG_PCT,
     MACHINE_DISK_WAIT_MS,
+    MACHINE_CORES,
+    MACHINE_ON_MAINS,
+    MACHINE_CLOCK_PCT,
+    STREAMD_CPU,
+    STREAMD_GAP_LOCK_MS,
+    STREAMD_GAP_BLOCKS,
+    RECORDING_START,
+    RECORDING_STOP,
     MEMORY_PAGED_MS,
     VOCAL_FOUND,
     VOCAL_NONE_LOW_RATE,
