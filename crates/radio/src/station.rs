@@ -16,6 +16,8 @@ use crate::{CARTS, mixer::NONE};
 
 /// Takt des Control-Threads.
 const TICK: Duration = Duration::from_millis(10);
+/// So lange darf das Beenden auf die letzte Mitschnitt-Datei warten.
+const RECORDING_CLOSE: Duration = Duration::from_secs(3);
 /// So lange steht eine Meldung in der Ansicht (#644).
 const MESSAGE_TTL: Duration = Duration::from_secs(30);
 /// Höchstens so viele Meldungszeilen gleichzeitig (#644: der Stapel verdeckte die Sendeanzeige).
@@ -561,9 +563,9 @@ fn run(
                 }
                 Ok(Msg::CartDecoded(slot, p, r)) => c.cart_decoded(slot, &p, r),
                 Ok(Msg::Quit) | Err(TryRecvError::Disconnected) => {
-                    if c.is_recording() {
-                        c.stop_recording();
-                    }
+                    // Danach endet vielleicht das Programm: der Datei Zeit zum Schließen geben,
+                    // aber nicht ewig, die Oberfläche wartet hierauf.
+                    c.finish_recording(RECORDING_CLOSE);
                     return;
                 }
                 Err(TryRecvError::Empty) => break,

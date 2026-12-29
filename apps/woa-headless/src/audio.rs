@@ -403,7 +403,7 @@ pub fn cmd_radio_play(
     }
     let (tx, rx) = std::sync::mpsc::channel();
     station.with(move |c| {
-        let _ = tx.send(c.stop_recording());
+        let _ = tx.send(c.finish_recording(Duration::from_secs(4)));
     });
     let files = rx
         .recv_timeout(Duration::from_secs(5))

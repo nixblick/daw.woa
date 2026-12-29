@@ -37,6 +37,7 @@ pub mod platz;
 pub mod playlists;
 pub mod preload;
 pub mod process;
+mod recorder;
 pub mod routing;
 pub mod show;
 pub mod station;

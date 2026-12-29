@@ -180,6 +180,9 @@ pub const STREAMD_GAP_BLOCKS: &str = "radio.streamd.loop_gap_blocks";
 /// Mitschnitt beginnt (1) bzw. endet (Sekunden).
 pub const RECORDING_START: &str = "radio.recording.start";
 pub const RECORDING_STOP: &str = "radio.recording.stop";
+/// Ein Schreibvorgang des Mitschnitts dauerte so viele Millisekunden (ab 500, höchstens einmal je
+/// Minute). Er hält nur den Mitschnitt auf.
+pub const RECORDING_SLOW_MS: &str = "radio.recording.slow_ms";
 /// Bevorstehender Ton war ausgelagert und wurde rechtzeitig zurückgeholt, Wert = Millisekunden
 /// der längsten Runde ([`crate::warm`]).
 pub const MEMORY_PAGED_MS: &str = "radio.memory.paged_ms";
@@ -291,6 +294,7 @@ pub const ALL: &[&str] = &[
     STREAMD_GAP_BLOCKS,
     RECORDING_START,
     RECORDING_STOP,
+    RECORDING_SLOW_MS,
     MEMORY_PAGED_MS,
     VOCAL_FOUND,
     VOCAL_NONE_LOW_RATE,

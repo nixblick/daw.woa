@@ -205,6 +205,7 @@ Einzelne Ereignisse. Ohne Angabe ist `wert` 0.
 | `radio.streamd.loop_gap_lock_ms` | zu jeder Pause: Warten auf den Empfang vom Pult, Millisekunden |
 | `radio.streamd.loop_gap_blocks` | zu jeder Pause: in dieser Runde kodierte Blöcke zu 20 ms; viele heißt, er holte Rückstand auf |
 | `radio.recording.start`, `radio.recording.stop` | Mitschnitt beginnt, 1; endet, aufgenommene Sekunden |
+| `radio.recording.slow_ms` | Ein Schreibvorgang des Mitschnitts dauerte so viele Millisekunden (ab 500, höchstens einmal je Minute). Er hält nur den Mitschnitt auf, nicht das Pult |
 | `radio.process.throttled`, `radio.process.priority_failed` | Windows: Energiesparen nicht abgeschaltet, Vorrang nicht erhöht |
 | `radio.streamd.stalled` | Rückstand übersprungen, Blöcke zu 20 ms |
 | `radio.streamd.buffer_gap` | Puffer leer gelaufen oder gekürzt, wie oft seit der letzten Meldung |

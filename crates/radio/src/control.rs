@@ -1,7 +1,7 @@
 //! Control-Seite des Sendeablaufs: Playlist-Zeiger, Vorladen, Carts, Mitschnitt.
 //!
 //! Läuft nie im Audio-Thread. Dekodiert Dateien, legt den nächsten Titel beim [`Mixer`]
-//! bereit, schreibt den Mitschnitt aus dem Ring in eine WAV-Datei und gibt verworfene
+//! bereit, startet und beendet den Mitschnitt ([`crate::recorder`]) und gibt verworfene
 //! Puffer über den `basedrop`-Collector frei ([`Controller::pump`] regelmäßig aufrufen).
 
 use std::collections::HashMap;
@@ -20,6 +20,7 @@ use crate::events::{Action, EventClock, EventTable, MissedWhy};
 use crate::level::{auto_gain_db, db_to_gain};
 use crate::mixer::{Cmd, Mixer, NONE, Status};
 use crate::preload::{Poll, Preloader};
+use crate::recorder::{Ended, Recorder};
 
 pub mod dj;
 mod duo;
@@ -32,13 +33,8 @@ pub use duo::{PartyDuoView, PartySideView};
 
 /// Kommandos im Flug zum Audio-Thread.
 const QUEUE: usize = 256;
-/// Sekunden Mitschnitt-Puffer zwischen Audio- und Control-Thread.
-const RECORD_QUEUE_SECONDS: usize = 8;
 /// So lang zählt ein noch ungemessener Titel bei der Planung eines harten Events.
 const UNMEASURED_SECONDS: f64 = 180.0;
-/// Eine Mitschnitt-Datei je so vielen Sekunden (WAV-Grenze 4 GiB).
-pub const RECORD_FILE_SECONDS: u64 = 3600;
-
 /// Wiederholen nach Art von Apple Music: aus, ganze Playlist, ein Titel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -68,131 +64,6 @@ impl Repeat {
             Repeat::All => "all",
             Repeat::One => "one",
         }
-    }
-}
-
-/// So oft kommt der Mitschnitt auf die Platte. Dazwischen liegt er im Speicher: Hängt die Platte,
-/// wartet der Control-Thread und mit ihm jede Taste, also selten schreiben statt bei jeder Runde.
-const RECORD_FLUSH_SECONDS: u64 = 5;
-/// Fasst mehr als [`RECORD_FLUSH_SECONDS`] bei 48 kHz (0,96 MB), damit nichts vorher schreibt.
-const RECORD_BUFFER_BYTES: usize = 1024 * 1024;
-
-type WavOut = hound::WavWriter<std::io::BufWriter<std::fs::File>>;
-
-/// Ein laufender Mitschnitt.
-struct Recording {
-    dir: PathBuf,
-    consumer: rtrb::Consumer<f32>,
-    writer: Option<(PathBuf, WavOut)>,
-    frames_in_file: u64,
-    rate: u32,
-    files: Vec<PathBuf>,
-    /// Freier Platz im Zielordner (Tests setzen eine eigene Funktion ein).
-    free: fn(&Path) -> Option<u64>,
-    /// Eine Datei je so vielen Frames ([`RECORD_FILE_SECONDS`]).
-    file_frames: u64,
-    /// Frames bis zur nächsten Frage nach dem freien Platz.
-    until_check: u64,
-}
-
-impl Recording {
-    /// Alle zehn Sekunden Ton: Bleibt weniger als die Reserve frei, endet der Mitschnitt, bevor
-    /// die Platte voll ist und auch das Speichern der Sendung scheitert.
-    fn check_space(&mut self) -> Result<(), String> {
-        // Zwei Schreibvorgänge lang, so fällt die Frage mit jedem zweiten zusammen.
-        self.until_check = u64::from(self.rate) * RECORD_FLUSH_SECONDS * 2;
-        match (self.free)(&self.dir) {
-            Some(b) if b < crate::platz::RESERVE_BYTES => Err(format!(
-                "Die Platte ist fast voll ({} MB frei)",
-                b / (1024 * 1024)
-            )),
-            _ => Ok(()),
-        }
-    }
-
-    fn open_file(&mut self) -> Result<(), String> {
-        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
-        let stamp = crate::utc_now_stamp();
-        let mut path = self.dir.join(format!("sendung-{stamp}.wav"));
-        let mut n = 1;
-        while path.exists() {
-            path = self.dir.join(format!("sendung-{stamp}-{n}.wav"));
-            n += 1;
-        }
-        let spec = hound::WavSpec {
-            channels: 2,
-            sample_rate: self.rate,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let w = hound::WavWriter::new(
-            std::io::BufWriter::with_capacity(RECORD_BUFFER_BYTES, file),
-            spec,
-        )
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-        tracing::info!(file = %path.display(), "mitschnitt file opened");
-        self.files.push(path.clone());
-        self.writer = Some((path, w));
-        self.frames_in_file = 0;
-        Ok(())
-    }
-
-    fn close_file(&mut self) -> Result<(), String> {
-        if let Some((p, w)) = self.writer.take() {
-            w.finalize().map_err(|e| format!("{}: {e}", p.display()))?;
-        }
-        Ok(())
-    }
-
-    fn flush(&mut self) -> Result<(), String> {
-        match self.writer.as_mut() {
-            Some((p, w)) => w.flush().map_err(|e| format!("{}: {e}", p.display())),
-            None => Ok(()),
-        }
-    }
-
-    /// Übernimmt alles, was im Ring liegt; alle [`RECORD_FLUSH_SECONDS`] kommt es samt gültigem
-    /// Dateikopf auf die Platte. So viel fehlt höchstens nach einem Absturz.
-    fn drain(&mut self) -> Result<(), String> {
-        let limit = self.file_frames;
-        let flush_every = u64::from(self.rate) * RECORD_FLUSH_SECONDS;
-        while self.consumer.slots() >= 2 {
-            if self.until_check.is_multiple_of(flush_every) {
-                self.flush()?;
-            }
-            // Vor dem Öffnen: Auf einer vollen Platte entsteht keine leere Datei.
-            if self.until_check == 0 {
-                self.check_space()?;
-            }
-            if self.writer.is_none() || self.frames_in_file >= limit {
-                self.close_file()?;
-                self.open_file()?;
-            }
-            self.until_check -= 1;
-            let (Ok(l), Ok(r)) = (self.consumer.pop(), self.consumer.pop()) else {
-                break;
-            };
-            if let Some((p, w)) = self.writer.as_mut() {
-                for s in [l, r] {
-                    let v = (s.clamp(-1.0, 1.0) * 32_767.0).round() as i16;
-                    w.write_sample(v)
-                        .map_err(|e| format!("{}: {e}", p.display()))?;
-                }
-            }
-            self.frames_in_file += 1;
-        }
-        Ok(())
-    }
-
-    /// Bisher aufgenommene Sekunden, über alle Dateien.
-    fn seconds(&self) -> u64 {
-        let full = (self.files.len() as u64).saturating_sub(1) * self.file_frames;
-        (full + self.frames_in_file) / u64::from(self.rate.max(1))
     }
 }
 
@@ -263,7 +134,10 @@ pub struct Controller {
     cart_armed: Vec<ArmedCart>,
     /// Dekodierte Titel der Decks A bis C.
     decks: Vec<Option<Shared<Stereo>>>,
-    recording: Option<Recording>,
+    /// Schreibt in einem eigenen Thread; der Control-Thread wartet nie auf die Platte.
+    pub(crate) recording: Option<Recorder>,
+    /// Beendete Mitschnitte, deren Datei noch geschlossen wird.
+    recordings_closing: Vec<Recorder>,
     /// Stand von `status.record_dropped` bei der letzten Meldung (Samples).
     record_dropped_seen: u64,
     message: Option<String>,
@@ -517,6 +391,7 @@ impl Controller {
             cart_armed: Vec::new(),
             decks: vec![None; crate::DECKS],
             recording: None,
+            recordings_closing: Vec::new(),
             record_dropped_seen: 0,
             message: None,
             failed: Vec::new(),
@@ -3174,48 +3049,100 @@ impl Controller {
         if self.recording.is_some() {
             return;
         }
-        let cap = self.rate as usize * 2 * RECORD_QUEUE_SECONDS;
-        let (producer, consumer) = rtrb::RingBuffer::new(cap);
-        self.recording = Some(Recording {
-            dir: dir.to_path_buf(),
-            consumer,
-            writer: None,
-            frames_in_file: 0,
-            rate: self.rate,
-            files: Vec::new(),
-            free: crate::platz::free_bytes,
-            file_frames: RECORD_FILE_SECONDS * u64::from(self.rate),
-            until_check: 0,
-        });
+        let (producer, recorder) = match Recorder::spawn(dir, self.rate) {
+            Ok(x) => x,
+            Err(e) => {
+                tracing::warn!(art = "radio.recording_failed", error = %e, "mitschnitt failed");
+                self.say(codes::MSG_RECORDING_FAILED, e);
+                return;
+            }
+        };
+        self.recording = Some(recorder);
         let owned = Owned::new(&self.collector.handle(), producer);
         tracing::info!(art = codes::RECORDING_START, wert = 1, "mitschnitt start");
         self.send(Cmd::Record(Some(owned)));
     }
 
-    /// Beendet den Mitschnitt; liefert die geschriebenen Dateien.
-    pub fn stop_recording(&mut self) -> Vec<PathBuf> {
+    /// Beendet den Mitschnitt, ohne auf die Platte zu warten: Den Rest schreibt der
+    /// Schreib-Thread, [`Self::pump`] meldet das Ergebnis.
+    pub fn stop_recording(&mut self) {
         self.send(Cmd::Record(None));
-        let Some(mut r) = self.recording.take() else {
-            return Vec::new();
-        };
-        let written = r.drain().and_then(|()| r.close_file());
+        if let Some(r) = self.recording.take() {
+            r.stop();
+            self.recordings_closing.push(r);
+        }
+    }
+
+    /// Wie [`Self::stop_recording`], wartet aber höchstens `timeout`, bis die Dateien geschlossen
+    /// sind, und liefert sie. Für das Ende des Programms: Danach schreibt niemand mehr.
+    pub fn finish_recording(&mut self, timeout: std::time::Duration) -> Vec<PathBuf> {
+        self.stop_recording();
+        let until = std::time::Instant::now() + timeout;
+        let mut files = Vec::new();
+        for mut r in std::mem::take(&mut self.recordings_closing) {
+            match r.wait(until) {
+                Some(e) => {
+                    files.extend(e.files.iter().cloned());
+                    self.recording_ended(e);
+                }
+                None => {
+                    tracing::warn!(
+                        art = "radio.recording_failed",
+                        "mitschnitt not closed in time, disk hangs"
+                    );
+                }
+            }
+        }
+        files
+    }
+
+    /// Ein Schreib-Thread hat seine letzte Datei geschlossen.
+    fn recording_ended(&mut self, e: Ended) {
         tracing::info!(
             art = codes::RECORDING_STOP,
-            wert = r.seconds(),
+            wert = e.seconds,
             "mitschnitt stop"
         );
-        if let Err(e) = written {
+        if let Some(e) = e.error {
             tracing::warn!(art = "radio.recording_failed", error = %e, "mitschnitt failed");
             self.say(codes::MSG_RECORDING_FAILED, e);
         }
-        r.files
+    }
+
+    /// Meldungen der Schreib-Threads abholen.
+    fn recording_tick(&mut self) {
+        if let Some(e) = self.recording.as_mut().and_then(Recorder::poll) {
+            // Von selbst zu Ende: Platte voll, nicht beschreibbar oder Thread weg.
+            self.recording = None;
+            self.send(Cmd::Record(None));
+            let why = e.error.unwrap_or_else(|| "Schreiben abgebrochen".into());
+            tracing::warn!(art = "radio.recording_stopped", error = %why, "mitschnitt failed, stopped");
+            let kept = if e.closed && !e.files.is_empty() {
+                ". Das Aufgenommene ist gespeichert"
+            } else {
+                ""
+            };
+            self.say(
+                codes::MSG_RECORDING_STOPPED,
+                format!("Mitschnitt angehalten: {why}{kept}"),
+            );
+        }
+        let mut ended = Vec::new();
+        self.recordings_closing.retain_mut(|r| match r.poll() {
+            Some(e) => {
+                ended.push(e);
+                false
+            }
+            None => true,
+        });
+        for e in ended {
+            self.recording_ended(e);
+        }
     }
 
     /// Datei, in die gerade mitgeschnitten wird.
     pub fn recording_file(&self) -> Option<&Path> {
-        self.recording
-            .as_ref()
-            .and_then(|r| r.writer.as_ref().map(|(p, _)| p.as_path()))
+        self.recording.as_ref().and_then(Recorder::file)
     }
 
     pub fn is_recording(&self) -> bool {
@@ -3225,7 +3152,7 @@ impl Controller {
     // ---- Takt des Control-Threads ----------------------------------------------------
 
     /// Regelmäßig aufrufen (alle paar Millisekunden): nächsten Titel bereitlegen,
-    /// Mitschnitt schreiben, alte Puffer freigeben.
+    /// Meldungen des Mitschnitts abholen, alte Puffer freigeben.
     pub fn pump(&mut self) {
         self.pump_at(wall_now());
     }
@@ -3326,26 +3253,7 @@ impl Controller {
         if let Some(m) = self.guests.poll() {
             self.say(codes::MSG_GUEST_NOTICE, m);
         }
-        if let Some(r) = self.recording.as_mut()
-            && let Err(e) = r.drain()
-        {
-            tracing::warn!(art = "radio.recording_stopped", error = %e, "mitschnitt failed, stopped");
-            // Nicht `stop_recording`: Das schriebe den Rest des Rings auf die volle Platte.
-            self.send(Cmd::Record(None));
-            let kept = self
-                .recording
-                .take()
-                .is_some_and(|mut r| r.close_file().is_ok() && !r.files.is_empty());
-            let kept = if kept {
-                ". Das Aufgenommene ist gespeichert"
-            } else {
-                ""
-            };
-            self.say(
-                codes::MSG_RECORDING_STOPPED,
-                format!("Mitschnitt angehalten: {e}{kept}"),
-            );
-        }
+        self.recording_tick();
         let dropped = self.status.record_dropped.load(Ordering::Relaxed);
         if dropped > self.record_dropped_seen {
             let frames = (dropped - self.record_dropped_seen) / 2;
@@ -4579,124 +4487,4 @@ impl CartCache {
 
 pub(crate) fn cart_vocal_start(s: &Stereo, rate: u32) -> Option<f64> {
     woa_dsp::analysis::vocal::detect_vocal_start(&s.left, &s.right, rate)
-}
-
-#[cfg(test)]
-mod recording_tests {
-    use super::*;
-
-    fn recording(dir: &Path, free: fn(&Path) -> Option<u64>) -> (rtrb::Producer<f32>, Recording) {
-        let (p, consumer) = rtrb::RingBuffer::new(4_000);
-        let r = Recording {
-            dir: dir.to_path_buf(),
-            consumer,
-            writer: None,
-            frames_in_file: 0,
-            rate: 8,
-            files: Vec::new(),
-            free,
-            file_frames: 500,
-            until_check: 0,
-        };
-        (p, r)
-    }
-
-    /// Beim Wechsel zur nächsten Datei fehlt kein Sample und keins ist doppelt.
-    #[test]
-    fn the_next_file_continues_without_a_gap() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (mut p, mut r) = recording(tmp.path(), |_| None);
-        for i in 0..1_200i32 {
-            p.push(i as f32 / 32_767.0).unwrap();
-            p.push(-i as f32 / 32_767.0).unwrap();
-        }
-        r.drain().unwrap();
-        r.close_file().unwrap();
-        assert_eq!(r.files.len(), 3);
-        let mut left = Vec::new();
-        for f in &r.files {
-            let s: Vec<i16> = hound::WavReader::open(f)
-                .unwrap()
-                .into_samples::<i16>()
-                .map(Result::unwrap)
-                .collect();
-            left.extend(s.chunks(2).map(|c| i32::from(c[0])));
-        }
-        assert_eq!(left, (0..1_200).collect::<Vec<i32>>());
-    }
-
-    /// Eine träge Platte hält jede Taste auf: Die Datei wächst nur alle fünf Sekunden und ist
-    /// danach auch ohne Stopp lesbar.
-    #[test]
-    fn the_disk_is_touched_every_five_seconds_only() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (mut p, mut r) = recording(tmp.path(), |_| None);
-        let mut sizes = Vec::new();
-        // 16 Sekunden bei 8 Hz, eine Runde je Frame.
-        for _ in 0..16 * 8 {
-            p.push(0.5).unwrap();
-            p.push(0.5).unwrap();
-            r.drain().unwrap();
-            sizes.push(std::fs::metadata(&r.files[0]).unwrap().len());
-        }
-        sizes.dedup();
-        // Leer, dann 5, 10 und 15 Sekunden zu 4 Byte je Frame.
-        assert_eq!(sizes, [0, 44 + 160, 44 + 320, 44 + 480]);
-        let w = hound::WavReader::open(&r.files[0]).unwrap();
-        assert_eq!(w.duration(), 15 * 8);
-        assert_eq!(r.seconds(), 16);
-    }
-
-    /// Kurz vor voller Platte endet der Mitschnitt mit Meldung, die Datei bleibt lesbar.
-    #[test]
-    fn a_nearly_full_disk_ends_the_recording_with_a_readable_file() {
-        use std::sync::atomic::AtomicU32;
-        static ASKED: AtomicU32 = AtomicU32::new(0);
-        let tmp = tempfile::tempdir().unwrap();
-        let (mut p, mut r) = recording(tmp.path(), |_| {
-            // Beim zweiten Fragen (nach zehn Sekunden Ton) ist die Platte fast voll.
-            Some(if ASKED.fetch_add(1, Ordering::Relaxed) == 0 {
-                u64::MAX
-            } else {
-                1024 * 1024
-            })
-        });
-        for _ in 0..400 {
-            p.push(0.5).unwrap();
-        }
-        let e = r.drain().unwrap_err();
-        assert!(e.contains("fast voll"), "{e}");
-        r.close_file().unwrap();
-        assert_eq!(hound::WavReader::open(&r.files[0]).unwrap().duration(), 80);
-    }
-
-    /// Der ganze Weg im Betrieb: Ist kein Platz, entsteht keine Datei; wird er knapp, endet die
-    /// Datei dort und der Rest des Rings wird nicht mehr geschrieben.
-    #[test]
-    fn the_running_recording_stops_on_a_nearly_full_disk() {
-        for (first, frames) in [(0, None), (u64::MAX, Some(80))] {
-            let tmp = tempfile::tempdir().unwrap();
-            let (mut c, _mixer) = Controller::new(RadioShow::default(), 48_000);
-            let (mut p, mut r) =
-                recording(tmp.path(), if first == 0 { |_| Some(0) } else { |_| None });
-            if first != 0 {
-                // Die erste Frage ist beantwortet, die nächste kommt nach 80 Frames.
-                r.until_check = 80;
-                r.free = |_| Some(0);
-            }
-            for _ in 0..400 {
-                p.push(0.5).unwrap();
-            }
-            c.recording = Some(r);
-            c.pump();
-            assert!(!c.is_recording());
-            assert!(c.take_message().is_some_and(|m| m.contains("fast voll")));
-            let files: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().flatten().collect();
-            assert_eq!(files.len(), usize::from(frames.is_some()));
-            for f in files {
-                let w = hound::WavReader::open(f.path()).unwrap();
-                assert_eq!(Some(w.duration()), frames);
-            }
-        }
-    }
 }

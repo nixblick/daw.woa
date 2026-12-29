@@ -171,7 +171,7 @@ fn ducking_cart_mic_stop_and_recording() {
     assert!(l.iter().all(|v| *v == 0.0));
     assert_eq!(c.status().current.load(Ordering::Acquire), NONE);
 
-    let files = c.stop_recording();
+    let files = c.finish_recording(std::time::Duration::from_secs(30));
     assert_eq!(files.len(), 1);
     let name = files[0].file_name().unwrap().to_string_lossy().into_owned();
     assert!(
