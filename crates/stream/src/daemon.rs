@@ -339,6 +339,17 @@ impl Emergency {
     }
 }
 
+/// Hält die fertige Mischung unter der Decke des Sendebusses (-1 dBFS). Die Oberfläche begrenzt
+/// den Live-Ton schon; Titel der Notfall-Playlist kommen ungeregelt aus der Datei (#685).
+fn limit_mix(lim: &mut woa_dsp::dynamics::Limiter, l: &mut [f32], r: &mut [f32]) {
+    let c = lim.ceiling();
+    for (a, b) in l.iter_mut().zip(r.iter_mut()) {
+        let g = lim.gain(a.abs().max(b.abs()));
+        *a = (*a * g).clamp(-c, c);
+        *b = (*b * g).clamp(-c, c);
+    }
+}
+
 /// Titel der Sende-Playlist als Ersatz für eine leere Notfall-Playlist, beginnend nach `last`
 /// (dem zuletzt gesendeten Titel). Leer, wenn es keine lesbare Sendung gibt.
 pub fn files_from_show(data_dir: &Path, last: Option<&str>) -> Vec<PathBuf> {
@@ -504,6 +515,8 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     let clerk = Clerk::spawn(data_dir, cfg.air_log, disk.clone()).map_err(fail)?;
     let health = HealthWatch::spawn(disk);
     let mut levels = Levels::new(rate, Instant::now());
+    let mut limiter =
+        woa_dsp::dynamics::Limiter::new(woa_radio::dynamics::CEILING_DB, 0.08, rate as f32);
     let mut logged_play = false;
     tracing::info!(
         server = %cfg.label(),
@@ -701,6 +714,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
                 ll[i] = ll[i] * g + el[i] * (1.0 - g);
                 lr[i] = lr[i] * g + er[i] * (1.0 - g);
             }
+            limit_mix(&mut limiter, &mut ll, &mut lr);
             levels.push(&ll, &lr);
             match enc.encode(&ll, &lr) {
                 Ok(bytes) => uplink.send(bytes),
@@ -1091,6 +1105,20 @@ fn catch_up(produced: u64, due: u64, max_behind: u64, block: u64) -> (u64, u64) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_send_mix_never_exceeds_the_ceiling() {
+        // Notfall-Titel kommen ungeregelt aus der Datei (Spitzen über 0 dBFS).
+        let mut lim =
+            woa_dsp::dynamics::Limiter::new(woa_radio::dynamics::CEILING_DB, 0.08, 44_100.0);
+        let mut l: Vec<f32> = (0..4410)
+            .map(|i| if i % 2 == 0 { 1.147 } else { -1.05 })
+            .collect();
+        let mut r = l.clone();
+        super::limit_mix(&mut lim, &mut l, &mut r);
+        let c = lim.ceiling();
+        assert!(l.iter().chain(&r).all(|x| x.abs() <= c + 1e-6));
+    }
+
     use super::*;
 
     #[test]

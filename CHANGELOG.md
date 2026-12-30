@@ -1,5 +1,9 @@
 # Changelog
 
+## Unveröffentlicht
+
+- **Der Stream übersteuert nicht mehr (#685):** Titel der Notfall-Playlist liefen ungeregelt auf Sendung, Spitzen lagen bis 1,15 (über 0 dBFS). Der Sendeprozess begrenzt jetzt die ganze Mischung auf die Decke des Sendebusses (−1 dBFS).
+
 ## 0.42.79 — 2026-12-29
 
 Für Rechner, die während der Sendung am Anschlag laufen. Anlass war eine Probesendung, in der dem Stream eine Minute Ton fehlte.
