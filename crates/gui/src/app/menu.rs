@@ -298,6 +298,10 @@ impl WoaApp {
             // Fotomodus Fenster „Audio-Geräte“ (#443: passt es auf kleine Bildschirme?).
             self.open_audio();
         }
+        if first && std::env::var_os("WOA_NOTFALL").is_some() {
+            // Fotomodus Fenster „Notfall-Playlist“.
+            self.emergency_ui.open();
+        }
         if first && std::env::var_os("WOA_KI").is_some() {
             // Fotomodus Fenster „Dienste und Konten“ (u. a. ElevenLabs-Schlüssel).
             self.ki_ui.open(&self.config.ki, &self.data_dir);

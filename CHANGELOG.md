@@ -7,6 +7,8 @@ Noch nicht veröffentlicht. Umbau nach der überlasteten Probesendung (#681): WO
 - **Eine hängende Platte hält das Pult nicht mehr an:** Der Mitschnitt schreibt in einem eigenen Thread. Bis 20 Sekunden Hänger fehlt auch in der Aufnahme nichts. Beim Beenden wartet WOA höchstens 3 Sekunden auf die Datei.
 - **Mehr Vorrat auf Rechnern mit viel Speicher:** Der Zwischenspeicher für Carts wächst mit dem freien Speicher (768 MB bis 4 GB). Ab 6 GB frei liegen bei laufender Sendung bis zu vier weitere Titel bereit. Kleine Rechner behalten die bisherigen Werte.
 - **Weniger Plattenzugriffe:** Steht die Sendung, fragt WOA nicht mehr hundertmal in der Sekunde nach der Größe des nächsten Titels.
+- **Notfall-Playlist leicht zu finden und zu füllen (#684):** Sie hat jetzt einen eigenen Eintrag unter Einstellungen und ein eigenes Fenster. Titel und Ordner zieht man aus dem Dateimanager, der Bibliothek oder der Sende-Playlist hinein, einzelne nimmt man mit einem Klick heraus. Unterordner zählen mit, fehlende Dateien sind markiert. Ist sie leer, steht das vor der Sendung neben „Auf Sendung“. Ein schon eingestellter Ordner gilt weiter.
+- **Suche in den Einstellungen:** Mehrere Wörter finden jetzt auch dann etwas, wenn sie dort mit Bindestrich oder in anderer Reihenfolge stehen („notfall playlist“).
 - **Genauere Messwerte** (nur mit Zustimmung, nur Codes und Zahlen): Rechenzeit des Sendeprozesses zu jeder Pause im Stream, langsame Schreibvorgänge des Mitschnitts.
 - **Für Entwickler:** `broadcast-test --record` lässt im Dauertest den Mitschnitt mitlaufen und prüft seine Länge. `scripts/schnelltest.sh` testet auf Rechnern mit wenig Kernen deutlich schneller.
 

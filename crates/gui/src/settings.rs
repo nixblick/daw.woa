@@ -120,6 +120,8 @@ pub enum SettingId {
     Controls,
     // Radio
     Stream,
+    /// Notfall-Playlist (#684).
+    Emergency,
     Pult,
     Crossfade,
     Ducking,
@@ -360,8 +362,18 @@ pub const REGISTRY: &[Entry] = &[
         A::Radio,
         "Sendung",
         "Sendung: Stream-Server und Kennwort",
-        "Shoutcast oder Icecast: Adresse, Port, Kennwort, Verbindung testen, Notfall-Playlist",
-        "stream shoutcast icecast server port senden streaming notfall notfallschleife notfall-playlist ausfall",
+        "Shoutcast oder Icecast: Adresse, Port, Kennwort, Verbindung testen",
+        "stream shoutcast icecast server port senden streaming",
+    )
+    .menu()
+    .fields(&["stream"]),
+    row(
+        S::Emergency,
+        A::Radio,
+        "Sendung",
+        "Notfall-Playlist",
+        "Diese Titel laufen, wenn WOA ausfällt oder es im Stream still wird. Titel und Ordner hineinziehen",
+        "notfall notfallplaylist notfallschleife notfall-playlist ausfall absturz stille ersatz reserve fallback backup musik",
     )
     .menu()
     .fields(&["stream"]),
@@ -737,18 +749,21 @@ pub fn entry(id: SettingId) -> Option<&'static Entry> {
     REGISTRY.iter().find(|e| e.id == id)
 }
 
-/// Treffer für `query` (ohne Groß/Klein, Umlaute wie Grundbuchstabe), leer = alle. Ohne
+/// Treffer für `query` (ohne Groß/Klein, Umlaute wie Grundbuchstabe), leer = alle. Jedes Wort
+/// muss vorkommen, Reihenfolge und Bindestriche sind egal („Notfall Playlist“, #684). Ohne
 /// Entwickler-Modus fehlt der Bereich Entwickler.
 pub fn filter(query: &str, dev: bool) -> Vec<&'static Entry> {
-    let q = fold(query.trim());
+    let q = fold(query);
+    let words: Vec<&str> = q
+        .split(|c: char| c.is_whitespace() || c == '-')
+        .filter(|w| !w.is_empty())
+        .collect();
     REGISTRY
         .iter()
         .filter(|e| dev || !e.area.dev_only())
         .filter(|e| {
-            q.is_empty()
-                || [e.name, e.desc, e.keys, e.group, e.area.name()]
-                    .iter()
-                    .any(|t| fold(t).contains(&q))
+            let text = fold(&[e.name, e.desc, e.keys, e.group, e.area.name()].join(" "));
+            words.iter().all(|w| text.contains(w))
         })
         .collect()
 }
@@ -1245,6 +1260,13 @@ mod tests {
         assert_eq!(first("TTS"), S::ElevenLabs);
         assert_eq!(first("shoutcast"), S::Stream);
         assert_eq!(first("stream"), S::Stream);
+        assert_eq!(first("notfall"), S::Emergency);
+        assert_eq!(first("Notfall Playlist"), S::Emergency);
+        assert_eq!(first("playlist notfall"), S::Emergency);
+        assert!(
+            filter("notfall xyzzy", false).is_empty(),
+            "jedes Wort zählt"
+        );
         assert_eq!(first("mcp"), S::McpLive);
         assert!(names("ki").contains(&"ElevenLabs"));
         assert!(names("chatgpt").contains(&"ChatGPT (OpenAI)"));
@@ -1308,6 +1330,7 @@ mod tests {
             .collect();
         for n in [
             "Sendung: Stream-Server und Kennwort",
+            "Notfall-Playlist",
             "Audio-Geräte",
             "Controller und MIDI-Learn",
             "Assistent (Chat)",

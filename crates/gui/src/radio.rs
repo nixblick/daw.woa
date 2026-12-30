@@ -1047,6 +1047,14 @@ pub struct RadioDesk {
     row_rects: Vec<egui::Rect>,
     /// Gezogene Playlist-Zeile (Index), solange die Maus gedrückt ist (#166).
     row_drag: Option<usize>,
+    /// Die Notfall-Playlist ist an, hat aber keinen Titel: Hinweis neben „Auf Sendung“ (#684).
+    pub emergency_empty: bool,
+    /// Fläche des offenen Fensters „Notfall-Playlist“ (Ziel für gezogene Playlist-Zeilen).
+    pub emergency_zone: Option<egui::Rect>,
+    /// Auf dieses Fenster gezogene Titel; die App trägt sie ein.
+    pub emergency_adds: Vec<PathBuf>,
+    /// Hinweis angeklickt: Fenster öffnen.
+    pub emergency_wish: bool,
     /// Angeklickte Playlist-Zeile (#302), nur Hervorhebung.
     row_selected: Option<usize>,
     /// Playlist-Zeile unter der Maus im letzten Bild (zeigt Verschieben und Entfernen).
@@ -2146,6 +2154,10 @@ impl RadioDesk {
             notices_open: false,
             row_rects: Vec::new(),
             row_drag: None,
+            emergency_empty: false,
+            emergency_zone: None,
+            emergency_adds: Vec::new(),
+            emergency_wish: false,
             row_hover: None,
             row_selected: None,
             pos_edit: None,
@@ -5400,6 +5412,26 @@ impl RadioDesk {
                             egui::RichText::new("starte woa-streamd …").color(theme::text_dim()),
                         );
                     }
+                    _ if self.emergency_empty => {
+                        // Vor der Sendung sagen, nicht erst mittendrin (#684). Hält nichts auf.
+                        let text = format!("{} Notfall-Playlist ist leer", theme::ic::WARNING);
+                        let b = ui
+                            .button(egui::RichText::new(text).color(theme::warn()))
+                            .on_hover_text(
+                                "Kommt vom Pult kein Ton mehr, hören deine Hörer Stille. Klick: \
+                                 Titel hineinziehen. Senden geht auch ohne.",
+                            );
+                        b.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                true,
+                                "Notfall-Playlist ist leer",
+                            )
+                        });
+                        if b.clicked() {
+                            self.emergency_wish = true;
+                        }
+                    }
                     _ => {
                         ui.label(
                             egui::RichText::new("Stream-Encoder bereit (Shoutcast / Icecast)")
@@ -5881,7 +5913,14 @@ impl RadioDesk {
             self.row_hover = hover_now;
             ui.ctx().request_repaint();
         }
-        if let Some((from, pos)) = released {
+        if let Some((from, pos)) = released
+            && self.emergency_zone.is_some_and(|z| z.contains(pos))
+        {
+            // Voice-Tracks gehören zu ihren Nachbarn und bleiben hier weg.
+            if let Some(e) = v.playlist.get(from).filter(|e| e.voice.is_none()) {
+                self.emergency_adds.push(e.path.clone());
+            }
+        } else if let Some((from, pos)) = released {
             match row_drop_target(
                 pos,
                 from,

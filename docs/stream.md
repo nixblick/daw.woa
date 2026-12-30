@@ -106,8 +106,10 @@ Kennwortdatei in `password_file`. Beim Laden rechnet WOA einmal um (`schema` 1 �
 Skripte mit `password_file` hat, kann den Eintrag weiter setzen; er gewinnt dann gegen den Schlüsselbund.
 Die Kommandozeile (`stream-test`, `broadcast-test`) nimmt weiter den Quell-Port (8001) und `--pass-file`.
 
-`emergency` nimmt Dateien oder Ordner (WAV, MP3, FLAC …). Sie laufen der Reihe nach und endlos. Ist
-die Liste leer, bleibt es bei Stille vom Pult still. Stürzt die Oberfläche ab, spielt woa-streamd
+`emergency` nimmt Dateien oder Ordner samt Unterordnern (WAV, MP3, FLAC …). Sie laufen der Reihe nach und
+endlos. Gefüllt wird sie im Fenster **Einstellungen › Notfall-Playlist**: Titel und Ordner aus dem Dateimanager,
+der Bibliothek oder der Sende-Playlist hineinziehen oder unten hinzufügen. Jede Änderung ist sofort gespeichert und
+gilt ab der nächsten Sendung. Ist die Liste leer, steht vor der Sendung ein Hinweis neben „Auf Sendung“, und dann bleibt es bei Stille vom Pult still. Stürzt die Oberfläche ab, spielt woa-streamd
 dann die Titel der Sende-Playlist weiter, ab dem Titel nach dem letzten.
 
 ## Bedienen
