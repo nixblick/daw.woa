@@ -611,15 +611,20 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             // Sendemix holen.
             let (live_ok, ui_title) = {
                 let mut ib = lock_timed(&inbox, &mut lock_wait);
+                // Was noch im Puffer wartet, ist noch nicht gesendet: erst danach zählt die Stille.
+                let wait = silence + Duration::from_millis(ib.live.millis(rate));
                 let live_ok = ib
                     .last_sound
-                    .map_or(started.elapsed() < silence, |t| t.elapsed() < silence);
+                    .map_or(started.elapsed() < silence, |t| t.elapsed() < wait);
                 let connected = ib.ui_connected;
                 ui_seen |= connected;
                 match (connected, ui_gone_since) {
                     (true, _) => ui_gone_since = None,
                     (false, None) => ui_gone_since = Some(Instant::now()),
                     (false, Some(_)) => {}
+                }
+                if !live_ok && gain_live <= 0.0 {
+                    ib.live.cut_to_start();
                 }
                 ib.live.pull(&mut ll, &mut lr, connected);
                 live_underruns = ib.live.underruns;
@@ -726,7 +731,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             round_blocks += 1;
 
             let title = if live_ok {
-                ui_title.unwrap_or_else(|| cfg.name.clone())
+                live_title(ui_title, &cfg.name)
             } else if stay_silent || emergency.title().is_empty() {
                 cfg.name.clone()
             } else {
@@ -1082,6 +1087,13 @@ fn serve(
     }
 }
 
+/// Titel für die Hörer. Kein Titel (Mikrofon, Cart ohne Namen) heißt Sendername: Einen leeren
+/// lehnt der Server ab, und die Hörer sähen weiter den vorigen (31.12.2026: 49 von 125).
+fn live_title(ui: Option<String>, name: &str) -> String {
+    ui.filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| name.to_string())
+}
+
 fn put_gap(s: &mut StreamStatus, count: u32, gap: Option<(Gap, Option<u64>)>) {
     s.gaps = count;
     if let Some((g, free_mb)) = gap {
@@ -1314,5 +1326,12 @@ mod tests {
         assert_eq!(none.current(), None);
         none.fill(&mut l, &mut r);
         assert!(l.iter().all(|x| *x == 0.0));
+    }
+
+    #[test]
+    fn without_a_title_listeners_see_the_station() {
+        assert_eq!(live_title(Some("A - B".into()), "Sender"), "A - B");
+        assert_eq!(live_title(Some("  ".into()), "Sender"), "Sender");
+        assert_eq!(live_title(None, "Sender"), "Sender");
     }
 }

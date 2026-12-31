@@ -1546,6 +1546,14 @@
       "tun": "Einstellungen › Radio › „Sendung automatisch aufnehmen“ einschalten. ON AIR drücken, eine Minute Musik spielen und sprechen (mit Pult: „Sendung kommt vom Pult“ an). WOA während der Sendung schließen und neu starten, noch kurz senden, dann die Sendung beenden.",
       "erwartet": "REC leuchtet mit ON AIR auf, ohne Klick, auch nach dem Neustart, und geht mit der Sendung aus. Im Ordner Mitschnitte liegen zwei Dateien, beide lassen sich abspielen und enthalten Musik und Stimme.",
       "version": "0.42.79"
+    },
+    {
+      "id": "sendername-ohne-titel",
+      "ansicht": "Radio",
+      "titel": "Hörer sehen den Sendernamen, wenn kein Titel läuft",
+      "tun": "Auf Sendung einen Titel mit Namen spielen, dann stoppen und nur ins Mikrofon sprechen. Dabei die Hörer-Seite oder einen Player ansehen.",
+      "erwartet": "Nach dem Stoppen steht dort nach kurzer Zeit der Sendername statt des vorigen Titels.",
+      "version": "0.42.80"
     }
   ]
 }

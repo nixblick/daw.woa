@@ -7,15 +7,22 @@
 //! Minuten ein Loch in den Stream: Unterlauf = 0,1 s Stille, Überlauf = 0,4 s Ton
 //! weggeschnitten (30.10.2026: 28 Unterläufe in 36 min, `streamd-status.json`).
 //!
-//! Jetzt: Zielstand [`TARGET_SECONDS`] (0,5 s; der Stream hat ohnehin Sekunden Vorlauf beim Hörer). Verlässt der Stand das Band ± [`BAND_SECONDS`],
+//! Jetzt: Zielstand [`TARGET_SECONDS`] (der Stream hat ohnehin Sekunden Vorlauf beim Hörer). Verlässt der Stand das Band ± [`BAND_SECONDS`],
 //! wird je Block genau ein Frame weggelassen oder wiederholt (bis ≈ 1100 ppm Ausgleich bei
 //! 20-ms-Blöcken, unhörbar, keine Rechenlast). Gekürzt wird nur noch als Notbremse über
 //! [`MAX_SECONDS`].
+//!
+//! Los geht es schon bei [`START_SECONDS`], den Rest bis zum Ziel füllt der Uhrenausgleich in
+//! rund einer Viertelstunde. So bleibt der Beginn kurz und eine Lücke wird nicht länger, aber im
+//! laufenden Betrieb darf das Pult gut eine Sekunde hängen (31.12.2026: zwei Löcher von 0,9 und
+//! 1,4 s in 8,6 Stunden, Ziel damals 0,5 s).
 
 use std::collections::VecDeque;
 
 /// Zielstand des Puffers.
-pub const TARGET_SECONDS: f32 = 0.5;
+pub const TARGET_SECONDS: f32 = 1.5;
+/// So viel muss da sein, bis nach dem Start oder einem Unterlauf wieder Ton kommt.
+pub const START_SECONDS: f32 = 0.5;
 /// Innerhalb von Ziel ± Band wird nichts nachgeregelt.
 pub const BAND_SECONDS: f32 = 0.1;
 /// Darüber wird hart auf das Ziel gekürzt (nur Notbremse, z. B. nach Standby). Mehr als
@@ -30,6 +37,7 @@ pub const CATCH_UP_SECONDS: u32 = 3;
 pub struct LiveBuffer {
     q: VecDeque<f32>,
     target: usize,
+    start: usize,
     band: usize,
     max: usize,
     buffering: bool,
@@ -49,6 +57,7 @@ impl LiveBuffer {
         Self {
             q: VecDeque::with_capacity(frames(MAX_SECONDS) * 2 + 4096),
             target: frames(TARGET_SECONDS),
+            start: frames(START_SECONDS),
             band: frames(BAND_SECONDS),
             max: frames(MAX_SECONDS),
             buffering: true,
@@ -96,12 +105,19 @@ impl LiveBuffer {
         self.q.drain(..cut);
     }
 
+    /// Solange die Notfall-Playlist sendet, wartet hier nur Stille: bis auf den Vorlauf weg damit,
+    /// sonst hörten die Hörer sie, sobald das Pult wieder Ton liefert.
+    pub fn cut_to_start(&mut self) {
+        let cut = self.frames().saturating_sub(self.start) * 2;
+        self.q.drain(..cut);
+    }
+
     /// Füllt einen Block. `count`: Unterlauf zählen (nur bei verbundener Oberfläche).
     /// Gibt zurück, ob Sendemix geliefert wurde (sonst Stille im Block).
     pub fn pull(&mut self, l: &mut [f32], r: &mut [f32], count: bool) -> bool {
         let n = l.len().min(r.len());
         if self.buffering {
-            if self.frames() >= self.target {
+            if self.frames() >= self.start {
                 self.buffering = false;
             } else {
                 l.fill(0.0);
@@ -110,7 +126,7 @@ impl LiveBuffer {
             }
         }
         if self.frames() < n {
-            // Unterlauf: was da ist, dann Stille, und wieder bis zum Ziel vorlaufen.
+            // Unterlauf: was da ist, dann Stille, und wieder Vorlauf sammeln.
             let have = self.frames();
             for i in 0..n {
                 if i < have {
@@ -179,6 +195,8 @@ mod tests {
         assert_eq!(b.catch_up_frames(RATE), rate * 3);
         assert_eq!(b.trims, 0);
         b.cut_to_target();
+        assert_eq!(b.millis(RATE), 1500);
+        b.cut_to_start();
         assert_eq!(b.millis(RATE), 500);
     }
 
@@ -260,15 +278,22 @@ mod tests {
 
     #[test]
     fn no_gap_with_matching_clocks() {
-        let b = simulate(0.0, 120, 10, 250);
+        let b = simulate(0.0, 1500, 10, 250);
         assert_eq!((b.underruns, b.trims), (0, 0));
-        // Nur bei Hängern kurz nachgeregelt: weit unter 1 % der Blöcke.
+        // Eine Sekunde bis zum Ziel auffüllen (je Block ein Frame), danach fast nichts mehr.
         assert!(
-            b.dropped + b.repeated < 120,
+            b.dropped + b.repeated < u64::from(RATE) * 11 / 10,
             "{} / {}",
             b.dropped,
             b.repeated
         );
+    }
+
+    /// 31.12.2026: Das Pult hing beim Laden langer Titel bis 1,4 s, der Stream hatte zwei Löcher.
+    #[test]
+    fn no_gap_when_the_desk_hangs_for_over_a_second() {
+        let b = simulate(0.0, 2400, 1100, 1_300);
+        assert_eq!((b.underruns, b.trims), (0, 0));
     }
 
     #[test]
