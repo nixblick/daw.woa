@@ -92,6 +92,39 @@ pub fn raise_priority() {
 #[cfg(not(windows))]
 pub fn raise_priority() {}
 
+/// Der laufende Thread darf warten: Titel im Voraus laden, messen. Auf zwei Kernen nahm das Laden
+/// langer Titel sonst dem Sendemix die Rechenzeit (31.12.2026). Nicht für Titel, auf die jemand
+/// gerade wartet.
+pub fn background_thread() {
+    set_thread_priority(-1);
+}
+
+/// Der laufende Thread braucht wenig, aber pünktlich (Sendemix an den Sendeprozess).
+pub fn prompt_thread() {
+    set_thread_priority(1);
+}
+
+/// -1 = `THREAD_PRIORITY_BELOW_NORMAL`, 1 = `THREAD_PRIORITY_ABOVE_NORMAL`.
+#[cfg(windows)]
+fn set_thread_priority(level: i32) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+    }
+    // SAFETY: Pseudo-Handle des eigenen Threads, sonst nur eine Zahl.
+    if unsafe { SetThreadPriority(GetCurrentThread(), level) } == 0 {
+        tracing::warn!(
+            art = "radio.process.priority_failed",
+            error = %std::io::Error::last_os_error(),
+            "thread priority not set"
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn set_thread_priority(_level: i32) {}
+
 /// Zahl der Kerne (mit Hyper-Threading), mindestens 1.
 pub fn cores() -> u64 {
     std::thread::available_parallelism().map_or(1, |n| n.get() as u64)

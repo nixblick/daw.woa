@@ -2176,8 +2176,9 @@ impl RadioDesk {
         if self.feeder.is_some() || self.station.is_none() {
             return;
         }
-        // Eine Sekunde Puffer; der Feeder leert ihn alle 20 ms.
-        let (producer, consumer) = rtrb::RingBuffer::new(self.rate as usize * 2);
+        // Drei Sekunden Puffer (stereo); der Feeder leert ihn alle 20 ms. Hängt er auf einem
+        // ausgelasteten Rechner, geht so kein Ton verloren.
+        let (producer, consumer) = rtrb::RingBuffer::new(self.rate as usize * 2 * 3);
         match Feeder::spawn(consumer, self.rate, link_path(&self.data_dir)) {
             Ok(f) => {
                 self.with(move |c| c.set_stream_output(Some(producer)));
