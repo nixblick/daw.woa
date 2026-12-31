@@ -5,7 +5,7 @@
 Aus der ersten langen Sendung (31.12.2026, 8 Stunden 38 Minuten ohne Abriss): Zwei Löcher von 0,9 und 1,4 Sekunden, dazu elf kaum hörbare.
 
 - **Weniger Lücken im Stream auf schwachen Rechnern:** Der Sendeprozess hält im laufenden Betrieb 1,5 statt 0,5 Sekunden Ton vor. Hängt das Pult kurz, hören die Hörer davon nichts. Der Vorrat wächst nach dem Start in rund einer Viertelstunde auf diesen Wert, der Beginn der Sendung wird nicht länger.
-- **Titel laden nimmt der Sendung keine Rechenzeit mehr weg (Windows):** Vorausladen, Carts eines Satzes und das Messen neuer Titel laufen mit weniger Vorrang, die Weitergabe des Sendemixes mit mehr. Titel, auf die man gerade wartet, laden so schnell wie bisher.
+- **Der Sendemix geht vor (Windows):** Die Weitergabe des Tons an den Sendeprozess hat jetzt Vorrang vor dem Laden von Titeln. Titel und Carts laden so schnell wie bisher.
 - **Hörer sehen den Sendernamen, wenn kein Titel läuft:** Bisher schickte WOA dann einen leeren Titel, den der Server ablehnte, und im Player stand weiter der vorige.
 - **Die Notfall-Playlist schneidet das Ende nicht ab:** Die Wartezeit beginnt erst, wenn der vorgehaltene Ton gesendet ist.
 - **Der Stream übersteuert nicht mehr (#685):** Titel der Notfall-Playlist liefen ungeregelt auf Sendung, Spitzen lagen bis 1,15 (über 0 dBFS). Der Sendeprozess begrenzt jetzt die ganze Mischung auf die Decke des Sendebusses (−1 dBFS).

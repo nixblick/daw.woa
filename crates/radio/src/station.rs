@@ -283,10 +283,10 @@ impl Station {
         let rate = controller.rate();
         let measuring = Arc::new(AtomicUsize::new(0));
         let (v, s, m) = (Arc::clone(&view), Arc::clone(&show), Arc::clone(&measuring));
-        let loader = cart_loader(tx.clone(), rate, true);
+        let loader = cart_loader(tx.clone(), rate);
         // Eigener Thread für Carts, die jemand gerade gedrückt hat: Der andere sitzt nach einem
         // Satzwechsel vielleicht sekundenlang an einer langen Datei.
-        let urgent = cart_loader(tx.clone(), rate, false);
+        let urgent = cart_loader(tx.clone(), rate);
         let thread = std::thread::Builder::new()
             .name("woa-radio-control".into())
             .spawn(move || run(controller, rx, v, s, m, loader, urgent))
@@ -383,7 +383,6 @@ impl Station {
             let spawned = std::thread::Builder::new()
                 .name("woa-radio-measure".into())
                 .spawn(move || {
-                    crate::process::background_thread();
                     for p in qrx {
                         // Kurz Luft lassen: Beim Start misst WOA viele Titel nacheinander, und
                         // das Fenster soll dabei flüssig bleiben (Review 22.12.2026).
@@ -479,14 +478,11 @@ fn deck_view(c: &Controller, k: usize) -> DeckView {
 
 /// Startet den Thread, der Carts nacheinander dekodiert (#655): eine 30-Minuten-Datei hält so
 /// nur ihn an, nicht das Pult. `None`, wenn kein Thread startet; dann lädt der Control-Thread.
-fn cart_loader(tx: Sender<Msg>, rate: u32, background: bool) -> Option<Sender<(usize, PathBuf)>> {
+fn cart_loader(tx: Sender<Msg>, rate: u32) -> Option<Sender<(usize, PathBuf)>> {
     let (qtx, qrx) = channel::<(usize, PathBuf)>();
     let spawned = std::thread::Builder::new()
         .name("woa-radio-carts".into())
         .spawn(move || {
-            if background {
-                crate::process::background_thread();
-            }
             for (slot, p) in qrx {
                 let r = crate::preload::guarded(|| {
                     let s = crate::audio::load_stereo(&p, rate)?;

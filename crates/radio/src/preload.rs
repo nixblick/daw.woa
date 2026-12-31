@@ -263,7 +263,6 @@ impl Preloader {
         let spawned = std::thread::Builder::new()
             .name("woa-radio-preload".into())
             .spawn(move || {
-                crate::process::background_thread();
                 for () in rx {
                     // Schon verdrängt: nicht mehr dekodieren.
                     let next = cache.lock().ok().and_then(|mut c| {
