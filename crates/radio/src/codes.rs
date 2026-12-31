@@ -77,6 +77,7 @@ pub const NOTICE_EMERGENCY: &str = "radio.notice.emergency";
 pub const NOTICE_EMERGENCY_EMPTY: &str = "radio.notice.emergency_empty";
 pub const NOTICE_STREAM: &str = "radio.notice.stream";
 pub const NOTICE_LINK: &str = "radio.notice.link";
+pub const NOTICE_STUCK: &str = "radio.notice.stuck";
 pub const NOTICE_PHONE: &str = "radio.notice.phone";
 pub const NOTICE_OUTPUT: &str = "radio.notice.output";
 pub const NOTICE_SAVE: &str = "radio.notice.save";
@@ -257,6 +258,7 @@ pub const ALL: &[&str] = &[
     NOTICE_EMERGENCY_EMPTY,
     NOTICE_STREAM,
     NOTICE_LINK,
+    NOTICE_STUCK,
     NOTICE_PHONE,
     NOTICE_OUTPUT,
     NOTICE_SAVE,

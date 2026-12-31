@@ -342,6 +342,7 @@ fn decode_symphonia(path: &Path, ext: &str) -> Result<(Decoded, u64), String> {
     let mut tail: Vec<Packet> = Vec::new();
     let mut length_is_wrong = false;
     loop {
+        crate::pace::step();
         let mut packet = match format.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) => break,
@@ -588,6 +589,9 @@ pub fn resample_linear(x: &[f32], from: u32, to: u32) -> Vec<f32> {
     let last = x.len() - 1;
     (0..n)
         .map(|i| {
+            if i & 0xffff == 0 {
+                crate::pace::step();
+            }
             let p = i as f64 * ratio;
             let a = (p as usize).min(last);
             let b = (a + 1).min(last);

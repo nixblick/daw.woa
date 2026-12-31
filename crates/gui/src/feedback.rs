@@ -118,6 +118,10 @@ pub struct GuiConfig {
     /// ausgelasteten Rechner kostet er Reserven, die die Sendung braucht.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub auto_record: bool,
+    /// Technische Meldungen (Lücken, Aussetzer, neue Verbindungen) auch am Sendepult zeigen.
+    /// Vorgabe: aus, im Protokoll stehen sie immer.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub technik_meldungen: bool,
 }
 
 fn is_full_volume(v: &f32) -> bool {
@@ -216,6 +220,7 @@ impl Default for GuiConfig {
             settings_size: None,
             meldehilfe: false,
             auto_record: false,
+            technik_meldungen: false,
         }
     }
 }

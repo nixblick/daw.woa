@@ -1548,6 +1548,14 @@
       "version": "0.42.79"
     },
     {
+      "id": "meldungen-nur-mit-handlung",
+      "ansicht": "Radio",
+      "titel": "Am Pult stehen nur Meldungen, bei denen du etwas tun kannst",
+      "tun": "Auf Sendung gehen und einen Titel spielen. Das WLAN für fünf Sekunden ausschalten und wieder einschalten. Dann noch einmal für eine ganze Minute. Danach unter Einstellungen › Radio „Technische Meldungen am Pult zeigen“ einschalten.",
+      "erwartet": "Beim kurzen Aussetzer erscheint keine Meldung. Beim langen steht am Fuß des Sende-Decks nach kurzer Zeit, dass du dein Internet prüfen sollst, und sie verschwindet, sobald die Verbindung wieder da ist. Mit der Einstellung erscheinen auch Lücken und neu aufgebaute Verbindungen.",
+      "version": "0.43.0"
+    },
+    {
       "id": "notfall-playlist-fenster",
       "ansicht": "Radio",
       "titel": "Notfall-Playlist: Titel hineinziehen",

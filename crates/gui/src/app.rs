@@ -1456,6 +1456,7 @@ impl WoaApp {
                 r.set_mic_config(self.config.mic.clone());
                 r.set_wish_folder(self.config.wish_folder.clone());
                 r.set_auto_record(self.config.auto_record);
+                r.show_technical = self.config.technik_meldungen;
             }
         }
     }
@@ -2181,6 +2182,7 @@ impl eframe::App for WoaApp {
         if let Some(r) = self.radio.as_mut() {
             r.set_air_log(self.config.stream.air_log);
             r.set_auto_record(self.config.auto_record);
+            r.show_technical = self.config.technik_meldungen;
             r.tick(player_active);
             if let Some(dir) = r.take_wish_choice() {
                 self.config.wish_folder = Some(dir);

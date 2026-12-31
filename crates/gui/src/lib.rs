@@ -4,6 +4,7 @@
 //! Display); [`app`] ist nur die dünne eframe-Schicht darüber.
 
 pub mod abnahme;
+mod air_trouble;
 pub mod akkorde;
 pub mod analysis;
 pub mod app;

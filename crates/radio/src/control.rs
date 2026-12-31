@@ -405,7 +405,7 @@ impl Controller {
             message: None,
             failed: Vec::new(),
             last_load: None,
-            preload: Preloader::new(rate.max(1)),
+            preload: Preloader::new(rate.max(1)).in_advance(),
             preload_key: Vec::new(),
             last_preloaded: false,
             queue_wait: std::time::Duration::ZERO,
@@ -423,7 +423,7 @@ impl Controller {
             pfl_source: None,
             events: EventClock::default(),
             event_files: HashMap::new(),
-            event_loader: Preloader::with_capacity(rate.max(1), 16),
+            event_loader: Preloader::with_capacity(rate.max(1), 16).in_advance(),
             event_waiting: Vec::new(),
             voice_loader: Preloader::new(rate.max(1)),
             wanted: None,
@@ -807,7 +807,7 @@ impl Controller {
             tracing::warn!(art = "radio.queue_full", "radio command queue full");
             self.say(
                 codes::MSG_COMMAND_LOST,
-                "Befehl verloren (Warteschlange voll)".into(),
+                "Ein Tastendruck kam nicht an. Bitte noch einmal drücken.".into(),
             );
         }
     }
@@ -3173,6 +3173,7 @@ impl Controller {
         self.budget_tick();
         self.preload_tick();
         self.spare_tick();
+        self.pace_tick(now);
         self.pump_queue();
         self.wanted_tick();
         self.resume_tick();
@@ -3236,8 +3237,29 @@ impl Controller {
             if self.event_runs.contains_key(&e.uid) {
                 continue;
             }
-            let path = e.path.clone();
-            self.preload.request(&path);
+            self.preload.request_measured(&e.path, e.measured());
+        }
+    }
+
+    /// Wartet jemand auf eine Datei, die nur auf Vorrat lädt, oder wird die Zeit knapp? Dann
+    /// laden alle mit voller Kraft ([`woa_engine::pace`]).
+    fn pace_tick(&self, now: f64) {
+        /// So lange vor dem Bedarf endet die Rücksicht.
+        const SOON: f64 = 30.0;
+        let title_soon = || {
+            let next = self
+                .current_index()
+                .and_then(|i| self.show.next_music(i))
+                .and_then(|i| self.show.playlist.get(i));
+            self.running
+                && next.is_some_and(|e| self.preload.is_pending(&e.path))
+                && self.remaining_title() < SOON
+        };
+        if !self.cart_armed.is_empty()
+            || self.event_waiting.iter().any(|w| w.at as f64 - now < SOON)
+            || title_soon()
+        {
+            woa_engine::pace::hurry();
         }
     }
 
@@ -3293,8 +3315,7 @@ impl Controller {
                 && !self.event_runs.contains_key(&e.uid)
                 && !self.preload.knows(&e.path)
             {
-                let path = e.path.clone();
-                self.preload.request(&path);
+                self.preload.request_measured(&e.path, e.measured());
                 return;
             }
         }
@@ -3338,10 +3359,8 @@ impl Controller {
                 ms,
                 "mitschnitt: samples dropped (queue full)"
             );
-            self.say(
-                codes::MSG_RECORDING_DROPPED,
-                format!("Mitschnitt: {ms} ms verloren"),
-            );
+            // Nur ins Protokoll: Tun kann der Moderator nichts.
+            self.note(codes::MSG_RECORDING_DROPPED);
         }
         if !self.running {
             return;

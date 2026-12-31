@@ -82,6 +82,18 @@ impl PlaylistEntry {
             && self.stamp == file_stamp(&self.path)
     }
 
+    /// Die gecachte Messung, falls sie noch gilt. Einen Cue-Vorschlag enthält sie nicht.
+    pub fn measured(&self) -> Option<Measured> {
+        self.is_measured().then(|| Measured {
+            lufs: self.lufs,
+            peak_db: self.peak_db,
+            seconds: self.seconds.unwrap_or_default(),
+            auto_cues: Cues::default(),
+            vocal: self.vocal,
+            vocal_skip: None,
+        })
+    }
+
     /// Übernimmt eine Messung samt aktuellem Dateistand.
     pub fn set_measured(&mut self, m: Measured) {
         // Bis 0.42.62 las WOA manche MP3 nur zum Teil (#599). Die damals vorgeschlagenen Marken

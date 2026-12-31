@@ -1861,6 +1861,14 @@ impl WoaApp {
                     self.save_config();
                 }
             }
+            S::TechNotices => {
+                let mut on = self.config.technik_meldungen;
+                let name = "Technische Meldungen am Pult zeigen";
+                if crate::radio::toggle(ui, &mut on, name).changed() {
+                    self.config.technik_meldungen = on;
+                    self.save_config();
+                }
+            }
             S::AirLog => {
                 let mut on = self.config.stream.air_log;
                 if crate::radio::toggle(ui, &mut on, "Sendeprotokoll führen").changed() {

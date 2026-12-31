@@ -389,7 +389,9 @@ impl Station {
                         // Kurz Luft lassen: Beim Start misst WOA viele Titel nacheinander, und
                         // das Fenster soll dabei flüssig bleiben (Review 22.12.2026).
                         std::thread::sleep(std::time::Duration::from_millis(100));
-                        let r = crate::preload::guarded(|| measure_file(&p, rate));
+                        let r = woa_engine::pace::relaxed(|| {
+                            crate::preload::guarded(|| measure_file(&p, rate))
+                        });
                         if tx.send(Msg::Measured(p, r)).is_err() {
                             return;
                         }
@@ -486,10 +488,12 @@ fn cart_loader(tx: Sender<Msg>, rate: u32) -> Option<Sender<(usize, PathBuf)>> {
         .name("woa-radio-carts".into())
         .spawn(move || {
             for (slot, p) in qrx {
-                let r = crate::preload::guarded(|| {
-                    let s = crate::audio::load_stereo(&p, rate)?;
-                    let v = crate::control::cart_vocal_start(&s, rate);
-                    Ok((s, v))
+                let r = woa_engine::pace::relaxed(|| {
+                    crate::preload::guarded(|| {
+                        let s = crate::audio::load_stereo(&p, rate)?;
+                        let v = crate::control::cart_vocal_start(&s, rate);
+                        Ok((s, v))
+                    })
                 });
                 if tx.send(Msg::CartDecoded(slot, p, r)).is_err() {
                     return;

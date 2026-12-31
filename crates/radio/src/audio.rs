@@ -4,6 +4,7 @@ use std::path::Path;
 
 use woa_engine::decode::{MAX_RATE, MIN_RATE, decode_file, is_readable, resample_linear};
 use woa_engine::loudness::integrated_lufs;
+use woa_engine::pace;
 
 /// Fertig dekodiertes Stereo in Mixer-Rate, beide Kanäle gleich lang.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -119,8 +120,15 @@ fn load_stereo_inner(path: &Path, rate: u32) -> Result<Stereo, String> {
 const LONG_FRAMES: usize = 48_000 * 600;
 
 /// Rechnet `a` und `b` gleichzeitig (`a` in einem Helfer). Ein Absturz in `a` geht an den
-/// Aufrufer weiter, wie ohne Helfer.
+/// Aufrufer weiter, wie ohne Helfer. Lädt der Thread nur auf Vorrat ([`pace`]), nacheinander.
 fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
+    if pace::is_relaxed() {
+        let a = a();
+        pace::step();
+        let b = b();
+        pace::step();
+        return (a, b);
+    }
     std::thread::scope(|sc| {
         let a = sc.spawn(a);
         let b = b();

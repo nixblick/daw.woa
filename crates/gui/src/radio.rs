@@ -1016,6 +1016,10 @@ pub struct RadioDesk {
     stream_checked_at: Instant,
     /// Startet woa-streamd neu, wenn er mitten in der Sendung endet.
     streamd_watch: woa_stream::watch::StreamdWatch,
+    /// Störungen der Sendung, bei denen der Moderator eingreifen muss.
+    trouble: crate::air_trouble::AirTrouble,
+    /// Auch zeigen, was WOA selbst behebt (Einstellung „Technische Meldungen“).
+    pub show_technical: bool,
     streamd: woa_stream::watch::OwnStreamd,
     /// Meldet gewachsene Zähler von woa-streamd ins Log (#651).
     stream_watch: StreamWatch,
@@ -1215,6 +1219,36 @@ const METER_W: f32 = 16.0;
 /// Titel der Speicher-Meldung (wegklickbar).
 const SAVE_NOTICE: &str = "Speichern fehlgeschlagen";
 
+const STUCK_NOTICE: &str = "Sendung hängt";
+const STUCK_TEXT: &str = "Dein Ton kommt nicht mehr im Stream an. Schalte „Auf Sendung“ aus und \
+     wieder ein. Hilft das nicht, starte WOA neu.";
+const STREAMD_RESTARTED: &str = "Der Sendeprozess war beendet und startet neu";
+const STREAMD_RESTARTS: &str = "Die Sendung bricht immer wieder ab. Beende WOA und starte es neu.";
+
+/// Die Notfall-Playlist läuft: Was holt das eigene Programm zurück?
+fn emergency_text(s: &StreamStatus) -> String {
+    let what = if s.emergency_files == 0 {
+        "Deine Hörer hören gerade nichts."
+    } else {
+        "Sie läuft gerade im Stream."
+    };
+    format!("{what} Starte einen Titel oder öffne das Mikrofon, dann hören sie wieder dich.")
+}
+
+/// Der Sendeserver ist nicht verbunden. `problem`: die Meldung des Sendeprozesses.
+fn server_text(s: &StreamStatus, problem: String) -> String {
+    let unreachable = s
+        .last_error
+        .as_deref()
+        .is_some_and(|e| e.starts_with("Server nicht erreichbar"));
+    if unreachable {
+        "Keine Verbindung zum Sendeserver. WOA versucht es weiter. Prüfe, ob dein Internet geht."
+            .into()
+    } else {
+        problem
+    }
+}
+
 /// Fester Code zu einer Zeile der Meldungszeile (#647), aus ihrem Kurztext.
 fn notice_code(title: &str, error: bool) -> &'static str {
     match title {
@@ -1225,6 +1259,7 @@ fn notice_code(title: &str, error: bool) -> &'static str {
         "Notfall-Playlist" => codes::NOTICE_EMERGENCY_EMPTY,
         "Stream" => codes::NOTICE_STREAM,
         "Sendestream" => codes::NOTICE_LINK,
+        STUCK_NOTICE => codes::NOTICE_STUCK,
         "Telefon" => codes::NOTICE_PHONE,
         "Ausgang" => codes::NOTICE_OUTPUT,
         SAVE_NOTICE => codes::NOTICE_SAVE,
@@ -2133,6 +2168,8 @@ impl RadioDesk {
             stream_status: None,
             stream_checked_at: Instant::now(),
             streamd_watch: woa_stream::watch::StreamdWatch::default(),
+            trouble: crate::air_trouble::AirTrouble::default(),
+            show_technical: false,
             streamd: woa_stream::watch::OwnStreamd::default(),
             stream_watch: StreamWatch::default(),
             sent_title: String::new(),
@@ -2351,6 +2388,9 @@ impl RadioDesk {
         let daemon = self.streamd.state(status.is_some(), refused);
         let restart =
             self.feeder.is_some() && self.streamd_watch.step(linked, daemon, Instant::now());
+        let online = status.map(|s| s.connected);
+        self.trouble
+            .step(self.feeder.is_some(), linked, online, Instant::now());
         // Im Notfall (Stille) geht die Notfall-Playlist raus; die schreibt woa-streamd selbst mit.
         // Ohne Sendeprozess ist nichts auf Sendung.
         let on_air = self.feeder.is_some()
@@ -2365,17 +2405,20 @@ impl RadioDesk {
         );
         if restart {
             tracing::error!("streamd died on air, restarting");
-            let (code, text) = match spawn_streamd(&self.data_dir) {
+            match spawn_streamd(&self.data_dir) {
                 Ok(child) => {
                     self.streamd.set(child);
-                    (
-                        codes::MSG_STREAMD_RESTARTED,
-                        "Der Sendeprozess war beendet und startet neu".to_string(),
-                    )
+                    // Einmal neu gestartet: Die Sendung geht weiter, zu tun ist nichts.
+                    if self.trouble.restarted(Instant::now()) {
+                        self.fail(codes::MSG_STREAMD_RESTARTED, STREAMD_RESTARTS.into());
+                    } else if self.show_technical {
+                        self.fail(codes::MSG_STREAMD_RESTARTED, STREAMD_RESTARTED.into());
+                    } else {
+                        self.codes.emit(codes::MSG_STREAMD_RESTARTED);
+                    }
                 }
-                Err(e) => (codes::MSG_STREAMD_FAILED, e),
-            };
-            self.fail(code, text);
+                Err(e) => self.fail(codes::MSG_STREAMD_FAILED, e),
+            }
         }
     }
 
@@ -4061,7 +4104,7 @@ impl RadioDesk {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Die ON-AIR-Lampe sitzt in der Kopfleiste neben MIDI (André 31.10.).
                 let n = self.underruns();
-                if n > 0 {
+                if n > 0 && self.show_technical {
                     ui.label(
                         egui::RichText::new(format!("Aussetzer: {n}"))
                             .small()
@@ -4369,7 +4412,7 @@ impl RadioDesk {
                     ui.allocate_exact_size(egui::vec2(70.0, 12.0), egui::Sense::hover());
                 theme::led_meter(ui.painter(), rect, self.pult_level);
                 let faults = self.pult_faults();
-                if faults > 0 {
+                if faults > 0 && self.show_technical {
                     ui.label(
                         egui::RichText::new(format!("{faults} Aussetzer"))
                             .small()
@@ -4447,7 +4490,7 @@ impl RadioDesk {
         ui.add_space(4.0);
         self.on_air_row(ui);
         // Meldungszeile am Fuß (StatusLine, Fassung 8) statt roter Fließtexte.
-        let notices = self.notices();
+        let notices = self.desk_notices();
         let act = crate::widgets::status_line::status_line(ui, &notices, &mut self.notices_open);
         if let Some(i) = act.dismissed
             && notices.get(i).is_some_and(|n| n.title == SAVE_NOTICE)
@@ -4498,7 +4541,16 @@ impl RadioDesk {
         out
     }
 
-    /// Alle Meldungen für die Meldungszeile: Stream, Telefon, Ausgänge, Speichern.
+    /// Was davon am Pult steht: ohne das, was WOA selbst behebt.
+    fn desk_notices(&self) -> Vec<crate::widgets::status_line::Notice> {
+        let mut n = self.notices();
+        n.retain(|n| !n.technical || self.show_technical);
+        n
+    }
+
+    /// Alle Meldungen: Stream, Telefon, Ausgänge, Speichern. Ins Protokoll gehen alle, am Pult
+    /// stehen nur die ohne [`technical`](crate::widgets::status_line::Notice::technical). Jede
+    /// davon sagt, was der Moderator tun kann ([`crate::air_trouble`]).
     fn notices(&self) -> Vec<crate::widgets::status_line::Notice> {
         use crate::widgets::status_line::Notice;
         let mut n = Vec::new();
@@ -4520,7 +4572,8 @@ impl RadioDesk {
                 "Die Musik wird im Pult-Modus nicht abgesenkt.",
             ));
         }
-        if self.silent_stream.alarm() {
+        let emergency = running && st.is_some_and(|s| s.emergency);
+        if self.silent_stream.alarm() && !emergency {
             let source = if self.pult.is_some() {
                 "Pult-Eingang"
             } else {
@@ -4528,21 +4581,33 @@ impl RadioDesk {
             };
             n.push(Notice::error(
                 "Stream ohne Ton",
-                format!("Quelle: {source}"),
+                format!(
+                    "Du hörst etwas, deine Hörer nicht. Prüfe den Regler „Stream“ (Quelle: {source})."
+                ),
             ));
         }
         if let Some(s) = st.filter(|_| running) {
-            if let Some(line) = s.emergency_line() {
-                n.push(Notice::error("Notfall-Playlist", line));
+            if s.emergency {
+                let mut e = Notice::error("Notfall-Playlist", emergency_text(s));
+                // Fehlt die Leitung zum Sendeprozess, hilft kein Titel. WOA verbindet neu, und
+                // gelingt das nicht, steht unten „Sendung hängt“.
+                e.technical = self.feeder.as_ref().is_some_and(|f| !f.is_connected());
+                n.push(e);
             }
             if let Some(p) = s.problem() {
-                n.push(Notice::error("Stream", p));
+                let mut p = Notice::error("Stream", server_text(s, p));
+                p.technical = on && !self.trouble.offline();
+                n.push(p);
             }
+            // Steht schon vor der Sendung neben „Auf Sendung“.
             if on && let Some(h) = s.empty_emergency_hint() {
-                n.push(Notice::warn("Notfall-Playlist", h));
+                n.push(Notice::technical("Notfall-Playlist", h));
             }
         } else if on && let Some(e) = st.and_then(|s| s.last_error.clone()) {
             n.push(Notice::error("Stream", e));
+        }
+        if on && self.trouble.stuck() {
+            n.push(Notice::error(STUCK_NOTICE, STUCK_TEXT));
         }
         if let Some(line) = link_line(
             self.feeder
@@ -4550,7 +4615,7 @@ impl RadioDesk {
                 .map(|f| (f.is_connected(), f.reconnects())),
             st.filter(|_| running),
         ) {
-            n.push(Notice::warn("Sendestream", line));
+            n.push(Notice::technical("Sendestream", line));
         }
         if let Some(e) = &self.phone_error {
             n.push(Notice::error("Telefon", e.clone()));
@@ -9807,6 +9872,51 @@ mod input_watch_605 {
         desk.watch_inputs(t0 + Duration::from_secs(1));
         assert!(!desk.pult_lost());
         assert_eq!(desk.error.as_deref(), Some("Fremd"));
+    }
+
+    /// 31.12.2026: „Lücken im Sendestream: 4“ verunsicherte den Moderator mitten in der Sendung.
+    /// Am Pult steht nur, wobei er etwas tun kann; ins Protokoll geht alles.
+    #[test]
+    fn the_desk_only_shows_what_the_presenter_can_act_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        let (_tx, rx) = rtrb::RingBuffer::new(48_000);
+        // Kein Sendeprozess da: Die Leitung fehlt, wie bei einem kurzen Wackler.
+        desk.feeder = Some(Feeder::spawn(rx, 48_000, link_path(dir.path())).unwrap());
+        let mut st = StreamStatus {
+            connection: "verbunden".into(),
+            connected: true,
+            updated_unix: woa_stream::unix_now(),
+            live_underruns: 4,
+            emergency_files: 0,
+            ..StreamStatus::default()
+        };
+        desk.stream_status = Some(st.clone());
+        let titles = |n: Vec<crate::widgets::status_line::Notice>| -> Vec<String> {
+            n.into_iter().map(|n| n.title).collect()
+        };
+        let t0 = Instant::now();
+        desk.trouble.step(true, false, Some(true), t0);
+        assert_eq!(titles(desk.desk_notices()), Vec::<String>::new());
+        let all = titles(desk.notices());
+        assert!(all.contains(&"Sendestream".into()), "Protokoll: {all:?}");
+        desk.show_technical = true;
+        assert_eq!(titles(desk.desk_notices()), all, "auf Wunsch alles");
+        desk.show_technical = false;
+
+        // Der Server ist länger weg und die Leitung kommt nicht wieder: jetzt mit Handlung.
+        st.connected = false;
+        st.last_error = Some("Server nicht erreichbar: timed out".into());
+        desk.stream_status = Some(st);
+        desk.trouble
+            .step(true, false, Some(false), t0 + Duration::from_secs(1));
+        assert!(desk.desk_notices().is_empty(), "kurzer Wackler");
+        desk.trouble
+            .step(true, false, Some(false), t0 + Duration::from_secs(30));
+        let shown = desk.desk_notices();
+        assert_eq!(titles(shown.clone()), ["Stream", STUCK_NOTICE]);
+        assert!(shown[0].detail.contains("Internet"), "{}", shown[0].detail);
+        assert!(shown[1].detail.contains("starte WOA neu"));
     }
 
     /// #647: Banner und Meldungszeile gehen als Code raus, der Zustand als Zahlen.

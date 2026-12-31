@@ -151,7 +151,7 @@ Meldungen auf dem Schirm, `wert` = Anzahl:
 
 Zeilen der Meldungszeile, einmal je Erscheinen: `radio.notice.pult_lost`,
 `radio.notice.trigger_lost`, `radio.notice.stream_silent`, `radio.notice.emergency`,
-`radio.notice.emergency_empty`, `radio.notice.stream`, `radio.notice.link`,
+`radio.notice.emergency_empty`, `radio.notice.stream`, `radio.notice.link`, `radio.notice.stuck`,
 `radio.notice.phone`, `radio.notice.output`, `radio.notice.save`, `radio.notice.other`.
 
 Sendung: Zähler aus dem Status von `woa-streamd` (#651). Die Oberfläche liest seine Status-Datei und meldet, wenn ein Zähler gewachsen ist, höchstens

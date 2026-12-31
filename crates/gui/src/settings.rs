@@ -138,6 +138,8 @@ pub enum SettingId {
     /// Sendeprotokoll führen (#636).
     AutoRecord,
     AirLog,
+    /// Lücken und Aussetzer am Pult zeigen, Vorgabe aus.
+    TechNotices,
     /// Zahlen und Anleitung für GEMA und GVL (#636), Vorgabe aus.
     Meldehilfe,
     // Party
@@ -485,6 +487,15 @@ pub const REGISTRY: &[Entry] = &[
         "mitschnitt aufnahme aufnehmen rec automatisch on air sendung aufheben archiv",
     )
     .fields(&["auto_record"]),
+    row(
+        S::TechNotices,
+        A::Radio,
+        "Sendepult",
+        "Technische Meldungen am Pult zeigen",
+        "Lücken, Aussetzer und neu aufgebaute Verbindungen. WOA behebt sie selbst und schreibt sie immer ins Protokoll",
+        "technik meldungen hinweise warnungen lücken aussetzer stream fehler anzeigen protokoll log puffer",
+    )
+    .fields(&["technik_meldungen"]),
     row(
         S::AirLog,
         A::Radio,

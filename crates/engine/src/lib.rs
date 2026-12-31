@@ -24,6 +24,7 @@ pub mod decode;
 #[cfg(feature = "device")]
 pub mod device;
 pub mod latency;
+pub mod pace;
 
 /// Puffergröße für den Sendebetrieb: 0 = Vorgabe des Treibers. Im Radio zählt Stabilität,
 /// nicht Latenz. Kurze Proben am Desktop (PipeWire, #51) mit `radio-play`: 128 Frames
