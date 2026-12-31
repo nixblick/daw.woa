@@ -82,15 +82,22 @@ impl PlaylistEntry {
             && self.stamp == file_stamp(&self.path)
     }
 
-    /// Die gecachte Messung, falls sie noch gilt. Einen Cue-Vorschlag enthält sie nicht.
-    pub fn measured(&self) -> Option<Measured> {
-        self.is_measured().then(|| Measured {
-            lufs: self.lufs,
-            peak_db: self.peak_db,
-            seconds: self.seconds.unwrap_or_default(),
-            auto_cues: Cues::default(),
-            vocal: self.vocal,
-            vocal_skip: None,
+    /// Die gecachte Messung samt dem Dateistand, für den sie gilt. Ob er noch stimmt, prüft der
+    /// Lader: Hier wird nichts von der Platte gelesen. Einen Cue-Vorschlag enthält sie nicht.
+    pub fn known(&self) -> Option<crate::preload::Known> {
+        let seconds = self
+            .seconds
+            .filter(|_| self.measured_v >= MEASURE_VERSION)?;
+        Some(crate::preload::Known {
+            stamp: self.stamp.clone()?,
+            measured: Measured {
+                lufs: self.lufs,
+                peak_db: self.peak_db,
+                seconds,
+                auto_cues: Cues::default(),
+                vocal: self.vocal,
+                vocal_skip: None,
+            },
         })
     }
 

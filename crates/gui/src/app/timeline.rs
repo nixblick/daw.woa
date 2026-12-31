@@ -1869,6 +1869,14 @@ impl WoaApp {
                     self.save_config();
                 }
             }
+            S::Tuning(k) => {
+                let mut on = self.config.laden.get(k);
+                let name = crate::settings::entry(S::Tuning(k)).map_or("", |e| e.name);
+                if crate::radio::toggle(ui, &mut on, name).changed() {
+                    *self.config.laden.get_mut(k) = on;
+                    self.save_config();
+                }
+            }
             S::AirLog => {
                 let mut on = self.config.stream.air_log;
                 if crate::radio::toggle(ui, &mut on, "Sendeprotokoll führen").changed() {

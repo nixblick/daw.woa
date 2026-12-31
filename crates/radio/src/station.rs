@@ -525,14 +525,18 @@ fn cart_loader(tx: Sender<Msg>, rate: u32) -> Option<Sender<(usize, PathBuf)>> {
         .name("woa-radio-carts".into())
         .spawn(move || {
             for (slot, p) in qrx {
-                let r = woa_engine::pace::relaxed(|| {
-                    crate::preload::guarded(|| {
+                let sent = woa_engine::pace::relaxed(|| {
+                    let r = crate::preload::guarded(|| {
                         let s = crate::audio::load_stereo(&p, rate)?;
                         let v = crate::control::cart_vocal_start(&s, rate);
                         Ok((s, v))
-                    })
+                    });
+                    let sent = tx.send(Msg::CartDecoded(slot, p, r)).is_ok();
+                    // Erst abliefern, dann ruhen.
+                    woa_engine::pace::step();
+                    sent
                 });
-                if tx.send(Msg::CartDecoded(slot, p, r)).is_err() {
+                if !sent {
                     return;
                 }
             }
@@ -622,6 +626,7 @@ fn run(
                     .take_urgent_cart_job()
                     .map(|j| (urgent.as_ref().unwrap_or(q), j))
                     .or_else(|| c.take_cart_job().map(|j| (q, j)))
+                    .or_else(|| c.take_stock_job().map(|j| (q, j)))
                 {
                     if q.send((slot, p)).is_err() {
                         // Lader-Thread beendet (z. B. Panik an einer kaputten Datei): ab jetzt

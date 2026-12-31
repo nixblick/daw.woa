@@ -22,6 +22,7 @@ use crate::level::{auto_gain_db, db_to_gain};
 use crate::mixer::{Cmd, Mixer, NONE, Status};
 use crate::preload::{Poll, Preloader};
 use crate::recorder::{Ended, Recorder};
+use crate::tuning::Tuning;
 
 pub mod dj;
 mod duo;
@@ -131,11 +132,20 @@ pub struct Controller {
     cart_cache: CartCache,
     /// Wie viel Ton der Rechner im Speicher halten darf, und wann zuletzt gefragt.
     budget: Budget,
+    /// Abschaltbare Neuerungen beim Laden.
+    tuning: Tuning,
     budget_at: Option<std::time::Instant>,
     /// Wann zuletzt ein Titel auf Vorrat angefordert wurde.
     spare_at: Option<std::time::Instant>,
     /// Carts, die gerade ein Hintergrund-Thread dekodiert (Platz, Pfad).
     cart_inflight: Vec<(usize, PathBuf)>,
+    /// Carts anderer Sätze, die nicht auf Vorrat passen oder nicht lesbar sind, samt der Grenze
+    /// des Zwischenspeichers beim Versuch ([`Self::take_stock_job`]).
+    stock_skip: HashMap<PathBuf, usize>,
+    /// Seit der letzten Meldung kam etwas auf Vorrat dazu.
+    stock_grew: bool,
+    /// Alles da: So lange nicht wieder suchen.
+    stock_rests: Option<std::time::Instant>,
     /// Gedrückte Carts, deren Datei noch lädt: starten von selbst, sobald sie da ist.
     cart_armed: Vec<ArmedCart>,
     /// Dekodierte Titel der Decks A bis C.
@@ -394,9 +404,13 @@ impl Controller {
             carts_on_air: vec![None; CART_VOICES],
             cart_cache: CartCache::default(),
             budget: Budget::SMALL,
+            tuning: Tuning::default(),
             budget_at: None,
             spare_at: None,
             cart_inflight: Vec::new(),
+            stock_skip: HashMap::new(),
+            stock_grew: false,
+            stock_rests: None,
             cart_armed: Vec::new(),
             decks: vec![None; crate::DECKS],
             recording: None,
@@ -596,6 +610,76 @@ impl Controller {
         }
     }
 
+    /// Nächstes Cart eines anderen Satzes auf Vorrat, wenn der aktive Satz fertig ist und der
+    /// Rechner genug Speicher frei hat. So sind nach dem Start bald alle Sätze da, und ein
+    /// Wechsel lädt nichts mehr. Fragt nicht nach den Dateien: Das läuft in jedem Takt.
+    pub fn take_stock_job(&mut self) -> Option<(usize, PathBuf)> {
+        let limit = self.budget.cart_bytes;
+        // In der Party gibt es keine Carts.
+        if !self.background
+            || self.duo.is_some()
+            || !self.budget.stocks_all_sets()
+            || !self.cart_inflight.is_empty()
+            || !self.unloaded.is_empty()
+            || !self.cart_armed.is_empty()
+            || self.stock_rests.is_some_and(|t| t.elapsed().as_secs() < 2)
+        {
+            return None;
+        }
+        // Ein Rest bleibt für Carts, die neu dazukommen.
+        let full = self.cart_cache.bytes() >= limit / 4 * 3;
+        let next = self
+            .show
+            .cart_sets
+            .iter()
+            .flat_map(|s| s.carts.iter().flatten())
+            .map(|c| &c.path)
+            .find(|p| {
+                !full
+                    && !self.cart_cache.has(p)
+                    // Erst wieder versuchen, wenn deutlich mehr Platz ist.
+                    && self.stock_skip.get(*p).is_none_or(|old| limit / 5 * 4 > *old)
+            })
+            .cloned();
+        let Some(path) = next else {
+            self.stock_rests = Some(std::time::Instant::now());
+            if std::mem::take(&mut self.stock_grew) {
+                let mb = i64::try_from(self.cart_cache.bytes() >> 20).unwrap_or(i64::MAX);
+                tracing::info!(
+                    art = codes::CART_STOCK_MB,
+                    wert = mb,
+                    "all cart sets loaded"
+                );
+            }
+            return None;
+        };
+        self.cart_inflight.push((STOCK, path.clone()));
+        Some((STOCK, path))
+    }
+
+    /// Ergebnis eines Auftrags aus [`Self::take_stock_job`]. Verdrängt nichts.
+    fn stock_decoded(&mut self, path: &Path, r: Result<(Stereo, Option<f64>), String>) {
+        let kept = match r {
+            Ok((s, _)) if stereo_bytes(&s) + self.cart_cache.bytes() > self.budget.cart_bytes => {
+                Some(self.budget.cart_bytes)
+            }
+            Ok((s, vocal)) => {
+                let buf = Shared::new(&self.collector.handle(), s);
+                self.cart_cache.put(path, buf, vocal);
+                self.stock_grew = true;
+                None
+            }
+            // Gemeldet wird das, wenn jemand den Satz öffnet. Bis dahin nicht noch einmal lesen.
+            Err(e) => {
+                tracing::debug!(error = %e, "cart not kept in stock");
+                Some(usize::MAX)
+            }
+        };
+        if let Some(limit) = kept {
+            self.stock_skip.insert(path.to_path_buf(), limit);
+        }
+    }
+
     /// Ergebnis eines Hintergrund-Ladens: einsetzen, wenn der Platz noch darauf wartet.
     pub fn cart_decoded(
         &mut self,
@@ -605,6 +689,10 @@ impl Controller {
     ) {
         self.cart_inflight
             .retain(|(s, p)| !(*s == slot && p == path));
+        if slot == STOCK {
+            self.stock_decoded(path, r);
+            return;
+        }
         let wanted = self.unloaded.contains(&Unloaded::Cart(slot))
             && self
                 .show
@@ -3237,7 +3325,8 @@ impl Controller {
             if self.event_runs.contains_key(&e.uid) {
                 continue;
             }
-            self.preload.request_measured(&e.path, e.measured());
+            let known = e.known().filter(|_| self.tuning.reuse_measured);
+            self.preload.request_measured(&e.path, known);
         }
     }
 
@@ -3246,16 +3335,17 @@ impl Controller {
     fn pace_tick(&self, now: f64) {
         /// So lange vor dem Bedarf endet die Rücksicht.
         const SOON: f64 = 30.0;
-        let title_soon = || {
-            let next = self
-                .current_index()
-                .and_then(|i| self.show.next_music(i))
-                .and_then(|i| self.show.playlist.get(i));
-            self.running
-                && next.is_some_and(|e| self.preload.is_pending(&e.path))
-                && self.remaining_title() < SOON
+        // Welcher Titel folgt, steht bei Zufall und Wiederholen nicht in der Playlist: Es zählt
+        // jeder, der gerade lädt.
+        let title_soon =
+            || self.running && self.remaining_title() < SOON && self.preload.any_pending();
+        // Der neue Satz wartet, bis das Cart auf Vorrat fertig ist.
+        let set_waits = || {
+            self.cart_inflight.iter().any(|(s, _)| *s == STOCK)
+                && self.unloaded.iter().any(|u| matches!(u, Unloaded::Cart(_)))
         };
         if !self.cart_armed.is_empty()
+            || set_waits()
             || self.event_waiting.iter().any(|w| w.at as f64 - now < SOON)
             || title_soon()
         {
@@ -3274,7 +3364,23 @@ impl Controller {
         self.set_budget(Budget::for_free_mb(free, self.cart_cache.bytes()));
     }
 
-    pub(crate) fn set_budget(&mut self, b: Budget) {
+    /// Schaltet Neuerungen beim Laden aus oder ein ([`crate::tuning`]).
+    pub fn set_tuning(&mut self, t: Tuning) {
+        self.tuning = t;
+        woa_engine::pace::set_enabled(t.gentle);
+        crate::process::set_prompt(t.prompt_air);
+        self.set_budget(self.budget);
+        // Eingeschaltet: gleich nachsehen, was der Rechner hergibt.
+        self.budget_at = None;
+    }
+
+    pub(crate) fn set_budget(&mut self, mut b: Budget) {
+        if !self.tuning.cart_stock {
+            b.cart_bytes = Budget::SMALL.cart_bytes;
+        }
+        if !self.tuning.spare_titles {
+            b.spare_titles = Budget::SMALL.spare_titles;
+        }
         self.cart_cache.set_limit(b.cart_bytes);
         if b.spare_titles != self.budget.spare_titles {
             tracing::info!(spare_titles = b.spare_titles, "titles kept in reserve");
@@ -3315,7 +3421,8 @@ impl Controller {
                 && !self.event_runs.contains_key(&e.uid)
                 && !self.preload.knows(&e.path)
             {
-                self.preload.request_measured(&e.path, e.measured());
+                let known = e.known().filter(|_| self.tuning.reuse_measured);
+                self.preload.request_measured(&e.path, known);
                 return;
             }
         }
@@ -4507,6 +4614,9 @@ fn is_quick(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.len() <= limit)
 }
 
+/// Platz eines Auftrags, der zu keiner Taste gehört ([`Controller::take_stock_job`]).
+const STOCK: usize = usize::MAX;
+
 /// Dekodierte Carts nach Pfad und Dateistand, begrenzt auf `limit` Bytes ([`Budget`]); was am
 /// längsten nicht gebraucht wurde, fällt zuerst heraus.
 struct CartCache {
@@ -4538,6 +4648,11 @@ fn stereo_bytes(s: &Stereo) -> usize {
 }
 
 impl CartCache {
+    /// Liegt die Datei hier? Ohne Blick auf die Platte, vielleicht also in einem alten Stand.
+    fn has(&self, path: &Path) -> bool {
+        self.items.iter().any(|c| c.path == path)
+    }
+
     fn get(&mut self, path: &Path) -> Option<(Shared<Stereo>, Option<f64>)> {
         let stamp = crate::audio::file_stamp(path);
         self.tick += 1;
@@ -4598,6 +4713,72 @@ pub(crate) fn cart_vocal_start(s: &Stereo, rate: u32) -> Option<f64> {
 #[cfg(test)]
 mod cart_cache_tests {
     use super::*;
+
+    /// Nach dem Start holt WOA alle Sätze in den Speicher, wenn genug davon frei ist. Der Wechsel
+    /// des Satzes lädt dann nichts mehr. Auf kleinen Rechnern bleibt es beim aktiven Satz.
+    #[test]
+    fn all_cart_sets_are_stocked_only_with_enough_memory() {
+        let sound = |frames: usize| Stereo {
+            left: vec![0.1; frames],
+            right: vec![0.1; frames],
+        };
+        let mut show = crate::RadioShow::default();
+        // Die Dateien gibt es nicht: Der Stand ist beide Male derselbe (keiner).
+        for (set, names) in [(1, vec!["a", "zu-gross"]), (2, vec!["kaputt", "b"])] {
+            show.cart_sets[set].carts = names.iter().map(|n| Some(CartEntry::new(*n))).collect();
+        }
+        let (mut c, _m) = Controller::new_deferred(show, 48_000);
+        c.set_background_loading(true);
+        c.budget = Budget::SMALL;
+        assert_eq!(c.take_stock_job(), None, "wenig Speicher: kein Vorrat");
+
+        c.budget = Budget {
+            cart_bytes: Budget::SMALL.cart_bytes + (4 << 20),
+            ..Budget::SMALL
+        };
+        c.cart_cache.set_limit(c.budget.cart_bytes);
+        let mut asked = Vec::new();
+        while let Some((slot, p)) = c.take_stock_job() {
+            assert_eq!(c.take_stock_job(), None, "einer nach dem anderen");
+            let name = p.to_string_lossy().into_owned();
+            let r = match name.as_str() {
+                "kaputt" => Err("nicht lesbar".into()),
+                "zu-gross" => Ok((sound(110 << 20), None)),
+                _ => Ok((sound(48_000), Some(1.5))),
+            };
+            c.cart_decoded(slot, &p, r);
+            asked.push(name);
+        }
+        assert_eq!(
+            asked,
+            ["a", "zu-gross", "kaputt", "b"],
+            "jeder genau einmal"
+        );
+        assert_eq!(c.take_message(), None, "der Moderator erfährt davon nichts");
+
+        // Abgeschaltet gelten die alten Grenzen, auch wenn Speicher frei ist.
+        let big = c.budget;
+        c.set_tuning(Tuning {
+            cart_stock: false,
+            spare_titles: false,
+            ..Tuning::default()
+        });
+        c.set_budget(Budget {
+            spare_titles: 4,
+            ..big
+        });
+        assert_eq!(c.budget, Budget::SMALL);
+        c.set_tuning(Tuning::default());
+        c.set_budget(big);
+        assert_eq!(c.budget, big);
+
+        c.select_cart_set(1).unwrap();
+        assert!(c.carts[0].is_some(), "sofort da");
+        assert_eq!(c.cart_vocal[0], Some(1.5));
+        assert!(c.carts[1].is_none() && c.unloaded.contains(&Unloaded::Cart(1)));
+        c.stock_rests = None;
+        assert_eq!(c.take_stock_job(), None, "der offene Satz geht vor");
+    }
 
     /// Schrumpft die Grenze, weil der Rechner knapp wird, fällt das am längsten Ungenutzte heraus.
     #[test]

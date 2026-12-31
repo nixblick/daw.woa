@@ -265,6 +265,7 @@ fn decode_wav(path: &Path) -> Result<Decoded, String> {
                 .map_err(e)?
         }
     };
+    crate::pace::step();
     Ok(Decoded {
         samples,
         channels,

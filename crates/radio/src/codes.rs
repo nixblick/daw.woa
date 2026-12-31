@@ -181,6 +181,14 @@ pub const STREAMD_GAP_BLOCKS: &str = "radio.streamd.loop_gap_blocks";
 /// Dazu die eigene Rechenzeit des Sende-Takts in Millisekunden: viel weniger als die Pause heißt,
 /// er bekam keinen Kern oder wartete auf ausgelagerten Speicher.
 pub const STREAMD_GAP_CPU_MS: &str = "radio.streamd.loop_gap_cpu_ms";
+/// Alle Cart-Sätze liegen im Speicher (oder was hineinpasst), Wert = MB.
+pub const CART_STOCK_MB: &str = "radio.cart_stock_mb";
+/// Stand der abschaltbaren Neuerungen ([`crate::tuning`]), Wert 1 = an.
+pub const OPTION_CART_STOCK: &str = "radio.option.cart_stock";
+pub const OPTION_SPARE_TITLES: &str = "radio.option.spare_titles";
+pub const OPTION_GENTLE_LOADING: &str = "radio.option.gentle_loading";
+pub const OPTION_REUSE_MEASURED: &str = "radio.option.reuse_measured";
+pub const OPTION_PROMPT_AIR: &str = "radio.option.prompt_air";
 /// Mitschnitt beginnt (1) bzw. endet (Sekunden).
 pub const RECORDING_START: &str = "radio.recording.start";
 pub const RECORDING_STOP: &str = "radio.recording.stop";
@@ -258,6 +266,12 @@ pub const ALL: &[&str] = &[
     NOTICE_EMERGENCY_EMPTY,
     NOTICE_STREAM,
     NOTICE_LINK,
+    CART_STOCK_MB,
+    OPTION_CART_STOCK,
+    OPTION_SPARE_TITLES,
+    OPTION_GENTLE_LOADING,
+    OPTION_REUSE_MEASURED,
+    OPTION_PROMPT_AIR,
     NOTICE_STUCK,
     NOTICE_PHONE,
     NOTICE_OUTPUT,

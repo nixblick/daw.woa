@@ -231,6 +231,9 @@ Gesangseinsatz (Ramp) je gemessenem Playlist-Titel, `wert` = wie oft seit Progra
 | `radio.vocal.none.too_late` | Einsatz nach 45 s |
 | `radio.vocal.none.quiet`, `radio.vocal.none.low_rate` | stiller Titel, zu niedrige Dateirate |
 
+Vorrat: `radio.cart_stock_mb`, `wert` = MB im Speicher, sobald nach dem Start alle Cart-Sätze geladen
+sind oder der Platz dafür aufgebraucht ist.
+
 Cart-Wall: `radio.cart_set.switch_ms`, `wert` = Millisekunden, bis nach einem Satzwechsel alle
 Carts geladen sind.
 
@@ -243,7 +246,15 @@ Zustand mit der Zusammenfassung alle 120 s (Modul `woa_telemetry`):
 | `radio.playlist.running` | 1 = Playlist läuft |
 | `radio.voice.check_count` | Voice-Tracks auf „prüfen“ |
 | `radio.messages_visible` | höchste Zahl gleichzeitig gestapelter Meldungszeilen seit der letzten Zusammenfassung (höchstens 3) |
+| `radio.option.cart_stock` | 1 = „Alle Cart-Sätze in den Speicher laden“ ist an |
+| `radio.option.spare_titles` | 1 = „Mehrere Titel im Voraus laden“ ist an |
+| `radio.option.gentle_loading` | 1 = „Beim Laden Rücksicht auf die Sendung nehmen“ ist an |
+| `radio.option.reuse_measured` | 1 = „Lautheit nur einmal messen“ ist an |
+| `radio.option.prompt_air` | 1 = „Sendung bevorzugt behandeln“ ist an |
 | `radio.emergency_playlist.len` | Dateien der Notfall-Playlist, nur während der Sendung |
+
+Die Werte `radio.option.*` (Einstellungen › Radio › Laden und Rechenzeit) kommen zusätzlich sofort, wenn
+jemand den Schalter umlegt. So lässt sich eine Sendung mit und ohne eine Neuerung vergleichen.
 
 Warnungen des Radio-Teils tragen feste Namen (`radio.pult_faults`, `radio.mic_faults`,
 `radio.output_lost`, `radio.track_load_failed` usw.) statt `log.warn.<datei>.<zeile>`.

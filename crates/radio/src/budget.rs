@@ -20,9 +20,12 @@ impl Budget {
         cart_bytes: 768 << 20,
         spare_titles: 0,
     };
-    /// Rund sechs Stunden Ton, fünf Sätze voller Titel. In einer langen Sendung mit 206 Wechseln des
-    /// Cart-Satzes lud WOA sonst dieselben Carts immer wieder (31.12.2026: 1278-mal gelesen).
-    const CART_MOST: usize = 8 << 30;
+    /// Rund zwölf Stunden Ton, mehr als fünf Sätze voller Titel. In einer langen Sendung mit 206
+    /// Wechseln des Cart-Satzes lud WOA sonst dieselben Carts immer wieder (31.12.2026: 1278-mal
+    /// gelesen).
+    const CART_MOST: usize = 16 << 30;
+    /// So viel bleibt immer frei: für Titel, Betriebssystem und andere Programme.
+    const RESERVE: usize = 4 << 30;
 
     /// `free_mb`: freier Speicher (`None`: unbekannt), `held`: was der Cart-Zwischenspeicher
     /// davon schon belegt. Es zählt mit, sonst schrumpfte die Grenze, sobald er sich füllt.
@@ -34,7 +37,8 @@ impl Budget {
             .unwrap_or(0)
             .saturating_mul(1 << 20);
         Self {
-            cart_bytes: (free.saturating_add(held) / 4)
+            // Von dem, was über die Reserve hinausgeht, die Hälfte.
+            cart_bytes: (free.saturating_add(held).saturating_sub(Self::RESERVE) / 2)
                 .clamp(Self::SMALL.cart_bytes, Self::CART_MOST),
             spare_titles: match free_mb {
                 0..6_000 => 0,
@@ -42,6 +46,11 @@ impl Budget {
                 _ => 4,
             },
         }
+    }
+
+    /// Ist genug Speicher da, um auch die Carts der anderen Sätze vorab zu laden?
+    pub fn stocks_all_sets(&self) -> bool {
+        self.cart_bytes > Self::SMALL.cart_bytes
     }
 }
 
@@ -61,7 +70,11 @@ mod tests {
         let b = Budget::for_free_mb(Some(8_192), 0);
         assert_eq!((b.cart_bytes, b.spare_titles), (2 << 30, 2));
         let b = Budget::for_free_mb(Some(200_000), 0);
-        assert_eq!((b.cart_bytes, b.spare_titles), (8 << 30, 4));
+        assert_eq!((b.cart_bytes, b.spare_titles), (16 << 30, 4));
+        // Der Rechner aus der Silvester-Sendung: 32 GB, davon 24 frei.
+        let b = Budget::for_free_mb(Some(24_576), 0);
+        assert_eq!(b.cart_bytes, 10 << 30);
+        assert!(b.stocks_all_sets() && !Budget::SMALL.stocks_all_sets());
     }
 
     /// Füllt sich der Zwischenspeicher, bleibt die Grenze stehen.

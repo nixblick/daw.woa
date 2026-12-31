@@ -95,8 +95,22 @@ pub fn raise_priority() {}
 /// Der laufende Thread braucht wenig, aber pünktlich: der Sendemix an den Sendeprozess. Auf zwei
 /// Kernen nahm ihm das Laden langer Titel sonst die Rechenzeit (31.12.2026). Umgekehrt den Ladern
 /// Vorrang zu nehmen geht nicht: Auf einem vollen Rechner kommen Carts dann sekundenlang nicht.
-#[cfg(windows)]
 pub fn prompt_thread() {
+    if PROMPT.load(std::sync::atomic::Ordering::Relaxed) {
+        lift_thread();
+    }
+}
+
+/// Zum Vergleich abschaltbar.
+static PROMPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Gilt für Threads, die danach [`prompt_thread`] rufen, also ab der nächsten Sendung.
+pub fn set_prompt(on: bool) {
+    PROMPT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(windows)]
+fn lift_thread() {
     const THREAD_PRIORITY_ABOVE_NORMAL: i32 = 1;
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -114,7 +128,7 @@ pub fn prompt_thread() {
 }
 
 #[cfg(not(windows))]
-pub fn prompt_thread() {}
+fn lift_thread() {}
 
 /// Zahl der Kerne (mit Hyper-Threading), mindestens 1.
 pub fn cores() -> u64 {

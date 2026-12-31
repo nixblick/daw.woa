@@ -1556,6 +1556,14 @@
       "version": "0.43.0"
     },
     {
+      "id": "laden-und-rechenzeit",
+      "ansicht": "Radio",
+      "titel": "Carts aller Sätze sind nach dem Start bereit",
+      "tun": "WOA mit mehreren Cart-Sätzen starten und ein paar Minuten warten. Dann durch alle Cart-Sätze schalten und in jedem sofort einen Cart drücken. Danach unter Einstellungen › Radio › Laden und Rechenzeit „Alle Cart-Sätze in den Speicher laden“ ausschalten, WOA neu starten und noch einmal durchschalten.",
+      "erwartet": "Beim ersten Mal ist jeder Satz sofort spielbereit. Ohne die Einstellung lädt WOA einen Satz erst, wenn du ihn öffnest. Alle fünf Schalter dort sind ab Werk an und bleiben nach einem Neustart so, wie du sie gestellt hast.",
+      "version": "0.43.0"
+    },
+    {
       "id": "notfall-playlist-fenster",
       "ansicht": "Radio",
       "titel": "Notfall-Playlist: Titel hineinziehen",

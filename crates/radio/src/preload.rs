@@ -55,7 +55,14 @@ struct Cache {
     queue: VecDeque<PathBuf>,
     /// Schon bekannte Messwerte ([`Preloader::request_measured`]): Das Messen kostet fast so viel
     /// wie das Lesen und entfällt dann.
-    known: HashMap<PathBuf, Measured>,
+    known: HashMap<PathBuf, Known>,
+}
+
+/// Messwerte eines Titels und der Dateistand, für den sie gelten.
+#[derive(Debug, Clone)]
+pub struct Known {
+    pub stamp: String,
+    pub measured: Measured,
 }
 
 /// Cache plus Thread. Der Thread startet erst bei der ersten Anforderung und endet, wenn
@@ -197,8 +204,8 @@ impl Preloader {
         }
     }
 
-    /// Wie [`Self::request`]. `known`: gültige Messung dieses Titels, dann wird nur gelesen.
-    pub fn request_measured(&mut self, path: &Path, known: Option<Measured>) {
+    /// Wie [`Self::request`]. `known`: Messung dieses Titels; gilt sie noch, wird nur gelesen.
+    pub fn request_measured(&mut self, path: &Path, known: Option<Known>) {
         if let (Some(m), Ok(mut c)) = (known, self.cache.lock())
             && !c.slots.contains_key(path)
         {
@@ -387,6 +394,15 @@ impl Preloader {
             .is_ok_and(|c| matches!(c.slots.get(path), Some(Slot::Pending(g, _)) if self.alive(*g)))
     }
 
+    /// Lädt gerade irgendetwas?
+    pub(crate) fn any_pending(&self) -> bool {
+        self.cache.lock().is_ok_and(|c| {
+            c.slots
+                .values()
+                .any(|s| matches!(s, Slot::Pending(g, _) if self.alive(*g)))
+        })
+    }
+
     /// Grund, falls `path` nicht lesbar war (nimmt den Eintrag heraus).
     pub fn take_failed(&mut self, path: &Path) -> Option<String> {
         let mut c = self.cache.lock().ok()?;
@@ -411,7 +427,12 @@ impl Preloader {
 /// Liest (und misst) `p` und legt das Ergebnis in seinen Platz, falls es ihn noch gibt.
 fn decode_into(cache: &Mutex<Cache>, p: &Path, rate: u32, with_measure: bool) {
     let stamp = file_stamp(p);
-    let known = cache.lock().ok().and_then(|mut c| c.known.remove(p));
+    let known = cache
+        .lock()
+        .ok()
+        .and_then(|mut c| c.known.remove(p))
+        .filter(|k| stamp.as_ref() == Some(&k.stamp))
+        .map(|k| k.measured);
     let t0 = Instant::now();
     let loaded = guarded(|| load_stereo(p, rate));
     let decode_ms = t0.elapsed().as_millis() as u64;
@@ -537,12 +558,22 @@ mod tests {
             vocal_skip: None,
         };
         let mut p = Preloader::new(48_000).in_advance();
-        p.request_measured(&path, Some(known));
+        let stamped = |stamp: &str| {
+            Some(Known {
+                stamp: stamp.into(),
+                measured: known,
+            })
+        };
+        p.request_measured(&path, stamped(&file_stamp(&path).unwrap()));
         assert_eq!(wait(&mut p, &path), Poll::Ready);
         let m = p.take(&path).unwrap().measured;
         assert_eq!((m.lufs, m.vocal), (Some(-77.0), Some(1.5)));
         assert!(m.auto_cues.start() > 0.5, "{:?}", m.auto_cues);
         // Ohne bekannte Werte misst er wie bisher, auch direkt danach.
+        assert_eq!(wait(&mut p, &path), Poll::Ready);
+        assert_ne!(p.take(&path).unwrap().measured.lufs, Some(-77.0));
+        // Die Datei wurde seit der Messung ersetzt: neu messen.
+        p.request_measured(&path, stamped("1-1"));
         assert_eq!(wait(&mut p, &path), Poll::Ready);
         assert_ne!(p.take(&path).unwrap().measured.lufs, Some(-77.0));
     }

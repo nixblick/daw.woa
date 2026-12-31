@@ -10,7 +10,7 @@
 
 use std::cell::Cell;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Bis zu so vielen Kernen lohnt sich die Rücksicht. Darüber bleibt immer einer frei.
@@ -19,6 +19,8 @@ const FEW_CORES: usize = 2;
 const WORK: Duration = Duration::from_millis(20);
 /// Längste Pause am Stück: So schnell merkt der Thread, dass jemand wartet.
 const LONGEST_REST: Duration = Duration::from_millis(50);
+/// So viel Arbeit am Stück gleicht eine Pause höchstens aus (Messen ruft [`step`] erst am Ende).
+const MOST_WORK: Duration = Duration::from_secs(1);
 /// So lange gilt ein [`hurry`]. Wer wartet, wiederholt es in jedem Takt (10 ms).
 const HURRY_MS: u64 = 500;
 
@@ -32,6 +34,14 @@ static HURRY_UNTIL: AtomicU64 = AtomicU64::new(0);
 
 /// So viele Threads laden gerade mit Rücksicht. Sie teilen sich den halben Kern.
 static ACTIVE: AtomicU32 = AtomicU32::new(0);
+
+/// Rücksicht überhaupt nehmen? Zum Vergleich abschaltbar.
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Schaltet die Rücksicht aus oder wieder ein, auch für das, was gerade lädt.
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
 
 fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -68,12 +78,14 @@ pub fn hurry() {
 
 /// Arbeitet dieser Thread gerade mit Rücksicht? Dann keine Helfer starten.
 pub fn is_relaxed() -> bool {
-    SINCE.with(Cell::get).is_some() && now_ms() >= HURRY_UNTIL.load(Ordering::Relaxed)
+    SINCE.with(Cell::get).is_some()
+        && ENABLED.load(Ordering::Relaxed)
+        && now_ms() >= HURRY_UNTIL.load(Ordering::Relaxed)
 }
 
 /// Pause nach `worked` bei `threads` schonenden Threads: Zusammen belegen sie einen halben Kern.
 fn rest_for(worked: Duration, threads: u32) -> Duration {
-    (worked.min(LONGEST_REST) * (2 * threads.clamp(1, 8) - 1)).max(Duration::from_millis(1))
+    (worked.min(MOST_WORK) * (2 * threads.clamp(1, 8) - 1)).max(Duration::from_millis(1))
 }
 
 /// Kleine Arbeitseinheit fertig: Zeit für eine Pause? Allein dauert sie so lange wie die Arbeit
@@ -128,6 +140,23 @@ mod tests {
         // 4 × 25 ms Arbeit und mindestens ebenso viel Pause.
         assert!(relaxed_on(2, || work(4)) >= Duration::from_millis(200));
         assert!(!relaxed_on(8, is_relaxed), "viele Kerne: keine Rücksicht");
+    }
+
+    /// Messen meldet sich erst am Ende: Auch dann ruht der Thread so lange, wie er rechnete.
+    #[test]
+    fn a_long_stretch_is_paid_back() {
+        let w = Duration::from_millis(400);
+        assert_eq!(rest_for(w, 1), w);
+        assert_eq!(rest_for(Duration::from_secs(9), 1), MOST_WORK);
+    }
+
+    #[test]
+    fn switched_off_nobody_rests() {
+        let _g = calm();
+        set_enabled(false);
+        let relaxed = relaxed_on(2, is_relaxed);
+        set_enabled(true);
+        assert!(!relaxed && relaxed_on(2, is_relaxed));
     }
 
     #[test]

@@ -1020,6 +1020,8 @@ pub struct RadioDesk {
     trouble: crate::air_trouble::AirTrouble,
     /// Auch zeigen, was WOA selbst behebt (Einstellung „Technische Meldungen“).
     pub show_technical: bool,
+    /// Neuerungen beim Laden, wie die Station sie gerade hat.
+    tuning: woa_radio::tuning::Tuning,
     /// Weggeklickte Hinweise (Kurztext, Detail), solange der Zustand anhält.
     dismissed: std::collections::BTreeSet<(String, String)>,
     streamd: woa_stream::watch::OwnStreamd,
@@ -2172,6 +2174,7 @@ impl RadioDesk {
             streamd_watch: woa_stream::watch::StreamdWatch::default(),
             trouble: crate::air_trouble::AirTrouble::default(),
             show_technical: false,
+            tuning: woa_radio::tuning::Tuning::default(),
             dismissed: std::collections::BTreeSet::new(),
             streamd: woa_stream::watch::OwnStreamd::default(),
             stream_watch: StreamWatch::default(),
@@ -2320,6 +2323,21 @@ impl RadioDesk {
         self.auto_rec.enabled = on;
     }
 
+    /// Neuerungen beim Laden ein- oder ausschalten (Einstellungen › Radio). Jeden Takt aufrufbar.
+    /// Jede Änderung steht im Protokoll, sonst ließen sich zwei Sendungen nicht vergleichen.
+    pub fn set_tuning(&mut self, t: woa_radio::tuning::Tuning) {
+        if t == self.tuning {
+            return;
+        }
+        for s in woa_radio::tuning::Switch::ALL {
+            if t.get(s) != self.tuning.get(s) {
+                tracing::info!(art = s.code(), wert = i64::from(t.get(s)), "option changed");
+            }
+        }
+        self.tuning = t;
+        self.with(move |c| c.set_tuning(t));
+    }
+
     /// Folgt der Sendung: Auch nach einem Neustart von WOA mitten in der Sendung hängt sich die
     /// Oberfläche wieder an (`reattach`), und der Mitschnitt läuft in einer neuen Datei weiter.
     fn tick_auto_record(&mut self) {
@@ -2392,8 +2410,10 @@ impl RadioDesk {
         let restart =
             self.feeder.is_some() && self.streamd_watch.step(linked, daemon, Instant::now());
         let online = status.map(|s| s.connected);
+        // Ein hängender Prozess nimmt noch eine Weile Daten an, meldet aber keinen Stand mehr.
+        let answers = linked && status.is_some();
         self.trouble
-            .step(self.feeder.is_some(), linked, online, Instant::now());
+            .step(self.feeder.is_some(), answers, online, Instant::now());
         // Im Notfall (Stille) geht die Notfall-Playlist raus; die schreibt woa-streamd selbst mit.
         // Ohne Sendeprozess ist nichts auf Sendung.
         let on_air = self.feeder.is_some()
@@ -4541,6 +4561,9 @@ impl RadioDesk {
             ("radio.voice.check_count", check as u64),
             ("radio.messages_visible", self.messages_peak as u64),
         ];
+        for s in woa_radio::tuning::Switch::ALL {
+            out.push((s.code(), u64::from(self.tuning.get(s))));
+        }
         let now = woa_stream::unix_now();
         if let Some(s) = self.stream_status.as_ref().filter(|s| s.is_running(now)) {
             out.push(("radio.emergency_playlist.len", u64::from(s.emergency_files)));
@@ -4589,8 +4612,9 @@ impl RadioDesk {
                 "Die Musik wird im Pult-Modus nicht abgesenkt.",
             ));
         }
-        let emergency = running && st.is_some_and(|s| s.emergency);
-        if self.silent_stream.alarm() && !emergency {
+        // Auch wenn deswegen die Notfall-Playlist läuft: Zu tun ist hier etwas am Regler.
+        let muted = self.silent_stream.alarm();
+        if muted {
             let source = if self.pult.is_some() {
                 "Pult-Eingang"
             } else {
@@ -4606,9 +4630,10 @@ impl RadioDesk {
         if let Some(s) = st.filter(|_| running) {
             if s.emergency {
                 let mut e = Notice::error("Notfall-Playlist", emergency_text(s));
+                // Der Titel läuft schon, nur kommt er nicht im Stream an (siehe oben).
                 // Fehlt die Leitung zum Sendeprozess, hilft kein Titel. WOA verbindet neu, und
                 // gelingt das nicht, steht unten „Sendung hängt“.
-                e.technical = self.feeder.as_ref().is_some_and(|f| !f.is_connected());
+                e.technical = muted || self.feeder.as_ref().is_some_and(|f| !f.is_connected());
                 n.push(e);
             }
             if let Some(p) = s.problem() {
@@ -9936,6 +9961,31 @@ mod input_watch_605 {
         assert!(shown[1].detail.contains("starte WOA neu"));
     }
 
+    /// Der Regler „Stream“ steht auf stumm, und deswegen läuft die Notfall-Playlist: Am Pult
+    /// steht der Regler, nicht „Starte einen Titel“, denn der läuft ja.
+    #[test]
+    fn a_muted_stream_names_the_fader_even_in_an_emergency() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        desk.stream_status = Some(StreamStatus {
+            connection: "verbunden".into(),
+            connected: true,
+            emergency: true,
+            updated_unix: woa_stream::unix_now(),
+            ..StreamStatus::default()
+        });
+        let titles = |d: &RadioDesk| -> Vec<String> {
+            d.desk_notices().into_iter().map(|n| n.title).collect()
+        };
+        assert_eq!(titles(&desk), ["Notfall-Playlist"]);
+        let t0 = Instant::now();
+        for s in [0, 6] {
+            desk.silent_stream
+                .step(true, 0.5, 0.0, t0 + Duration::from_secs(s));
+        }
+        assert_eq!(titles(&desk), ["Stream ohne Ton"]);
+    }
+
     #[test]
     fn a_dismissed_notice_stays_away_until_it_happens_again() {
         let dir = tempfile::tempdir().unwrap();
@@ -9990,6 +10040,35 @@ mod input_watch_605 {
             desk.state_metrics()
                 .contains(&("radio.messages_visible", 0))
         );
+    }
+
+    /// Der Stand der Schalter steht regelmäßig im Protokoll, eine Änderung sofort und einmal.
+    #[test]
+    fn loading_options_are_logged() {
+        use tracing_subscriber::layer::SubscriberExt;
+        use woa_radio::tuning::{Switch, Tuning};
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        for s in Switch::ALL {
+            assert!(desk.state_metrics().contains(&(s.code(), 1)), "{s:?}");
+        }
+        let (layer, cap) = woa_telemetry::capture_layer();
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            for _ in 0..3 {
+                desk.set_tuning(Tuning {
+                    spare_titles: false,
+                    ..Tuning::default()
+                });
+            }
+        });
+        let ev = cap.drain();
+        let arts: Vec<_> = ev.iter().map(|e| (e.art(), e.wert())).collect();
+        assert_eq!(arts, [(Switch::SpareTitles.code(), 0)]);
+        assert!(
+            desk.state_metrics()
+                .contains(&(Switch::SpareTitles.code(), 0))
+        );
+        desk.set_tuning(Tuning::default());
     }
 
     /// #642: `RadioDesk::open` läuft im Oberflächen-Thread und darf dort keine Carts und

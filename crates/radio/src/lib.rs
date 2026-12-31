@@ -43,6 +43,7 @@ pub mod routing;
 pub mod show;
 pub mod station;
 pub mod transition;
+pub mod tuning;
 pub mod voicetrack;
 pub mod warm;
 

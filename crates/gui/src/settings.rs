@@ -140,6 +140,8 @@ pub enum SettingId {
     AirLog,
     /// Lücken und Aussetzer am Pult zeigen, Vorgabe aus.
     TechNotices,
+    /// Neuerungen beim Laden, zum Vergleich abschaltbar.
+    Tuning(Switch),
     /// Zahlen und Anleitung für GEMA und GVL (#636), Vorgabe aus.
     Meldehilfe,
     // Party
@@ -221,6 +223,7 @@ impl Entry {
 
 use Area as A;
 use SettingId as S;
+use woa_radio::tuning::Switch;
 
 /// Alle Einstellungen, nach Bereich geordnet (die Reihenfolge entscheidet den ersten Treffer).
 pub const REGISTRY: &[Entry] = &[
@@ -496,6 +499,51 @@ pub const REGISTRY: &[Entry] = &[
         "technik meldungen hinweise warnungen lücken aussetzer stream fehler anzeigen protokoll log puffer",
     )
     .fields(&["technik_meldungen"]),
+    row(
+        S::Tuning(Switch::CartStock),
+        A::Radio,
+        "Laden und Rechenzeit",
+        "Alle Cart-Sätze in den Speicher laden",
+        "Nach dem Start nach und nach, soweit der Arbeitsspeicher reicht. Aus: nur der offene Satz",
+        "laden carts jingles sätze vorladen nachladen speicher arbeitsspeicher ram langsam schnell leistung",
+    )
+    .fields(&["laden"]),
+    row(
+        S::Tuning(Switch::SpareTitles),
+        A::Radio,
+        "Laden und Rechenzeit",
+        "Mehrere Titel im Voraus laden",
+        "Je nach freiem Arbeitsspeicher bis zu vier nach dem nächsten. Aus: nur der nächste",
+        "laden titel lieder songs vorladen voraus puffer speicher ram festplatte leistung",
+    )
+    .fields(&["laden"]),
+    row(
+        S::Tuning(Switch::Gentle),
+        A::Radio,
+        "Laden und Rechenzeit",
+        "Beim Laden Rücksicht auf die Sendung nehmen",
+        "Auf Rechnern mit zwei Kernen lädt WOA mit Pausen, solange niemand darauf wartet. Aus: immer mit voller Kraft",
+        "laden schonend pausen kerne prozessor cpu auslastung lücken aussetzer langsam schwach leistung",
+    )
+    .fields(&["laden"]),
+    row(
+        S::Tuning(Switch::ReuseMeasured),
+        A::Radio,
+        "Laden und Rechenzeit",
+        "Lautheit nur einmal messen",
+        "Schon gemessene Titel misst WOA beim Laden nicht noch einmal. Aus: bei jedem Laden",
+        "laden messen lautheit lufs lautstärke gesang auslastung prozessor leistung",
+    )
+    .fields(&["laden"]),
+    row(
+        S::Tuning(Switch::PromptAir),
+        A::Radio,
+        "Laden und Rechenzeit",
+        "Sendung bevorzugt behandeln",
+        "Der Weg zum Stream bekommt unter Windows Vorrang vor allem anderen in WOA. Gilt ab dem nächsten „Auf Sendung“",
+        "vorrang priorität stream sendung lücken aussetzer auslastung prozessor leistung",
+    )
+    .fields(&["laden"]),
     row(
         S::AirLog,
         A::Radio,

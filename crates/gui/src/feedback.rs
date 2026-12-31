@@ -122,6 +122,9 @@ pub struct GuiConfig {
     /// Vorgabe: aus, im Protokoll stehen sie immer.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub technik_meldungen: bool,
+    /// Neuerungen beim Laden, einzeln abschaltbar zum Vergleich. Vorgabe: alle an.
+    #[serde(skip_serializing_if = "woa_radio::tuning::Tuning::is_default")]
+    pub laden: woa_radio::tuning::Tuning,
 }
 
 fn is_full_volume(v: &f32) -> bool {
@@ -221,6 +224,7 @@ impl Default for GuiConfig {
             meldehilfe: false,
             auto_record: false,
             technik_meldungen: false,
+            laden: woa_radio::tuning::Tuning::default(),
         }
     }
 }
