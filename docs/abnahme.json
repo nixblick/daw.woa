@@ -1554,6 +1554,14 @@
       "tun": "Ohne Sendung auf den Hinweis „Notfall-Playlist ist leer“ neben „Auf Sendung“ klicken (ist sie nicht leer: Einstellungen › Notfall-Playlist › Öffnen). Aus dem Windows-Explorer zwei Titel und einen Ordner mit Unterordner hineinziehen, dazu einen Titel aus der Sende-Playlist und einen aus der Bibliothek. Einen Eintrag mit dem X entfernen. WOA neu starten. Danach auf Sendung gehen, WOA im Task-Manager beenden, eine Minute hören, WOA wieder starten.",
       "erwartet": "Alles Gezogene steht in der Liste und nicht zusätzlich in der Sende-Playlist. Unten stehen Titelzahl und Dauer, der Hinweis am Pult ist weg. Nach dem Neustart ist die Liste noch da. Ohne WOA läuft im Stream der erste Titel der Liste, nach dem Start kommt das Pult zurück.",
       "version": "0.43.0"
+    },
+    {
+      "id": "sendername-ohne-titel",
+      "ansicht": "Radio",
+      "titel": "Hörer sehen den Sendernamen, wenn kein Titel läuft",
+      "tun": "Auf Sendung einen Titel mit Namen spielen, dann stoppen und nur ins Mikrofon sprechen. Dabei die Hörer-Seite oder einen Player ansehen.",
+      "erwartet": "Nach dem Stoppen steht dort nach kurzer Zeit der Sendername statt des vorigen Titels.",
+      "version": "0.42.80"
     }
   ]
 }

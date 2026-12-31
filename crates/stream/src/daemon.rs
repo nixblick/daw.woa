@@ -357,6 +357,17 @@ impl Emergency {
     }
 }
 
+/// Hält die fertige Mischung unter der Decke des Sendebusses (-1 dBFS). Die Oberfläche begrenzt
+/// den Live-Ton schon; Titel der Notfall-Playlist kommen ungeregelt aus der Datei (#685).
+fn limit_mix(lim: &mut woa_dsp::dynamics::Limiter, l: &mut [f32], r: &mut [f32]) {
+    let c = lim.ceiling();
+    for (a, b) in l.iter_mut().zip(r.iter_mut()) {
+        let g = lim.gain(a.abs().max(b.abs()));
+        *a = (*a * g).clamp(-c, c);
+        *b = (*b * g).clamp(-c, c);
+    }
+}
+
 /// Titel der Sende-Playlist als Ersatz für eine leere Notfall-Playlist, beginnend nach `last`
 /// (dem zuletzt gesendeten Titel). Leer, wenn es keine lesbare Sendung gibt.
 pub fn files_from_show(data_dir: &Path, last: Option<&str>) -> Vec<PathBuf> {
@@ -522,6 +533,8 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     let clerk = Clerk::spawn(data_dir, cfg.air_log, disk.clone()).map_err(fail)?;
     let health = HealthWatch::spawn(disk);
     let mut levels = Levels::new(rate, Instant::now());
+    let mut limiter =
+        woa_dsp::dynamics::Limiter::new(woa_radio::dynamics::CEILING_DB, 0.08, rate as f32);
     let mut logged_play = false;
     tracing::info!(
         server = %cfg.label(),
@@ -626,15 +639,20 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             // Sendemix holen.
             let (live_ok, ui_title) = {
                 let mut ib = lock_timed(&inbox, &mut lock_wait);
+                // Was noch im Puffer wartet, ist noch nicht gesendet: erst danach zählt die Stille.
+                let wait = silence + Duration::from_millis(ib.live.millis(rate));
                 let live_ok = ib
                     .last_sound
-                    .map_or(started.elapsed() < silence, |t| t.elapsed() < silence);
+                    .map_or(started.elapsed() < silence, |t| t.elapsed() < wait);
                 let connected = ib.ui_connected;
                 ui_seen |= connected;
                 match (connected, ui_gone_since) {
                     (true, _) => ui_gone_since = None,
                     (false, None) => ui_gone_since = Some(Instant::now()),
                     (false, Some(_)) => {}
+                }
+                if !live_ok && gain_live <= 0.0 {
+                    ib.live.cut_to_start();
                 }
                 ib.live.pull(&mut ll, &mut lr, connected);
                 live_underruns = ib.live.underruns;
@@ -729,6 +747,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
                 ll[i] = ll[i] * g + el[i] * (1.0 - g);
                 lr[i] = lr[i] * g + er[i] * (1.0 - g);
             }
+            limit_mix(&mut limiter, &mut ll, &mut lr);
             levels.push(&ll, &lr);
             match enc.encode(&ll, &lr) {
                 Ok(bytes) => uplink.send(bytes),
@@ -740,7 +759,7 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
             round_blocks += 1;
 
             let title = if live_ok {
-                ui_title.unwrap_or_else(|| cfg.name.clone())
+                live_title(ui_title, &cfg.name)
             } else if stay_silent || emergency.title().is_empty() {
                 cfg.name.clone()
             } else {
@@ -1096,6 +1115,13 @@ fn serve(
     }
 }
 
+/// Titel für die Hörer. Kein Titel (Mikrofon, Cart ohne Namen) heißt Sendername: Einen leeren
+/// lehnt der Server ab, und die Hörer sähen weiter den vorigen (31.12.2026: 49 von 125).
+fn live_title(ui: Option<String>, name: &str) -> String {
+    ui.filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| name.to_string())
+}
+
 fn put_gap(s: &mut StreamStatus, count: u32, gap: Option<(Gap, Option<u64>)>) {
     s.gaps = count;
     if let Some((g, free_mb)) = gap {
@@ -1119,6 +1145,20 @@ fn catch_up(produced: u64, due: u64, max_behind: u64, block: u64) -> (u64, u64) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_send_mix_never_exceeds_the_ceiling() {
+        // Notfall-Titel kommen ungeregelt aus der Datei (Spitzen über 0 dBFS).
+        let mut lim =
+            woa_dsp::dynamics::Limiter::new(woa_radio::dynamics::CEILING_DB, 0.08, 44_100.0);
+        let mut l: Vec<f32> = (0..4410)
+            .map(|i| if i % 2 == 0 { 1.147 } else { -1.05 })
+            .collect();
+        let mut r = l.clone();
+        super::limit_mix(&mut lim, &mut l, &mut r);
+        let c = lim.ceiling();
+        assert!(l.iter().chain(&r).all(|x| x.abs() <= c + 1e-6));
+    }
+
     use super::*;
 
     #[test]
@@ -1330,5 +1370,12 @@ mod tests {
         assert_eq!(none.current(), None);
         none.fill(&mut l, &mut r);
         assert!(l.iter().all(|x| *x == 0.0));
+    }
+
+    #[test]
+    fn without_a_title_listeners_see_the_station() {
+        assert_eq!(live_title(Some("A - B".into()), "Sender"), "A - B");
+        assert_eq!(live_title(Some("  ".into()), "Sender"), "Sender");
+        assert_eq!(live_title(None, "Sender"), "Sender");
     }
 }

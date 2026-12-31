@@ -496,7 +496,7 @@ const FEED_BACKOFF_MAX: Duration = Duration::from_secs(2);
 /// So viel Sendemix hält der Feeder ohne Verbindung zurück und schickt ihn nach dem
 /// Wiederverbinden nach. Kürzer als der Jitter-Puffer von woa-streamd, dann geht ein kurzer
 /// Abriss ohne Lücke durch.
-const FEED_BACKLOG_SECONDS: f32 = 0.4;
+const FEED_BACKLOG_SECONDS: f32 = 1.2;
 
 /// So lange muss eine Verbindung halten, bis der Feeder sie als stabil wertet und die
 /// Wartezeit zurücksetzt. Bricht woa-streamd jede neue Verbindung sofort wieder ab, dreht der
@@ -564,7 +564,10 @@ impl Feeder {
         let n = Arc::clone(&reconnects);
         let thread = std::thread::Builder::new()
             .name("woa-stream-feeder".into())
-            .spawn(move || feed(consumer, rate, link, rx, c, n))
+            .spawn(move || {
+                woa_radio::process::prompt_thread();
+                feed(consumer, rate, link, rx, c, n);
+            })
             .map_err(|e| e.to_string())?;
         Ok(Self {
             tx,

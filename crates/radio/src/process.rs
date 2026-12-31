@@ -92,6 +92,30 @@ pub fn raise_priority() {
 #[cfg(not(windows))]
 pub fn raise_priority() {}
 
+/// Der laufende Thread braucht wenig, aber pünktlich: der Sendemix an den Sendeprozess. Auf zwei
+/// Kernen nahm ihm das Laden langer Titel sonst die Rechenzeit (31.12.2026). Umgekehrt den Ladern
+/// Vorrang zu nehmen geht nicht: Auf einem vollen Rechner kommen Carts dann sekundenlang nicht.
+#[cfg(windows)]
+pub fn prompt_thread() {
+    const THREAD_PRIORITY_ABOVE_NORMAL: i32 = 1;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+    }
+    // SAFETY: Pseudo-Handle des eigenen Threads, sonst nur eine Zahl.
+    if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) } == 0 {
+        tracing::warn!(
+            art = "radio.process.priority_failed",
+            error = %std::io::Error::last_os_error(),
+            "thread priority not set"
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn prompt_thread() {}
+
 /// Zahl der Kerne (mit Hyper-Threading), mindestens 1.
 pub fn cores() -> u64 {
     std::thread::available_parallelism().map_or(1, |n| n.get() as u64)
