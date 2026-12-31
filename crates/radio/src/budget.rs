@@ -20,8 +20,9 @@ impl Budget {
         cart_bytes: 768 << 20,
         spare_titles: 0,
     };
-    /// Rund drei Stunden Ton.
-    const CART_MOST: usize = 4 << 30;
+    /// Rund sechs Stunden Ton, fünf Sätze voller Titel. In einer langen Sendung mit 206 Wechseln des
+    /// Cart-Satzes lud WOA sonst dieselben Carts immer wieder (31.12.2026: 1278-mal gelesen).
+    const CART_MOST: usize = 8 << 30;
 
     /// `free_mb`: freier Speicher (`None`: unbekannt), `held`: was der Cart-Zwischenspeicher
     /// davon schon belegt. Es zählt mit, sonst schrumpfte die Grenze, sobald er sich füllt.
@@ -60,7 +61,7 @@ mod tests {
         let b = Budget::for_free_mb(Some(8_192), 0);
         assert_eq!((b.cart_bytes, b.spare_titles), (2 << 30, 2));
         let b = Budget::for_free_mb(Some(200_000), 0);
-        assert_eq!((b.cart_bytes, b.spare_titles), (4 << 30, 4));
+        assert_eq!((b.cart_bytes, b.spare_titles), (8 << 30, 4));
     }
 
     /// Füllt sich der Zwischenspeicher, bleibt die Grenze stehen.

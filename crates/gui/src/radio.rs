@@ -1020,6 +1020,8 @@ pub struct RadioDesk {
     trouble: crate::air_trouble::AirTrouble,
     /// Auch zeigen, was WOA selbst behebt (Einstellung „Technische Meldungen“).
     pub show_technical: bool,
+    /// Weggeklickte Hinweise (Kurztext, Detail), solange der Zustand anhält.
+    dismissed: std::collections::BTreeSet<(String, String)>,
     streamd: woa_stream::watch::OwnStreamd,
     /// Meldet gewachsene Zähler von woa-streamd ins Log (#651).
     stream_watch: StreamWatch,
@@ -2170,6 +2172,7 @@ impl RadioDesk {
             streamd_watch: woa_stream::watch::StreamdWatch::default(),
             trouble: crate::air_trouble::AirTrouble::default(),
             show_technical: false,
+            dismissed: std::collections::BTreeSet::new(),
             streamd: woa_stream::watch::OwnStreamd::default(),
             stream_watch: StreamWatch::default(),
             sent_title: String::new(),
@@ -4492,10 +4495,12 @@ impl RadioDesk {
         // Meldungszeile am Fuß (StatusLine, Fassung 8) statt roter Fließtexte.
         let notices = self.desk_notices();
         let act = crate::widgets::status_line::status_line(ui, &notices, &mut self.notices_open);
-        if let Some(i) = act.dismissed
-            && notices.get(i).is_some_and(|n| n.title == SAVE_NOTICE)
-        {
-            self.save_error = None;
+        if let Some(n) = act.dismissed.and_then(|i| notices.get(i)) {
+            if n.title == SAVE_NOTICE {
+                self.save_error = None;
+            } else {
+                self.dismissed.insert((n.title.clone(), n.detail.clone()));
+            }
         }
     }
 
@@ -4507,8 +4512,11 @@ impl RadioDesk {
 
     /// Neu erschienene Zeilen der Meldungszeile ins Log, je Erscheinen einmal.
     fn log_new_notices(&mut self) {
-        let now: std::collections::BTreeSet<&'static str> = self
-            .notices()
+        let notices = self.notices();
+        // Vorbei: Tritt es später wieder auf, steht es wieder da.
+        self.dismissed
+            .retain(|(t, d)| notices.iter().any(|n| n.title == *t && n.detail == *d));
+        let now: std::collections::BTreeSet<&'static str> = notices
             .iter()
             .map(|n| notice_code(&n.title, n.error))
             .collect();
@@ -4545,6 +4553,15 @@ impl RadioDesk {
     fn desk_notices(&self) -> Vec<crate::widgets::status_line::Notice> {
         let mut n = self.notices();
         n.retain(|n| !n.technical || self.show_technical);
+        // Fehlt ein Gerät, das heute niemand braucht, steht das sonst acht Stunden da.
+        for n in &mut n {
+            n.dismiss |= matches!(n.title.as_str(), "Telefon" | "Ausgang");
+        }
+        n.retain(|n| {
+            !self
+                .dismissed
+                .contains(&(n.title.clone(), n.detail.clone()))
+        });
         n
     }
 
@@ -9917,6 +9934,23 @@ mod input_watch_605 {
         assert_eq!(titles(shown.clone()), ["Stream", STUCK_NOTICE]);
         assert!(shown[0].detail.contains("Internet"), "{}", shown[0].detail);
         assert!(shown[1].detail.contains("starte WOA neu"));
+    }
+
+    #[test]
+    fn a_dismissed_notice_stays_away_until_it_happens_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desk = RadioDesk::headless(dir.path());
+        desk.phone_error = Some("Gerät fehlt".into());
+        let shown = desk.desk_notices();
+        assert!(shown.len() == 1 && shown[0].dismiss);
+        desk.dismissed
+            .insert((shown[0].title.clone(), shown[0].detail.clone()));
+        desk.log_new_notices();
+        assert!(desk.desk_notices().is_empty());
+        desk.phone_error = None;
+        desk.log_new_notices();
+        desk.phone_error = Some("Gerät fehlt".into());
+        assert_eq!(desk.desk_notices().len(), 1, "neuer Ausfall");
     }
 
     /// #647: Banner und Meldungszeile gehen als Code raus, der Zustand als Zahlen.

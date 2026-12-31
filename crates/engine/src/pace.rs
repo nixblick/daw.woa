@@ -10,7 +10,7 @@
 
 use std::cell::Cell;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Bis zu so vielen Kernen lohnt sich die Rücksicht. Darüber bleibt immer einer frei.
@@ -30,6 +30,9 @@ thread_local! {
 /// Bis wann jemand wartet, in ms seit [`now_ms`] begann.
 static HURRY_UNTIL: AtomicU64 = AtomicU64::new(0);
 
+/// So viele Threads laden gerade mit Rücksicht. Sie teilen sich den halben Kern.
+static ACTIVE: AtomicU32 = AtomicU32::new(0);
+
 fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -46,12 +49,14 @@ fn relaxed_on<T>(cores: usize, f: impl FnOnce() -> T) -> T {
     struct Back(Option<Instant>);
     impl Drop for Back {
         fn drop(&mut self) {
+            ACTIVE.fetch_sub(1, Ordering::Relaxed);
             SINCE.with(|s| s.set(self.0));
         }
     }
     if cores > FEW_CORES {
         return f();
     }
+    ACTIVE.fetch_add(1, Ordering::Relaxed);
     let _back = Back(SINCE.with(|s| s.replace(Some(Instant::now()))));
     f()
 }
@@ -66,8 +71,13 @@ pub fn is_relaxed() -> bool {
     SINCE.with(Cell::get).is_some() && now_ms() >= HURRY_UNTIL.load(Ordering::Relaxed)
 }
 
-/// Kleine Arbeitseinheit fertig: Zeit für eine Pause? Sie dauert so lange wie die Arbeit davor,
-/// der Thread belegt also höchstens einen halben Kern. Nimmt ihm schon ein anderer Prozess die
+/// Pause nach `worked` bei `threads` schonenden Threads: Zusammen belegen sie einen halben Kern.
+fn rest_for(worked: Duration, threads: u32) -> Duration {
+    (worked.min(LONGEST_REST) * (2 * threads.clamp(1, 8) - 1)).max(Duration::from_millis(1))
+}
+
+/// Kleine Arbeitseinheit fertig: Zeit für eine Pause? Allein dauert sie so lange wie die Arbeit
+/// davor, der Thread belegt also höchstens einen halben Kern. Nimmt ihm schon ein anderer Prozess die
 /// Rechenzeit, zählt das mit, und die Pause wird länger. Kostet sonst fast nichts.
 pub fn step() {
     let Some(since) = SINCE.with(Cell::get) else {
@@ -77,8 +87,12 @@ pub fn step() {
     if worked < WORK {
         return;
     }
-    if is_relaxed() {
-        std::thread::sleep(worked.min(LONGEST_REST));
+    let mut rest = rest_for(worked, ACTIVE.load(Ordering::Relaxed));
+    // In Stücken: Wartet plötzlich jemand, geht es gleich weiter.
+    while !rest.is_zero() && is_relaxed() {
+        let nap = rest.min(LONGEST_REST);
+        std::thread::sleep(nap);
+        rest -= nap;
     }
     SINCE.with(|s| s.set(Some(Instant::now())));
 }
@@ -114,6 +128,16 @@ mod tests {
         // 4 × 25 ms Arbeit und mindestens ebenso viel Pause.
         assert!(relaxed_on(2, || work(4)) >= Duration::from_millis(200));
         assert!(!relaxed_on(8, is_relaxed), "viele Kerne: keine Rücksicht");
+    }
+
+    #[test]
+    fn several_loaders_share_half_a_core() {
+        let w = Duration::from_millis(20);
+        for n in [1u32, 2, 3] {
+            // Anteil eines Threads mal Zahl der Threads.
+            let busy = f64::from(n) * w.as_secs_f64() / (w + rest_for(w, n)).as_secs_f64();
+            assert!((busy - 0.5).abs() < 1e-9, "{n} Threads: {busy}");
+        }
     }
 
     #[test]

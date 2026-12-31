@@ -2,6 +2,7 @@
 //! Oberfläche gerade nicht zeichnet (Fenster minimiert). Die Oberfläche schickt Aufträge
 //! als Closures und liest einen Schnappschuss ([`View`]).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::audio::{Measured, Stereo, measure_file};
 use crate::control::Controller;
-use crate::show::RadioShow;
+use crate::show::{PlaylistEntry, RadioShow};
 use crate::{CARTS, mixer::NONE};
 
 /// Takt des Control-Threads.
@@ -55,6 +56,24 @@ impl MessageLog {
 }
 
 type Job = Box<dyn FnOnce(&mut Controller) + Send>;
+
+/// Auftrag an den Mess-Thread.
+enum MeasureJob {
+    /// Gerade hinzugefügt: auf jeden Fall messen.
+    New(PathBuf),
+    /// Beim Laden oder Umschalten einer Playlist: nur, falls nötig ([`needs_measuring`]).
+    IfMissing(Box<PlaylistEntry>),
+}
+
+/// Fehlt dem Titel eine gültige Messung? Fragt nach dem Stand der Datei, wartet also vielleicht auf
+/// die Platte. `unreadable`: Dateien, die in genau diesem Stand schon nicht lesbar waren. Sie
+/// werden erst nach einer Änderung wieder versucht.
+fn needs_measuring(e: &PlaylistEntry, unreadable: &HashMap<PathBuf, Option<String>>) -> bool {
+    !e.is_measured()
+        && unreadable
+            .get(&e.path)
+            .is_none_or(|old| *old != crate::audio::file_stamp(&e.path))
+}
 
 enum Msg {
     /// Befehl samt Zeitpunkt des Absendens (Wartezeit fürs Log, #595).
@@ -272,7 +291,7 @@ pub struct Station {
     rate: u32,
     measuring: Arc<AtomicUsize>,
     /// Warteschlange des einen Mess-Threads (siehe [`Self::measure`]).
-    measure_tx: Mutex<Option<Sender<PathBuf>>>,
+    measure_tx: Mutex<Option<Sender<MeasureJob>>>,
 }
 
 impl Station {
@@ -345,53 +364,69 @@ impl Station {
         self.with(move |c| {
             c.add(&paths, None);
         });
-        self.measure(todo);
+        self.measure(todo.into_iter().map(MeasureJob::New));
     }
 
     /// Misst im Hintergrund alle Titel, die noch keine (gültige) Messung haben.
     pub fn measure_missing(&self, show: &RadioShow) {
-        let todo: Vec<PathBuf> = show
-            .playlist
-            .iter()
-            .filter(|e| !e.is_measured())
-            .map(|e| e.path.clone())
-            .collect();
-        self.measure(todo);
+        // Ob eine Messung noch gilt, prüft der Mess-Thread: Hier ruft die Oberfläche auf, und bei
+        // vielen Titeln auf einer trägen Platte stünde sonst das Fenster.
+        self.measure(
+            show.playlist
+                .iter()
+                .cloned()
+                .map(|e| MeasureJob::IfMissing(Box::new(e))),
+        );
     }
 
     /// Misst nacheinander in einem einzigen Hintergrund-Thread. Früher bekam jede Datei einen
     /// eigenen Thread; elf Titel auf einmal dekodierten dann elf Threads parallel und ließen
     /// auf einem schwachen Notebook der Oberfläche keine CPU mehr (Hänger beim Hinzufügen).
-    fn measure(&self, paths: Vec<PathBuf>) {
-        if paths.is_empty() {
-            return;
-        }
+    fn measure(&self, jobs: impl Iterator<Item = MeasureJob>) {
         let Ok(mut guard) = self.measure_tx.lock() else {
             return;
         };
-        for p in paths {
-            self.measuring.fetch_add(1, Ordering::Relaxed);
-            let p = match guard.as_ref() {
-                Some(q) => match q.send(p) {
+        for job in jobs {
+            let new = matches!(job, MeasureJob::New(_));
+            if new {
+                self.measuring.fetch_add(1, Ordering::Relaxed);
+            }
+            let job = match guard.as_ref() {
+                Some(q) => match q.send(job) {
                     Ok(()) => continue,
                     Err(e) => e.0,
                 },
-                None => p,
+                None => job,
             };
             // Kein Mess-Thread (noch keiner oder beendet): einen starten.
-            let (qtx, qrx) = channel::<PathBuf>();
-            let _ = qtx.send(p);
+            let (qtx, qrx) = channel::<MeasureJob>();
+            let _ = qtx.send(job);
             let (tx, rate) = (self.tx.clone(), self.rate);
+            let measuring = Arc::clone(&self.measuring);
             let spawned = std::thread::Builder::new()
                 .name("woa-radio-measure".into())
                 .spawn(move || {
-                    for p in qrx {
+                    let mut unreadable = HashMap::new();
+                    for job in qrx {
+                        let p = match job {
+                            MeasureJob::New(p) => p,
+                            MeasureJob::IfMissing(e) if needs_measuring(&e, &unreadable) => {
+                                measuring.fetch_add(1, Ordering::Relaxed);
+                                e.path
+                            }
+                            MeasureJob::IfMissing(_) => continue,
+                        };
                         // Kurz Luft lassen: Beim Start misst WOA viele Titel nacheinander, und
                         // das Fenster soll dabei flüssig bleiben (Review 22.12.2026).
                         std::thread::sleep(std::time::Duration::from_millis(100));
                         let r = woa_engine::pace::relaxed(|| {
                             crate::preload::guarded(|| measure_file(&p, rate))
                         });
+                        if r.is_err() {
+                            unreadable.insert(p.clone(), crate::audio::file_stamp(&p));
+                        } else {
+                            unreadable.remove(&p);
+                        }
                         if tx.send(Msg::Measured(p, r)).is_err() {
                             return;
                         }
@@ -400,7 +435,9 @@ impl Station {
             match spawned {
                 Ok(_) => *guard = Some(qtx),
                 Err(e) => {
-                    self.measuring.fetch_sub(1, Ordering::Relaxed);
+                    if new {
+                        self.measuring.fetch_sub(1, Ordering::Relaxed);
+                    }
                     tracing::warn!(art = "radio.measure_thread_failed", error = %e, "measure thread failed");
                 }
             }
@@ -756,6 +793,27 @@ fn run(
         }
         messages.expire(Instant::now());
         std::thread::sleep(TICK);
+    }
+}
+
+#[cfg(test)]
+mod measure_tests {
+    use super::*;
+
+    /// Eine kaputte Datei wird nicht bei jedem Umschalten der Playlist neu gelesen, eine
+    /// ausgetauschte schon.
+    #[test]
+    fn an_unreadable_file_is_tried_again_only_after_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("kaputt.mp3");
+        std::fs::write(&p, b"kein mp3").unwrap();
+        let e = PlaylistEntry::new(p.clone());
+        let mut bad = HashMap::new();
+        assert!(needs_measuring(&e, &bad));
+        bad.insert(p.clone(), crate::audio::file_stamp(&p));
+        assert!(!needs_measuring(&e, &bad));
+        std::fs::write(&p, b"eine andere Datei").unwrap();
+        assert!(needs_measuring(&e, &bad));
     }
 }
 
