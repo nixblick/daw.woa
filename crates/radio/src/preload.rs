@@ -171,12 +171,14 @@ impl Preloader {
         Poll::Pending
     }
 
-    /// Platz für `capacity` Dateien; was darüber liegt, fällt heraus, Ältestes zuerst.
-    pub(crate) fn set_capacity(&mut self, capacity: usize) {
+    /// Platz für `capacity` Dateien; was darüber liegt, fällt heraus, Ältestes zuerst und `keep`
+    /// zuletzt.
+    pub(crate) fn set_capacity(&mut self, capacity: usize, keep: &[PathBuf]) {
         self.capacity = capacity.max(1);
         if let Ok(mut c) = self.cache.lock() {
             while c.order.len() > self.capacity {
-                let old = c.order.remove(0);
+                let k = c.order.iter().position(|p| !keep.contains(p));
+                let old = c.order.remove(k.unwrap_or(0));
                 c.slots.remove(&old);
             }
         }
@@ -206,10 +208,13 @@ impl Preloader {
 
     /// Wie [`Self::request`]. `known`: Messung dieses Titels; gilt sie noch, wird nur gelesen.
     pub fn request_measured(&mut self, path: &Path, known: Option<Known>) {
-        if let (Some(m), Ok(mut c)) = (known, self.cache.lock())
+        if let Ok(mut c) = self.cache.lock()
             && !c.slots.contains_key(path)
         {
-            c.known.insert(path.to_path_buf(), m);
+            match known {
+                Some(m) => c.known.insert(path.to_path_buf(), m),
+                None => c.known.remove(path),
+            };
         }
         self.request(path);
     }
@@ -570,6 +575,12 @@ mod tests {
         assert_eq!((m.lufs, m.vocal), (Some(-77.0), Some(1.5)));
         assert!(m.auto_cues.start() > 0.5, "{:?}", m.auto_cues);
         // Ohne bekannte Werte misst er wie bisher, auch direkt danach.
+        assert_eq!(wait(&mut p, &path), Poll::Ready);
+        assert_ne!(p.take(&path).unwrap().measured.lufs, Some(-77.0));
+        // Ein Rest von vorhin zählt nicht, wenn neu gemessen werden soll.
+        let rest = stamped(&file_stamp(&path).unwrap()).unwrap();
+        p.cache.lock().unwrap().known.insert(path.clone(), rest);
+        p.request_measured(&path, None);
         assert_eq!(wait(&mut p, &path), Poll::Ready);
         assert_ne!(p.take(&path).unwrap().measured.lufs, Some(-77.0));
         // Die Datei wurde seit der Messung ersetzt: neu messen.

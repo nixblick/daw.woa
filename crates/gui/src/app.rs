@@ -1443,6 +1443,7 @@ impl WoaApp {
         if self.radio.is_none() {
             let _action = woa_telemetry::action("Sendemixer öffnen");
             let path = self.data_dir.join(woa_radio::RADIO_FILE);
+            self.config.laden.apply_globals();
             self.radio = Some(RadioDesk::open(
                 path,
                 self.data_dir.clone(),

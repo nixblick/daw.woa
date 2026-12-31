@@ -72,6 +72,13 @@ impl Tuning {
         *self == Self::default()
     }
 
+    /// Schaltet, was für das ganze Programm gilt. Sofort und vor dem Öffnen des Pults, denn dort
+    /// beginnen schon das Messen und, nach einem Neustart mitten in der Sendung, der Stream.
+    pub fn apply_globals(&self) {
+        woa_engine::pace::set_enabled(self.gentle);
+        crate::process::set_prompt(self.prompt_air);
+    }
+
     pub fn get(&self, s: Switch) -> bool {
         let mut copy = *self;
         *copy.get_mut(s)

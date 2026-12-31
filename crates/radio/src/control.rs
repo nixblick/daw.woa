@@ -562,7 +562,7 @@ impl Controller {
                 !self
                     .cart_inflight
                     .iter()
-                    .any(|(s, p)| *s == a.slot && *p == a.path)
+                    .any(|(s, p)| (*s == a.slot || *s == STOCK) && *p == a.path)
             })
             .cloned()?;
         self.cart_inflight.push((a.slot, a.path.clone()));
@@ -680,6 +680,20 @@ impl Controller {
         }
     }
 
+    /// Platz, der auf diese Datei wartet, ein gedrückter zuerst.
+    fn slot_waiting_for(&self, path: &Path) -> Option<usize> {
+        let armed = self.cart_armed.iter().find(|a| a.path == path);
+        armed.map(|a| a.slot).or_else(|| {
+            self.unloaded.iter().find_map(|u| match u {
+                Unloaded::Cart(i) => {
+                    let c = self.show.carts.get(*i)?.as_ref()?;
+                    (c.path == path).then_some(*i)
+                }
+                _ => None,
+            })
+        })
+    }
+
     /// Ergebnis eines Hintergrund-Ladens: einsetzen, wenn der Platz noch darauf wartet.
     pub fn cart_decoded(
         &mut self,
@@ -689,10 +703,16 @@ impl Controller {
     ) {
         self.cart_inflight
             .retain(|(s, p)| !(*s == slot && p == path));
-        if slot == STOCK {
-            self.stock_decoded(path, r);
-            return;
-        }
+        let slot = if slot == STOCK {
+            // Inzwischen gedrückt, oder sein Satz ist offen: gleich dorthin.
+            let Some(waiting) = self.slot_waiting_for(path) else {
+                self.stock_decoded(path, r);
+                return;
+            };
+            waiting
+        } else {
+            slot
+        };
         let wanted = self.unloaded.contains(&Unloaded::Cart(slot))
             && self
                 .show
@@ -704,6 +724,8 @@ impl Controller {
             Ok((s, vocal)) => {
                 let buf = Shared::new(&self.collector.handle(), s);
                 self.cart_cache.put(path, buf.clone(), vocal);
+                // Lesbar (geworden): darf wieder auf Vorrat.
+                self.stock_skip.remove(path);
                 if wanted {
                     self.unloaded.retain(|u| *u != Unloaded::Cart(slot));
                     self.cart_vocal[slot] = vocal;
@@ -3364,11 +3386,11 @@ impl Controller {
         self.set_budget(Budget::for_free_mb(free, self.cart_cache.bytes()));
     }
 
-    /// Schaltet Neuerungen beim Laden aus oder ein ([`crate::tuning`]).
+    /// Schaltet Neuerungen beim Laden aus oder ein. Was für das ganze Programm gilt, schaltet
+    /// [`Tuning::apply_globals`].
     pub fn set_tuning(&mut self, t: Tuning) {
         self.tuning = t;
-        woa_engine::pace::set_enabled(t.gentle);
-        crate::process::set_prompt(t.prompt_air);
+        self.stock_skip.clear();
         self.set_budget(self.budget);
         // Eingeschaltet: gleich nachsehen, was der Rechner hergibt.
         self.budget_at = None;
@@ -3384,8 +3406,16 @@ impl Controller {
         self.cart_cache.set_limit(b.cart_bytes);
         if b.spare_titles != self.budget.spare_titles {
             tracing::info!(spare_titles = b.spare_titles, "titles kept in reserve");
+            // Weniger Platz: Der nächste Titel und der Cue bleiben, der Vorrat dahinter geht.
+            let keep: Vec<PathBuf> = self
+                .show
+                .playlist
+                .iter()
+                .filter(|e| self.preload_key.contains(&e.uid))
+                .map(|e| e.path.clone())
+                .collect();
             self.preload
-                .set_capacity(crate::preload::MAX_READY + b.spare_titles);
+                .set_capacity(crate::preload::MAX_READY + b.spare_titles, &keep);
         }
         self.budget = b;
     }
@@ -4778,6 +4808,30 @@ mod cart_cache_tests {
         assert!(c.carts[1].is_none() && c.unloaded.contains(&Unloaded::Cart(1)));
         c.stock_rests = None;
         assert_eq!(c.take_stock_job(), None, "der offene Satz geht vor");
+    }
+
+    /// Ein Cart lädt gerade auf Vorrat, da öffnet der Moderator seinen Satz und drückt es: Es
+    /// wird kein zweites Mal gelesen und startet, sobald es da ist.
+    #[test]
+    fn a_cart_from_stock_goes_straight_to_the_waiting_key() {
+        let mut show = crate::RadioShow::default();
+        show.cart_sets[1].carts = vec![Some(CartEntry::new("a"))];
+        let (mut c, _m) = Controller::new_deferred(show, 48_000);
+        c.set_background_loading(true);
+        c.budget.cart_bytes += 4 << 20;
+        c.cart_cache.set_limit(c.budget.cart_bytes);
+        let (slot, p) = c.take_stock_job().unwrap();
+        c.select_cart_set(1).unwrap();
+        c.trigger_cart(0);
+        assert!(c.cart_armed(0));
+        assert_eq!(c.take_urgent_cart_job(), None, "lädt schon");
+        let s = Stereo {
+            left: vec![0.1; 4_800],
+            right: vec![0.1; 4_800],
+        };
+        c.cart_decoded(slot, &p, Ok((s, None)));
+        assert!(c.carts[0].is_some() && !c.cart_loading(0) && !c.cart_armed(0));
+        assert_eq!(c.take_cart_job(), None);
     }
 
     /// Schrumpft die Grenze, weil der Rechner knapp wird, fällt das am längsten Ungenutzte heraus.

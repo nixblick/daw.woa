@@ -138,5 +138,6 @@ mod tests {
         // Knapp geworden: Der Vorrat geht zurück, der nächste Titel bleibt.
         c.set_budget(Budget::SMALL);
         assert!((0..7).filter(|&i| c.is_preloaded(i)).count() <= crate::preload::MAX_READY);
+        assert!(c.is_preloaded(1), "der nächste Titel");
     }
 }

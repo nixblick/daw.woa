@@ -959,6 +959,8 @@ pub struct RadioDesk {
     mic_lost: bool,
     /// Stiller Sendeweg (#400): hörbare Ausgänge, aber stummer Stream.
     silent_stream: SilentStream,
+    /// Dasselbe ohne das Vorhören: Sicher läuft auch auf dem Sendeausgang etwas.
+    silent_air: SilentStream,
     /// Pegel des Vorhör-Ausgangs (PFL), fällt langsam ab; für das MCP-Werkzeug `output_levels`.
     pfl_level: f32,
     /// LED-Meter neben den Fadern und Master (#216).
@@ -2138,6 +2140,7 @@ impl RadioDesk {
             mic_silence: Default::default(),
             mic_lost: false,
             silent_stream: SilentStream::default(),
+            silent_air: SilentStream::default(),
             pfl_level: 0.0,
             meters: Default::default(),
             out_meters: Default::default(),
@@ -2335,6 +2338,7 @@ impl RadioDesk {
             }
         }
         self.tuning = t;
+        t.apply_globals();
         self.with(move |c| c.set_tuning(t));
     }
 
@@ -2541,6 +2545,12 @@ impl RadioDesk {
         let alarm = self.silent_stream.step(
             self.feeder.is_some(),
             self.out_meters[0].level.max(self.pfl_level),
+            self.out_meters[1].level,
+            Instant::now(),
+        );
+        self.silent_air.step(
+            self.feeder.is_some(),
+            self.out_meters[0].level,
             self.out_meters[1].level,
             Instant::now(),
         );
@@ -4612,8 +4622,14 @@ impl RadioDesk {
                 "Die Musik wird im Pult-Modus nicht abgesenkt.",
             ));
         }
-        // Auch wenn deswegen die Notfall-Playlist läuft: Zu tun ist hier etwas am Regler.
-        let muted = self.silent_stream.alarm();
+        // Auch wenn deswegen die Notfall-Playlist läuft: Zu tun ist hier etwas am Regler. Hört er
+        // in einer Pause nur im Kopfhörer vor, fehlt dagegen wirklich ein Titel.
+        let emergency = running && st.is_some_and(|s| s.emergency);
+        let muted = if emergency {
+            self.silent_air.alarm()
+        } else {
+            self.silent_stream.alarm()
+        };
         if muted {
             let source = if self.pult.is_some() {
                 "Pult-Eingang"
@@ -9981,6 +9997,11 @@ mod input_watch_605 {
         let t0 = Instant::now();
         for s in [0, 6] {
             desk.silent_stream
+                .step(true, 0.5, 0.0, t0 + Duration::from_secs(s));
+        }
+        assert_eq!(titles(&desk), ["Notfall-Playlist"], "nur im Kopfhörer");
+        for s in [0, 6] {
+            desk.silent_air
                 .step(true, 0.5, 0.0, t0 + Duration::from_secs(s));
         }
         assert_eq!(titles(&desk), ["Stream ohne Ton"]);
