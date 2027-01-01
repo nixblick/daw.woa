@@ -3,7 +3,7 @@
 //! als Closures und liest einen Schnappschuss ([`View`]).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
@@ -517,6 +517,16 @@ fn deck_view(c: &Controller, k: usize) -> DeckView {
     }
 }
 
+/// Liest ein Cart für [`Controller::cart_decoded`]. Eine kaputte Datei ergibt einen Fehler, keinen
+/// Absturz.
+pub fn decode_cart(path: &Path, rate: u32) -> Result<(Stereo, Option<f64>), String> {
+    crate::preload::guarded(|| {
+        let s = crate::audio::load_stereo(path, rate)?;
+        let v = crate::control::cart_vocal_start(&s, rate);
+        Ok((s, v))
+    })
+}
+
 /// Startet den Thread, der Carts nacheinander dekodiert (#655): eine 30-Minuten-Datei hält so
 /// nur ihn an, nicht das Pult. `None`, wenn kein Thread startet; dann lädt der Control-Thread.
 fn cart_loader(tx: Sender<Msg>, rate: u32) -> Option<Sender<(usize, PathBuf)>> {
@@ -526,11 +536,7 @@ fn cart_loader(tx: Sender<Msg>, rate: u32) -> Option<Sender<(usize, PathBuf)>> {
         .spawn(move || {
             for (slot, p) in qrx {
                 let sent = woa_engine::pace::relaxed(|| {
-                    let r = crate::preload::guarded(|| {
-                        let s = crate::audio::load_stereo(&p, rate)?;
-                        let v = crate::control::cart_vocal_start(&s, rate);
-                        Ok((s, v))
-                    });
+                    let r = decode_cart(&p, rate);
                     let sent = tx.send(Msg::CartDecoded(slot, p, r)).is_ok();
                     // Erst abliefern, dann ruhen.
                     woa_engine::pace::step();

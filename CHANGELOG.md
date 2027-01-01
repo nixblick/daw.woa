@@ -13,7 +13,7 @@ Noch nicht veröffentlicht. Umbau nach der überlasteten Probesendung (#681): WO
 - **Neuerungen einzeln abschaltbar:** Unter Einstellungen › Radio › „Laden und Rechenzeit“ stehen fünf Schalter, alle ab Werk an: alle Cart-Sätze laden, mehrere Titel im Voraus laden, beim Laden Rücksicht nehmen, Lautheit nur einmal messen, Sendung bevorzugt behandeln. So lässt sich im Betrieb vergleichen, was hilft. Der Stand der Schalter steht im Protokoll.
 - **Suche in den Einstellungen:** Mehrere Wörter finden jetzt auch dann etwas, wenn sie dort mit Bindestrich oder in anderer Reihenfolge stehen („notfall playlist“).
 - **Genauere Messwerte** (nur mit Zustimmung, nur Codes und Zahlen): Rechenzeit des Sendeprozesses zu jeder Pause im Stream, langsame Schreibvorgänge des Mitschnitts.
-- **Für Entwickler:** `broadcast-test --record` lässt im Dauertest den Mitschnitt mitlaufen und prüft seine Länge. `scripts/schnelltest.sh` testet auf Rechnern mit wenig Kernen deutlich schneller.
+- **Für Entwickler:** `broadcast-test --record` lässt im Dauertest den Mitschnitt mitlaufen und prüft seine Länge. Sind Carts belegt, lädt der Dauertest alle Sätze und startet jede Minute einen Cart aus einem anderen Satz. `scripts/schnelltest.sh` testet auf Rechnern mit wenig Kernen deutlich schneller.
 
 ## 0.42.80 — 2026-12-31
 
