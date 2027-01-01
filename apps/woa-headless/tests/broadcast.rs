@@ -130,6 +130,7 @@ fn broadcast_test_survives_ui_crash_against_icecast() {
             "5",
             "--protocol",
             "icecast",
+            "--record",
         ])
         .args(["--port", &port.to_string()])
         .arg("--pass-file")
@@ -176,6 +177,8 @@ fn broadcast_test_survives_ui_crash_against_icecast() {
     assert_eq!(r["reconnects"], 0, "{r}");
     assert_eq!(r["stream_dropped"], 0, "{r}");
     assert!(r["seconds_run"].as_f64().unwrap() >= 13.0, "{r}");
+    // Der Mitschnitt der zweiten Oberfläche ist ganz da, der ersten bis zum letzten Schreiben.
+    assert!(r["recorded_seconds"].as_f64().unwrap() >= 5.0, "{r}");
     assert_eq!(seen.logins.load(Ordering::Relaxed), 1);
     // 14 s MP3 mit 128 kbit/s sind gut 200 kB.
     let bytes = seen.bytes.load(Ordering::Relaxed);
@@ -275,7 +278,7 @@ fn broadcast_test_does_not_count_measuring_as_missing_takeover() {
     let json = serde_json::json!({
         "version": 1,
         "crossfade_seconds": 1.0,
-        "playlist": vec![serde_json::json!({ "path": long }); 25],
+        "playlist": vec![serde_json::json!({ "path": long }); 45],
     });
     std::fs::write(&radio, json.to_string()).unwrap();
     let (r, stderr) = run_with_limit(tmp.path(), &radio, "2");

@@ -5,6 +5,7 @@
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use woa_radio::mixer::DECK_PLAYING;
 use woa_radio::{CartEntry, Controller, Cues, Mixer, PlaylistEntry, RadioShow};
@@ -86,18 +87,40 @@ fn reload_keeps_unchanged_deck_running() {
     assert!(c.status().deck_pos[0].load(Ordering::Acquire) > before);
 }
 
+/// Ein Loch im Mitschnitt steht im Protokoll, nicht am Pult: Tun kann der Moderator nichts.
 #[test]
-fn dropped_record_samples_are_reported() {
-    let (mut c, _m) = Controller::new(quiet_show(), SR);
-    c.pump();
-    assert!(c.take_message().is_none());
-    // 4800 Frames = 100 ms.
-    c.status().record_dropped.fetch_add(9600, Ordering::Relaxed);
-    c.pump();
-    assert_eq!(
-        c.take_message().as_deref(),
-        Some("Mitschnitt: 100 ms verloren")
-    );
-    c.pump();
-    assert!(c.take_message().is_none(), "nur neue Verluste melden");
+fn dropped_record_samples_go_to_the_log_only() {
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let log = Log::default();
+    let count = || {
+        let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        text.matches("ms=100").count()
+    };
+    let writer = log.clone();
+    let sub = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(sub, || {
+        let (mut c, _m) = Controller::new(quiet_show(), SR);
+        c.pump();
+        assert_eq!(count(), 0);
+        // 4800 Frames = 100 ms.
+        c.status().record_dropped.fetch_add(9600, Ordering::Relaxed);
+        c.pump();
+        assert_eq!(count(), 1);
+        assert_eq!(c.take_message(), None);
+        c.pump();
+        assert_eq!(count(), 1, "nur neue Verluste melden");
+    });
 }

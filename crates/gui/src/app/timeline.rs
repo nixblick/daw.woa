@@ -1341,7 +1341,9 @@ impl WoaApp {
             r.preview_stop();
         }
         if let Some((path, pos)) = out.drop {
-            if out.drop_over_window {
+            if self.emergency_ui.zone().is_some_and(|z| z.contains(pos)) {
+                self.emergency_add(vec![path]);
+            } else if out.drop_over_window {
                 // Über dem Bibliotheksfenster: nur ein Pad oder Deck darunter nimmt an (#593).
                 if self.config.mode.uses_desk()
                     && let Some(r) = self.radio.as_mut()
@@ -1859,6 +1861,22 @@ impl WoaApp {
                     self.save_config();
                 }
             }
+            S::TechNotices => {
+                let mut on = self.config.technik_meldungen;
+                let name = "Technische Meldungen am Pult zeigen";
+                if crate::radio::toggle(ui, &mut on, name).changed() {
+                    self.config.technik_meldungen = on;
+                    self.save_config();
+                }
+            }
+            S::Tuning(k) => {
+                let mut on = self.config.laden.get(k);
+                let name = crate::settings::entry(S::Tuning(k)).map_or("", |e| e.name);
+                if crate::radio::toggle(ui, &mut on, name).changed() {
+                    *self.config.laden.get_mut(k) = on;
+                    self.save_config();
+                }
+            }
             S::AirLog => {
                 let mut on = self.config.stream.air_log;
                 if crate::radio::toggle(ui, &mut on, "Sendeprotokoll führen").changed() {
@@ -2124,6 +2142,21 @@ impl WoaApp {
             }
             S::Outputs if open(ui) => self.open_audio(),
             S::Stream if open(ui) => self.stream_ui.open(&self.config.stream, &self.data_dir),
+            S::Emergency => {
+                if open(ui) {
+                    self.emergency_ui.open();
+                }
+                let cfg = &self.config.stream;
+                let count = self.emergency_ui.count(&cfg.emergency);
+                let (t, tone) = match count {
+                    _ if !cfg.emergency_enabled => ("aus".into(), ChipTone::Neutral),
+                    Some(0) => ("leer".into(), ChipTone::Warn),
+                    Some(1) => ("1 Titel".into(), ChipTone::Ok),
+                    Some(n) => (format!("{n} Titel"), ChipTone::Ok),
+                    None => ("…".to_string(), ChipTone::Neutral),
+                };
+                StateChip::new(&t, tone).show(ui);
+            }
             S::Folders if open(ui) => self.ordner_ui.open = true,
             S::Controls if open(ui) => self.controls.window = true,
             S::Assistant if open(ui) => {

@@ -4,6 +4,7 @@
 //! Display); [`app`] ist nur die dünne eframe-Schicht darüber.
 
 pub mod abnahme;
+mod air_trouble;
 pub mod akkorde;
 pub mod analysis;
 pub mod app;
@@ -17,6 +18,7 @@ pub mod controls;
 pub mod covers;
 pub mod cue_editor;
 pub mod elevenlabs_ui;
+mod emergency_ui;
 pub(crate) mod esc;
 pub mod event_editor;
 pub mod exit;

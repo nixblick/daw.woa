@@ -21,6 +21,9 @@ pub struct Notice {
     pub detail: String,
     /// Mit Schließen-Knopf (nur Meldungen, die der Nutzer wegklicken darf).
     pub dismiss: bool,
+    /// WOA behebt es selbst, der Moderator kann nichts tun: nur im Protokoll, am Pult nur mit
+    /// eingeschalteten technischen Meldungen.
+    pub technical: bool,
 }
 
 impl Notice {
@@ -30,6 +33,15 @@ impl Notice {
             title: title.into(),
             detail: detail.into(),
             dismiss: false,
+            technical: false,
+        }
+    }
+
+    /// Siehe [`Self::technical`].
+    pub fn technical(title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            technical: true,
+            ..Self::warn(title, detail)
         }
     }
 

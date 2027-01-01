@@ -32,7 +32,8 @@ Notfall-Playlist laufen als eigener Prozess (`apps/woa-streamd`).
    M0–M11 der Reihe nach), mit Akzeptanzkriterium. **Plan-Mode zuerst**, Code erst nach Andrés OK.
 2. Kleine Commits, ein Feature pro Branch, Merge nur bei grüner CI:
    `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo fmt --check`, `cargo deny check`.
-   Lokal (Notebook, 7 GB RAM) nur `clippy` und `cargo test -p <geänderte Crates>`; die volle Testsuite
+   Lokal (Notebook: viel Speicher, wenig Kerne) nur die geänderten Crates mit `scripts/schnelltest.sh -p <Crate>`
+   (tagsüber volle Leistung, nachts sparsam; André, 29.12.2026) und `--clippy`; die volle Testsuite
    läuft nur in der CI, die auf `main` Pflicht ist (André, 30.10.2026). Ein Rust-Bau gleichzeitig,
    `CARGO_TARGET_DIR` unter `~/.cache`, nie unter `/tmp`.
    **Vor jedem Push `scripts/vorflug.sh`** (fmt --check, clippy -D warnings, test; lokal mit

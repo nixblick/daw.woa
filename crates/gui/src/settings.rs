@@ -120,6 +120,8 @@ pub enum SettingId {
     Controls,
     // Radio
     Stream,
+    /// Notfall-Playlist (#684).
+    Emergency,
     Pult,
     Crossfade,
     Ducking,
@@ -136,6 +138,10 @@ pub enum SettingId {
     /// Sendeprotokoll führen (#636).
     AutoRecord,
     AirLog,
+    /// Lücken und Aussetzer am Pult zeigen, Vorgabe aus.
+    TechNotices,
+    /// Neuerungen beim Laden, zum Vergleich abschaltbar.
+    Tuning(Switch),
     /// Zahlen und Anleitung für GEMA und GVL (#636), Vorgabe aus.
     Meldehilfe,
     // Party
@@ -217,6 +223,7 @@ impl Entry {
 
 use Area as A;
 use SettingId as S;
+use woa_radio::tuning::Switch;
 
 /// Alle Einstellungen, nach Bereich geordnet (die Reihenfolge entscheidet den ersten Treffer).
 pub const REGISTRY: &[Entry] = &[
@@ -360,8 +367,18 @@ pub const REGISTRY: &[Entry] = &[
         A::Radio,
         "Sendung",
         "Sendung: Stream-Server und Kennwort",
-        "Shoutcast oder Icecast: Adresse, Port, Kennwort, Verbindung testen, Notfall-Playlist",
-        "stream shoutcast icecast server port senden streaming notfall notfallschleife notfall-playlist ausfall",
+        "Shoutcast oder Icecast: Adresse, Port, Kennwort, Verbindung testen",
+        "stream shoutcast icecast server port senden streaming",
+    )
+    .menu()
+    .fields(&["stream"]),
+    row(
+        S::Emergency,
+        A::Radio,
+        "Sendung",
+        "Notfall-Playlist",
+        "Diese Titel laufen, wenn WOA ausfällt oder es im Stream still wird. Titel und Ordner hineinziehen",
+        "notfall notfallplaylist notfallschleife notfall-playlist ausfall absturz stille ersatz reserve fallback backup musik",
     )
     .menu()
     .fields(&["stream"]),
@@ -473,6 +490,60 @@ pub const REGISTRY: &[Entry] = &[
         "mitschnitt aufnahme aufnehmen rec automatisch on air sendung aufheben archiv",
     )
     .fields(&["auto_record"]),
+    row(
+        S::TechNotices,
+        A::Radio,
+        "Sendepult",
+        "Technische Meldungen am Pult zeigen",
+        "Lücken, Aussetzer und neu aufgebaute Verbindungen. WOA behebt sie selbst und schreibt sie immer ins Protokoll",
+        "technik meldungen hinweise warnungen lücken aussetzer stream fehler anzeigen protokoll log puffer",
+    )
+    .fields(&["technik_meldungen"]),
+    row(
+        S::Tuning(Switch::CartStock),
+        A::Radio,
+        "Laden und Rechenzeit",
+        "Alle Cart-Sätze in den Speicher laden",
+        "Nach dem Start nach und nach, soweit der Arbeitsspeicher reicht. Aus: nur der offene Satz",
+        "laden carts jingles sätze vorladen nachladen speicher arbeitsspeicher ram langsam schnell leistung",
+    )
+    .fields(&["laden"]),
+    row(
+        S::Tuning(Switch::SpareTitles),
+        A::Radio,
+        "Laden und Rechenzeit",
+        "Mehrere Titel im Voraus laden",
+        "Je nach freiem Arbeitsspeicher bis zu vier nach dem nächsten. Aus: nur der nächste",
+        "laden titel lieder songs vorladen voraus puffer speicher ram festplatte leistung",
+    )
+    .fields(&["laden"]),
+    row(
+        S::Tuning(Switch::Gentle),
+        A::Radio,
+        "Laden und Rechenzeit",
+        "Beim Laden Rücksicht auf die Sendung nehmen",
+        "Auf Rechnern mit zwei Kernen lädt WOA mit Pausen, solange niemand darauf wartet. Aus: immer mit voller Kraft",
+        "laden schonend pausen kerne prozessor cpu auslastung lücken aussetzer langsam schwach leistung",
+    )
+    .fields(&["laden"]),
+    row(
+        S::Tuning(Switch::ReuseMeasured),
+        A::Radio,
+        "Laden und Rechenzeit",
+        "Lautheit nur einmal messen",
+        "Schon gemessene Titel misst WOA beim Laden nicht noch einmal. Aus: bei jedem Laden",
+        "laden messen lautheit lufs lautstärke gesang auslastung prozessor leistung",
+    )
+    .fields(&["laden"]),
+    row(
+        S::Tuning(Switch::PromptAir),
+        A::Radio,
+        "Laden und Rechenzeit",
+        "Sendung bevorzugt behandeln",
+        "Der Weg zum Stream bekommt unter Windows Vorrang vor allem anderen in WOA. Gilt ab dem nächsten „Auf Sendung“",
+        "vorrang priorität stream sendung lücken aussetzer auslastung prozessor leistung",
+    )
+    .fields(&["laden"]),
     row(
         S::AirLog,
         A::Radio,
@@ -737,18 +808,21 @@ pub fn entry(id: SettingId) -> Option<&'static Entry> {
     REGISTRY.iter().find(|e| e.id == id)
 }
 
-/// Treffer für `query` (ohne Groß/Klein, Umlaute wie Grundbuchstabe), leer = alle. Ohne
+/// Treffer für `query` (ohne Groß/Klein, Umlaute wie Grundbuchstabe), leer = alle. Jedes Wort
+/// muss vorkommen, Reihenfolge und Bindestriche sind egal („Notfall Playlist“, #684). Ohne
 /// Entwickler-Modus fehlt der Bereich Entwickler.
 pub fn filter(query: &str, dev: bool) -> Vec<&'static Entry> {
-    let q = fold(query.trim());
+    let q = fold(query);
+    let words: Vec<&str> = q
+        .split(|c: char| c.is_whitespace() || c == '-')
+        .filter(|w| !w.is_empty())
+        .collect();
     REGISTRY
         .iter()
         .filter(|e| dev || !e.area.dev_only())
         .filter(|e| {
-            q.is_empty()
-                || [e.name, e.desc, e.keys, e.group, e.area.name()]
-                    .iter()
-                    .any(|t| fold(t).contains(&q))
+            let text = fold(&[e.name, e.desc, e.keys, e.group, e.area.name()].join(" "));
+            words.iter().all(|w| text.contains(w))
         })
         .collect()
 }
@@ -1245,6 +1319,13 @@ mod tests {
         assert_eq!(first("TTS"), S::ElevenLabs);
         assert_eq!(first("shoutcast"), S::Stream);
         assert_eq!(first("stream"), S::Stream);
+        assert_eq!(first("notfall"), S::Emergency);
+        assert_eq!(first("Notfall Playlist"), S::Emergency);
+        assert_eq!(first("playlist notfall"), S::Emergency);
+        assert!(
+            filter("notfall xyzzy", false).is_empty(),
+            "jedes Wort zählt"
+        );
         assert_eq!(first("mcp"), S::McpLive);
         assert!(names("ki").contains(&"ElevenLabs"));
         assert!(names("chatgpt").contains(&"ChatGPT (OpenAI)"));
@@ -1308,6 +1389,7 @@ mod tests {
             .collect();
         for n in [
             "Sendung: Stream-Server und Kennwort",
+            "Notfall-Playlist",
             "Audio-Geräte",
             "Controller und MIDI-Learn",
             "Assistent (Chat)",

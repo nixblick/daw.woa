@@ -135,22 +135,40 @@ impl Drop for EmergencyWarm {
     }
 }
 
-/// Ordner werden zu ihren lesbaren Dateien (sortiert), Dateien bleiben.
+/// So tief und so viele Dateien liest [`expand`] höchstens: Wer seine ganze Sammlung wählt, soll
+/// nicht auf den Start der Sendung warten.
+const FOLDER_DEPTH: usize = 8;
+const FOLDER_FILES: usize = 5000;
+
+/// Lesbare Dateien eines Ordners samt Unterordnern. Verknüpften Ordnern folgt es nicht (Kreise).
+fn files_in(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for d in std::fs::read_dir(dir)?.filter_map(Result::ok) {
+        if out.len() >= FOLDER_FILES {
+            break;
+        }
+        let p = d.path();
+        if d.file_type().is_ok_and(|t| t.is_dir()) {
+            if depth < FOLDER_DEPTH
+                && let Err(err) = files_in(&p, depth + 1, out)
+            {
+                tracing::warn!(art = "radio.streamd.emergency_folder", dir = %p.display(), error = %err, "notfall: unterordner unlesbar");
+            }
+        } else if p.is_file() && is_supported(&p) {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
+/// Ordner werden zu ihren lesbaren Dateien samt Unterordnern (sortiert), Dateien bleiben.
 pub fn expand(entries: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for e in entries {
         if e.is_dir() {
-            let mut files: Vec<PathBuf> = std::fs::read_dir(e)
-                .map(|rd| {
-                    rd.filter_map(Result::ok)
-                        .map(|d| d.path())
-                        .filter(|p| p.is_file() && is_supported(p))
-                        .collect()
-                })
-                .unwrap_or_else(|err| {
-                    tracing::warn!(art = "radio.streamd.emergency_folder", dir = %e.display(), error = %err, "notfall: ordner unlesbar");
-                    Vec::new()
-                });
+            let mut files = Vec::new();
+            if let Err(err) = files_in(e, 0, &mut files) {
+                tracing::warn!(art = "radio.streamd.emergency_folder", dir = %e.display(), error = %err, "notfall: ordner unlesbar");
+            }
             files.sort();
             out.extend(files);
         } else if is_supported(e) {
@@ -554,12 +572,14 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
     let mut gap: Option<(Gap, Option<u64>)> = None;
     // Je Runde: Warten auf `inbox` und kodierte Blöcke, damit eine Pause ihren Schritt nennt.
     let (mut lock_wait, mut round_blocks) = (Duration::ZERO, 0u64);
+    let mut round_cpu = None;
     let mut next_jitter_log = Instant::now();
     // Seit wann die Oberfläche fehlt (für Abmelden ohne Notfall-Playlist bzw. nach dem Zeitlimit).
     let mut ui_gone_since: Option<Instant> = None;
 
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
+        let cpu = woa_radio::process::thread_cpu();
         if let Some(g) = gap_watch.begin(now) {
             let free_mb = free_memory_mb();
             tracing::warn!(
@@ -582,11 +602,19 @@ pub fn run(cfg: StreamConfig, data_dir: &Path, stop: Arc<AtomicBool>) -> Result<
                 wert = round_blocks,
                 "stream loop gap: blocks encoded"
             );
+            if let Some(used) = cpu.zip(round_cpu).and_then(|(b, a)| b.checked_sub(a)) {
+                tracing::info!(
+                    art = woa_radio::codes::STREAMD_GAP_CPU_MS,
+                    wert = used.as_millis() as u64,
+                    "stream loop gap: own cpu time"
+                );
+            }
             if gap_watch.keep(g, now) {
                 gap = Some((g, free_mb));
             }
         }
         (lock_wait, round_blocks) = (Duration::ZERO, 0);
+        round_cpu = cpu;
         let due = (started.elapsed().as_secs_f64() * f64::from(rate)) as u64;
         let (caught, skipped) = catch_up(
             produced,
@@ -1294,6 +1322,22 @@ mod tests {
         assert_eq!(names(Some("eins")), ["zwei", "drei", "eins"]);
         assert_eq!(names(None), ["eins", "zwei", "drei"]);
         assert!(files_from_show(&tmp.path().join("fehlt"), None).is_empty());
+    }
+
+    #[test]
+    fn a_folder_brings_its_subfolders_in_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sub = tmp.path().join("b/tief");
+        std::fs::create_dir_all(&sub).unwrap();
+        for p in ["c.mp3", "a.mp3", "b/tief/x.MP3", "b/cover.jpg"] {
+            std::fs::write(tmp.path().join(p), b"x").unwrap();
+        }
+        let got = expand(&[tmp.path().to_path_buf(), tmp.path().join("fehlt")]);
+        let want: Vec<_> = ["a.mp3", "b/tief/x.MP3", "c.mp3"]
+            .iter()
+            .map(|p| tmp.path().join(p))
+            .collect();
+        assert_eq!(got, want);
     }
 
     #[test]

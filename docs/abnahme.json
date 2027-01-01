@@ -1548,6 +1548,30 @@
       "version": "0.42.79"
     },
     {
+      "id": "meldungen-nur-mit-handlung",
+      "ansicht": "Radio",
+      "titel": "Am Pult stehen nur Meldungen, bei denen du etwas tun kannst",
+      "tun": "Auf Sendung gehen und einen Titel spielen. Das WLAN für fünf Sekunden ausschalten und wieder einschalten. Dann noch einmal für eine ganze Minute. Danach unter Einstellungen › Radio „Technische Meldungen am Pult zeigen“ einschalten.",
+      "erwartet": "Beim kurzen Aussetzer erscheint keine Meldung. Beim langen steht am Fuß des Sende-Decks nach kurzer Zeit, dass du dein Internet prüfen sollst, und sie verschwindet, sobald die Verbindung wieder da ist. Mit der Einstellung erscheinen auch Lücken und neu aufgebaute Verbindungen.",
+      "version": "0.43.0"
+    },
+    {
+      "id": "laden-und-rechenzeit",
+      "ansicht": "Radio",
+      "titel": "Carts aller Sätze sind nach dem Start bereit",
+      "tun": "WOA mit mehreren Cart-Sätzen starten und ein paar Minuten warten. Dann durch alle Cart-Sätze schalten und in jedem sofort einen Cart drücken. Danach unter Einstellungen › Radio › Laden und Rechenzeit „Alle Cart-Sätze in den Speicher laden“ ausschalten, WOA neu starten und noch einmal durchschalten.",
+      "erwartet": "Beim ersten Mal ist jeder Satz sofort spielbereit. Ohne die Einstellung lädt WOA einen Satz erst, wenn du ihn öffnest. Alle fünf Schalter dort sind ab Werk an und bleiben nach einem Neustart so, wie du sie gestellt hast.",
+      "version": "0.43.0"
+    },
+    {
+      "id": "notfall-playlist-fenster",
+      "ansicht": "Radio",
+      "titel": "Notfall-Playlist: Titel hineinziehen",
+      "tun": "Ohne Sendung auf den Hinweis „Notfall-Playlist ist leer“ neben „Auf Sendung“ klicken (ist sie nicht leer: Einstellungen › Notfall-Playlist › Öffnen). Aus dem Windows-Explorer zwei Titel und einen Ordner mit Unterordner hineinziehen, dazu einen Titel aus der Sende-Playlist und einen aus der Bibliothek. Einen Eintrag mit dem X entfernen. WOA neu starten. Danach auf Sendung gehen, WOA im Task-Manager beenden, eine Minute hören, WOA wieder starten.",
+      "erwartet": "Alles Gezogene steht in der Liste und nicht zusätzlich in der Sende-Playlist. Unten stehen Titelzahl und Dauer, der Hinweis am Pult ist weg. Nach dem Neustart ist die Liste noch da. Ohne WOA läuft im Stream der erste Titel der Liste, nach dem Start kommt das Pult zurück.",
+      "version": "0.43.0"
+    },
+    {
       "id": "sendername-ohne-titel",
       "ansicht": "Radio",
       "titel": "Hörer sehen den Sendernamen, wenn kein Titel läuft",

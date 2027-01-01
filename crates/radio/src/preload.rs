@@ -9,10 +9,12 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::audio::{Measured, Stereo, file_stamp, load_stereo, measure};
+use woa_engine::pace;
+
+use crate::audio::{Measured, Stereo, file_stamp, load_stereo, measure, suggest_cues};
 
 /// Höchstens so viele fertige Titel liegen im Speicher (Cue-Titel, nächster, ein Reserve).
-const MAX_READY: usize = 3;
+pub(crate) const MAX_READY: usize = 3;
 
 /// Stand eines Auftrags ([`Preloader::poll`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +53,16 @@ struct Cache {
     order: Vec<PathBuf>,
     /// Wartet auf den Thread, vorn zuerst ([`Preloader::hurry`] stellt nach vorn).
     queue: VecDeque<PathBuf>,
+    /// Schon bekannte Messwerte ([`Preloader::request_measured`]): Das Messen kostet fast so viel
+    /// wie das Lesen und entfällt dann.
+    known: HashMap<PathBuf, Known>,
+}
+
+/// Messwerte eines Titels und der Dateistand, für den sie gelten.
+#[derive(Debug, Clone)]
+pub struct Known {
+    pub stamp: String,
+    pub measured: Measured,
 }
 
 /// Cache plus Thread. Der Thread startet erst bei der ersten Anforderung und endet, wenn
@@ -59,6 +71,8 @@ pub struct Preloader {
     rate: u32,
     /// Lautheit, Cues und Gesang messen (Sendeablauf); aus fürs Vorhören.
     measure: bool,
+    /// Lädt nur auf Vorrat: auf wenigen Kernen mit Rücksicht ([`pace`]).
+    gentle: bool,
     cache: Arc<Mutex<Cache>>,
     /// Weckt den Thread einmal je Auftrag; welcher drankommt, sagt `Cache::queue`.
     tx: Option<Sender<()>>,
@@ -89,6 +103,13 @@ impl Preloader {
         Self::with_measure(rate, false)
     }
 
+    /// Lädt lange vor dem Bedarf und nimmt deshalb auf wenigen Kernen Rücksicht, bis jemand
+    /// wartet ([`Self::hurry`], [`pace::hurry`]).
+    pub fn in_advance(mut self) -> Self {
+        self.gentle = true;
+        self
+    }
+
     /// Abtastrate, in der dieser Lader dekodiert.
     pub fn rate(&self) -> u32 {
         self.rate
@@ -98,10 +119,12 @@ impl Preloader {
         Self {
             rate,
             measure,
+            gentle: false,
             cache: Arc::new(Mutex::new(Cache {
                 slots: HashMap::new(),
                 order: Vec::new(),
                 queue: VecDeque::new(),
+                known: HashMap::new(),
             })),
             tx: None,
             thread: None,
@@ -148,12 +171,31 @@ impl Preloader {
         Poll::Pending
     }
 
+    /// Platz für `capacity` Dateien; was darüber liegt, fällt heraus, Ältestes zuerst und `keep`
+    /// zuletzt.
+    pub(crate) fn set_capacity(&mut self, capacity: usize, keep: &[PathBuf]) {
+        self.capacity = capacity.max(1);
+        if let Ok(mut c) = self.cache.lock() {
+            while c.order.len() > self.capacity {
+                let k = c.order.iter().position(|p| !keep.contains(p));
+                let old = c.order.remove(k.unwrap_or(0));
+                c.slots.remove(&old);
+            }
+        }
+    }
+
+    /// Ist `path` fertig, in Arbeit oder als unlesbar bekannt?
+    pub(crate) fn knows(&self, path: &Path) -> bool {
+        self.cache.lock().is_ok_and(|c| c.slots.contains_key(path))
+    }
+
     /// Verwirft alles außer `paths`. Was gerade gelesen wird, landet danach nirgends.
     pub(crate) fn keep_only(&self, paths: &[PathBuf]) {
         if let Ok(mut c) = self.cache.lock() {
             c.slots.retain(|p, _| paths.contains(p));
             c.order.retain(|p| paths.contains(p));
             c.queue.retain(|p| paths.contains(p));
+            c.known.retain(|p, _| paths.contains(p));
         }
     }
 
@@ -164,15 +206,33 @@ impl Preloader {
         }
     }
 
+    /// Wie [`Self::request`]. `known`: Messung dieses Titels; gilt sie noch, wird nur gelesen.
+    pub fn request_measured(&mut self, path: &Path, known: Option<Known>) {
+        if let Ok(mut c) = self.cache.lock()
+            && !c.slots.contains_key(path)
+        {
+            match known {
+                Some(m) => c.known.insert(path.to_path_buf(), m),
+                None => c.known.remove(path),
+            };
+        }
+        self.request(path);
+    }
+
     /// Fordert `path` an, falls er nicht schon angefordert oder fertig ist. Ein alter Fehler
     /// wird neu versucht.
     pub fn request(&mut self, path: &Path) {
         let (state, tries) = {
-            let Ok(c) = self.cache.lock() else {
+            let Ok(mut c) = self.cache.lock() else {
                 return;
             };
             match c.slots.get(path) {
-                Some(Slot::Ready { .. }) => return,
+                Some(Slot::Ready { .. }) => {
+                    // Wieder gewünscht: Er soll nicht als Ältester herausfallen.
+                    c.order.retain(|p| p != path);
+                    c.order.push(path.to_path_buf());
+                    return;
+                }
                 Some(Slot::Pending(g, n)) => (Some(*g), *n),
                 _ => (None, 0),
             }
@@ -223,6 +283,9 @@ impl Preloader {
     /// anderen, vielleicht stundenlangen Datei, übernimmt ein zweiter. Ist auch der beschäftigt,
     /// kommt `path` als Nächstes dran. Jeden Takt aufrufbar, solange jemand wartet.
     pub fn hurry(&mut self, path: &Path) {
+        if self.gentle {
+            pace::hurry();
+        }
         {
             let Ok(mut c) = self.cache.lock() else {
                 return;
@@ -260,6 +323,7 @@ impl Preloader {
             c.queue.clear();
         }
         let (cache, rate, with_measure) = (Arc::clone(&self.cache), self.rate, self.measure);
+        let gentle = self.gentle;
         let spawned = std::thread::Builder::new()
             .name("woa-radio-preload".into())
             .spawn(move || {
@@ -267,12 +331,21 @@ impl Preloader {
                     // Schon verdrängt: nicht mehr dekodieren.
                     let next = cache.lock().ok().and_then(|mut c| {
                         let p = c.queue.pop_front()?;
-                        c.slots.contains_key(&p).then_some(p)
+                        if !c.slots.contains_key(&p) {
+                            c.known.remove(&p);
+                            return None;
+                        }
+                        Some(p)
                     });
                     let Some(p) = next else {
                         continue;
                     };
-                    decode_into(&cache, &p, rate, with_measure);
+                    let job = || decode_into(&cache, &p, rate, with_measure);
+                    if gentle {
+                        pace::relaxed(job);
+                    } else {
+                        job();
+                    }
                 }
             });
         match spawned {
@@ -326,6 +399,15 @@ impl Preloader {
             .is_ok_and(|c| matches!(c.slots.get(path), Some(Slot::Pending(g, _)) if self.alive(*g)))
     }
 
+    /// Lädt gerade irgendetwas?
+    pub(crate) fn any_pending(&self) -> bool {
+        self.cache.lock().is_ok_and(|c| {
+            c.slots
+                .values()
+                .any(|s| matches!(s, Slot::Pending(g, _) if self.alive(*g)))
+        })
+    }
+
     /// Grund, falls `path` nicht lesbar war (nimmt den Eintrag heraus).
     pub fn take_failed(&mut self, path: &Path) -> Option<String> {
         let mut c = self.cache.lock().ok()?;
@@ -350,6 +432,12 @@ impl Preloader {
 /// Liest (und misst) `p` und legt das Ergebnis in seinen Platz, falls es ihn noch gibt.
 fn decode_into(cache: &Mutex<Cache>, p: &Path, rate: u32, with_measure: bool) {
     let stamp = file_stamp(p);
+    let known = cache
+        .lock()
+        .ok()
+        .and_then(|mut c| c.known.remove(p))
+        .filter(|k| stamp.as_ref() == Some(&k.stamp))
+        .map(|k| k.measured);
     let t0 = Instant::now();
     let loaded = guarded(|| load_stereo(p, rate));
     let decode_ms = t0.elapsed().as_millis() as u64;
@@ -368,7 +456,12 @@ fn decode_into(cache: &Mutex<Cache>, p: &Path, rate: u32, with_measure: bool) {
                 vocal: None,
                 vocal_skip: None,
             };
-            let measured = if with_measure {
+            let measured = if let Some(m) = known.filter(|_| with_measure) {
+                // Decks brauchen den Cue-Vorschlag, der Rest steht fest.
+                let auto_cues = guarded(|| Ok(suggest_cues(&stereo.left, &stereo.right, rate)))
+                    .unwrap_or_default();
+                Measured { auto_cues, ..m }
+            } else if with_measure {
                 guarded(|| Ok(measure(&stereo, rate))).unwrap_or(plain)
             } else {
                 plain
@@ -440,6 +533,60 @@ mod tests {
         );
         assert!(p.take_failed(&bad).is_some());
         assert!(p.take_failed(&bad).is_none());
+    }
+
+    /// Ein schon gemessener Titel wird nur gelesen; seine Werte bleiben, der Cue-Vorschlag für
+    /// ein Deck kommt trotzdem dazu.
+    #[test]
+    fn known_values_are_not_measured_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        for k in 0..96_000 {
+            // Eine Sekunde Stille, dann Ton.
+            let loud = if k % 100 < 50 { 9_000i16 } else { -9_000 };
+            w.write_sample(if k < 48_000 { 0 } else { loud }).unwrap();
+        }
+        w.finalize().unwrap();
+        let known = Measured {
+            lufs: Some(-77.0),
+            peak_db: Some(-66.0),
+            seconds: 2.0,
+            auto_cues: crate::cues::Cues::default(),
+            vocal: Some(1.5),
+            vocal_skip: None,
+        };
+        let mut p = Preloader::new(48_000).in_advance();
+        let stamped = |stamp: &str| {
+            Some(Known {
+                stamp: stamp.into(),
+                measured: known,
+            })
+        };
+        p.request_measured(&path, stamped(&file_stamp(&path).unwrap()));
+        assert_eq!(wait(&mut p, &path), Poll::Ready);
+        let m = p.take(&path).unwrap().measured;
+        assert_eq!((m.lufs, m.vocal), (Some(-77.0), Some(1.5)));
+        assert!(m.auto_cues.start() > 0.5, "{:?}", m.auto_cues);
+        // Ohne bekannte Werte misst er wie bisher, auch direkt danach.
+        assert_eq!(wait(&mut p, &path), Poll::Ready);
+        assert_ne!(p.take(&path).unwrap().measured.lufs, Some(-77.0));
+        // Ein Rest von vorhin zählt nicht, wenn neu gemessen werden soll.
+        let rest = stamped(&file_stamp(&path).unwrap()).unwrap();
+        p.cache.lock().unwrap().known.insert(path.clone(), rest);
+        p.request_measured(&path, None);
+        assert_eq!(wait(&mut p, &path), Poll::Ready);
+        assert_ne!(p.take(&path).unwrap().measured.lufs, Some(-77.0));
+        // Die Datei wurde seit der Messung ersetzt: neu messen.
+        p.request_measured(&path, stamped("1-1"));
+        assert_eq!(wait(&mut p, &path), Poll::Ready);
+        assert_ne!(p.take(&path).unwrap().measured.lufs, Some(-77.0));
     }
 
     /// Stirbt der Thread, startet er einmal neu; danach gilt die Datei als nicht lesbar.

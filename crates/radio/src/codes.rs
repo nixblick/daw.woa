@@ -77,6 +77,7 @@ pub const NOTICE_EMERGENCY: &str = "radio.notice.emergency";
 pub const NOTICE_EMERGENCY_EMPTY: &str = "radio.notice.emergency_empty";
 pub const NOTICE_STREAM: &str = "radio.notice.stream";
 pub const NOTICE_LINK: &str = "radio.notice.link";
+pub const NOTICE_STUCK: &str = "radio.notice.stuck";
 pub const NOTICE_PHONE: &str = "radio.notice.phone";
 pub const NOTICE_OUTPUT: &str = "radio.notice.output";
 pub const NOTICE_SAVE: &str = "radio.notice.save";
@@ -177,9 +178,23 @@ pub const STREAMD_CPU: &str = "radio.streamd.cpu_permille";
 /// Millisekunden und Zahl der in dieser Runde kodierten Blöcke zu 20 ms.
 pub const STREAMD_GAP_LOCK_MS: &str = "radio.streamd.loop_gap_lock_ms";
 pub const STREAMD_GAP_BLOCKS: &str = "radio.streamd.loop_gap_blocks";
+/// Dazu die eigene Rechenzeit des Sende-Takts in Millisekunden: viel weniger als die Pause heißt,
+/// er bekam keinen Kern oder wartete auf ausgelagerten Speicher.
+pub const STREAMD_GAP_CPU_MS: &str = "radio.streamd.loop_gap_cpu_ms";
+/// Alle Cart-Sätze liegen im Speicher (oder was hineinpasst), Wert = MB.
+pub const CART_STOCK_MB: &str = "radio.cart_stock_mb";
+/// Stand der abschaltbaren Neuerungen ([`crate::tuning`]), Wert 1 = an.
+pub const OPTION_CART_STOCK: &str = "radio.option.cart_stock";
+pub const OPTION_SPARE_TITLES: &str = "radio.option.spare_titles";
+pub const OPTION_GENTLE_LOADING: &str = "radio.option.gentle_loading";
+pub const OPTION_REUSE_MEASURED: &str = "radio.option.reuse_measured";
+pub const OPTION_PROMPT_AIR: &str = "radio.option.prompt_air";
 /// Mitschnitt beginnt (1) bzw. endet (Sekunden).
 pub const RECORDING_START: &str = "radio.recording.start";
 pub const RECORDING_STOP: &str = "radio.recording.stop";
+/// Ein Schreibvorgang des Mitschnitts dauerte so viele Millisekunden (ab 500, höchstens einmal je
+/// Minute). Er hält nur den Mitschnitt auf.
+pub const RECORDING_SLOW_MS: &str = "radio.recording.slow_ms";
 /// Bevorstehender Ton war ausgelagert und wurde rechtzeitig zurückgeholt, Wert = Millisekunden
 /// der längsten Runde ([`crate::warm`]).
 pub const MEMORY_PAGED_MS: &str = "radio.memory.paged_ms";
@@ -251,6 +266,13 @@ pub const ALL: &[&str] = &[
     NOTICE_EMERGENCY_EMPTY,
     NOTICE_STREAM,
     NOTICE_LINK,
+    CART_STOCK_MB,
+    OPTION_CART_STOCK,
+    OPTION_SPARE_TITLES,
+    OPTION_GENTLE_LOADING,
+    OPTION_REUSE_MEASURED,
+    OPTION_PROMPT_AIR,
+    NOTICE_STUCK,
     NOTICE_PHONE,
     NOTICE_OUTPUT,
     NOTICE_SAVE,
@@ -289,8 +311,10 @@ pub const ALL: &[&str] = &[
     STREAMD_CPU,
     STREAMD_GAP_LOCK_MS,
     STREAMD_GAP_BLOCKS,
+    STREAMD_GAP_CPU_MS,
     RECORDING_START,
     RECORDING_STOP,
+    RECORDING_SLOW_MS,
     MEMORY_PAGED_MS,
     VOCAL_FOUND,
     VOCAL_NONE_LOW_RATE,

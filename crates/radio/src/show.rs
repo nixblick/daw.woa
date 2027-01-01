@@ -82,6 +82,25 @@ impl PlaylistEntry {
             && self.stamp == file_stamp(&self.path)
     }
 
+    /// Die gecachte Messung samt dem Dateistand, für den sie gilt. Ob er noch stimmt, prüft der
+    /// Lader: Hier wird nichts von der Platte gelesen. Einen Cue-Vorschlag enthält sie nicht.
+    pub fn known(&self) -> Option<crate::preload::Known> {
+        let seconds = self
+            .seconds
+            .filter(|_| self.measured_v >= MEASURE_VERSION)?;
+        Some(crate::preload::Known {
+            stamp: self.stamp.clone()?,
+            measured: Measured {
+                lufs: self.lufs,
+                peak_db: self.peak_db,
+                seconds,
+                auto_cues: Cues::default(),
+                vocal: self.vocal,
+                vocal_skip: None,
+            },
+        })
+    }
+
     /// Übernimmt eine Messung samt aktuellem Dateistand.
     pub fn set_measured(&mut self, m: Measured) {
         // Bis 0.42.62 las WOA manche MP3 nur zum Teil (#599). Die damals vorgeschlagenen Marken

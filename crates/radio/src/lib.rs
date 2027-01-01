@@ -20,6 +20,7 @@ use std::path::PathBuf;
 
 pub mod airlog;
 pub mod audio;
+mod budget;
 pub mod cart_sets;
 pub mod codes;
 pub mod control;
@@ -37,10 +38,12 @@ pub mod platz;
 pub mod playlists;
 pub mod preload;
 pub mod process;
+mod recorder;
 pub mod routing;
 pub mod show;
 pub mod station;
 pub mod transition;
+pub mod tuning;
 pub mod voicetrack;
 pub mod warm;
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.43.0 — 2026-12-29
+
+Noch nicht veröffentlicht. Umbau nach der überlasteten Probesendung (#681): WOA wartet nicht mehr auf die Platte und nutzt vorhandenen Speicher.
+
+- **Eine hängende Platte hält das Pult nicht mehr an:** Der Mitschnitt schreibt in einem eigenen Thread. Bis 20 Sekunden Hänger fehlt auch in der Aufnahme nichts. Beim Beenden wartet WOA höchstens 3 Sekunden auf die Datei.
+- **Viel Speicher, schnelle Carts:** WOA sieht nach, wie viel Arbeitsspeicher frei ist, und richtet sich danach. Ist genug da, lädt es nach dem Start alle Cart-Sätze nach und nach hinein. Danach ist jeder Satz sofort bereit, auch acht Stunden später. 4 GB bleiben immer für andere Programme frei, höchstens 16 GB nutzt WOA für Carts. Ab 6 GB frei liegen bei laufender Sendung bis zu vier weitere Titel bereit. Wird der Speicher knapp, gibt WOA wieder welchen her. Kleine Rechner laden wie bisher nur den offenen Satz.
+- **Weniger Plattenzugriffe:** Steht die Sendung, fragt WOA nicht mehr hundertmal in der Sekunde nach der Größe des nächsten Titels.
+- **Notfall-Playlist leicht zu finden und zu füllen (#684):** Sie hat jetzt einen eigenen Eintrag unter Einstellungen und ein eigenes Fenster. Titel und Ordner zieht man aus dem Dateimanager, der Bibliothek oder der Sende-Playlist hinein, einzelne nimmt man mit einem Klick heraus. Unterordner zählen mit, fehlende Dateien sind markiert. Ist sie leer, steht das vor der Sendung neben „Auf Sendung“. Ein schon eingestellter Ordner gilt weiter.
+- **Am Pult steht nur noch, wobei du etwas tun kannst:** Lücken im Stream, Aussetzer und neu aufgebaute Verbindungen behebt WOA selbst. Sie stehen im Protokoll und erscheinen am Pult nur noch mit der neuen Einstellung „Technische Meldungen am Pult zeigen“ (Einstellungen › Radio). Dauert eine Störung an, sagt WOA, was zu tun ist: Internet prüfen, „Auf Sendung“ aus- und wieder einschalten oder WOA neu starten.
+- **Laden nimmt Rücksicht auf die Sendung:** Auf Rechnern mit zwei Kernen macht das Laden auf Vorrat Pausen und belegt höchstens einen halben Kern. Drückst du auf Start oder einen Cart, lädt WOA sofort mit voller Kraft. Schon gemessene Titel misst WOA beim Laden nicht noch einmal.
+- **Neuerungen einzeln abschaltbar:** Unter Einstellungen › Radio › „Laden und Rechenzeit“ stehen fünf Schalter, alle ab Werk an: alle Cart-Sätze laden, mehrere Titel im Voraus laden, beim Laden Rücksicht nehmen, Lautheit nur einmal messen, Sendung bevorzugt behandeln. So lässt sich im Betrieb vergleichen, was hilft. Der Stand der Schalter steht im Protokoll.
+- **Suche in den Einstellungen:** Mehrere Wörter finden jetzt auch dann etwas, wenn sie dort mit Bindestrich oder in anderer Reihenfolge stehen („notfall playlist“).
+- **Genauere Messwerte** (nur mit Zustimmung, nur Codes und Zahlen): Rechenzeit des Sendeprozesses zu jeder Pause im Stream, langsame Schreibvorgänge des Mitschnitts.
+- **Für Entwickler:** `broadcast-test --record` lässt im Dauertest den Mitschnitt mitlaufen und prüft seine Länge. Sind Carts belegt, lädt der Dauertest alle Sätze und startet jede Minute einen Cart aus einem anderen Satz. `scripts/schnelltest.sh` testet auf Rechnern mit wenig Kernen deutlich schneller.
+
 ## 0.42.80 — 2026-12-31
 
 Aus der ersten langen Sendung (31.12.2026, 8 Stunden 38 Minuten ohne Abriss): Zwei Löcher von 0,9 und 1,4 Sekunden, dazu elf kaum hörbare.

@@ -83,8 +83,8 @@ impl StreamStatus {
     /// Hinweis, wenn bei einem Ausfall nichts zu spielen wäre (#400).
     pub fn empty_emergency_hint(&self) -> Option<&'static str> {
         (self.emergency_files == 0 && !self.emergency).then_some(
-            "Notfall-Playlist ist leer: fällt der Ton aus, wird Stille gesendet. \
-             Dateien oder Ordner unter Einstellungen › Sendung eintragen.",
+            "Notfall-Playlist ist leer: Fällt der Ton aus, hören deine Hörer nichts. \
+             Für die nächste Sendung füllen: Einstellungen › Notfall-Playlist.",
         )
     }
 

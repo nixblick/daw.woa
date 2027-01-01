@@ -151,7 +151,7 @@ Meldungen auf dem Schirm, `wert` = Anzahl:
 
 Zeilen der Meldungszeile, einmal je Erscheinen: `radio.notice.pult_lost`,
 `radio.notice.trigger_lost`, `radio.notice.stream_silent`, `radio.notice.emergency`,
-`radio.notice.emergency_empty`, `radio.notice.stream`, `radio.notice.link`,
+`radio.notice.emergency_empty`, `radio.notice.stream`, `radio.notice.link`, `radio.notice.stuck`,
 `radio.notice.phone`, `radio.notice.output`, `radio.notice.save`, `radio.notice.other`.
 
 Sendung: Zähler aus dem Status von `woa-streamd` (#651). Die Oberfläche liest seine Status-Datei und meldet, wenn ein Zähler gewachsen ist, höchstens
@@ -204,7 +204,9 @@ Einzelne Ereignisse. Ohne Angabe ist `wert` 0.
 | `radio.streamd.loop_gap` | Pause des Sende-Takts ab 0,5 s, Millisekunden |
 | `radio.streamd.loop_gap_lock_ms` | zu jeder Pause: Warten auf den Empfang vom Pult, Millisekunden |
 | `radio.streamd.loop_gap_blocks` | zu jeder Pause: in dieser Runde kodierte Blöcke zu 20 ms; viele heißt, er holte Rückstand auf |
+| `radio.streamd.loop_gap_cpu_ms` | zu jeder Pause: eigene Rechenzeit des Sende-Takts, Millisekunden; viel weniger als die Pause heißt, er bekam keinen Kern |
 | `radio.recording.start`, `radio.recording.stop` | Mitschnitt beginnt, 1; endet, aufgenommene Sekunden |
+| `radio.recording.slow_ms` | Ein Schreibvorgang des Mitschnitts dauerte so viele Millisekunden (ab 500, höchstens einmal je Minute). Er hält nur den Mitschnitt auf, nicht das Pult |
 | `radio.process.throttled`, `radio.process.priority_failed` | Windows: Energiesparen nicht abgeschaltet, Vorrang nicht erhöht |
 | `radio.streamd.stalled` | Rückstand übersprungen, Blöcke zu 20 ms |
 | `radio.streamd.buffer_gap` | Puffer leer gelaufen oder gekürzt, wie oft seit der letzten Meldung |
@@ -229,6 +231,9 @@ Gesangseinsatz (Ramp) je gemessenem Playlist-Titel, `wert` = wie oft seit Progra
 | `radio.vocal.none.too_late` | Einsatz nach 45 s |
 | `radio.vocal.none.quiet`, `radio.vocal.none.low_rate` | stiller Titel, zu niedrige Dateirate |
 
+Vorrat: `radio.cart_stock_mb`, `wert` = MB im Speicher, sobald nach dem Start alle Cart-Sätze geladen
+sind oder der Platz dafür aufgebraucht ist.
+
 Cart-Wall: `radio.cart_set.switch_ms`, `wert` = Millisekunden, bis nach einem Satzwechsel alle
 Carts geladen sind.
 
@@ -241,7 +246,15 @@ Zustand mit der Zusammenfassung alle 120 s (Modul `woa_telemetry`):
 | `radio.playlist.running` | 1 = Playlist läuft |
 | `radio.voice.check_count` | Voice-Tracks auf „prüfen“ |
 | `radio.messages_visible` | höchste Zahl gleichzeitig gestapelter Meldungszeilen seit der letzten Zusammenfassung (höchstens 3) |
+| `radio.option.cart_stock` | 1 = „Alle Cart-Sätze in den Speicher laden“ ist an |
+| `radio.option.spare_titles` | 1 = „Mehrere Titel im Voraus laden“ ist an |
+| `radio.option.gentle_loading` | 1 = „Beim Laden Rücksicht auf die Sendung nehmen“ ist an |
+| `radio.option.reuse_measured` | 1 = „Lautheit nur einmal messen“ ist an |
+| `radio.option.prompt_air` | 1 = „Sendung bevorzugt behandeln“ ist an |
 | `radio.emergency_playlist.len` | Dateien der Notfall-Playlist, nur während der Sendung |
+
+Die Werte `radio.option.*` (Einstellungen › Radio › Laden und Rechenzeit) kommen zusätzlich sofort, wenn
+jemand den Schalter umlegt. So lässt sich eine Sendung mit und ohne eine Neuerung vergleichen.
 
 Warnungen des Radio-Teils tragen feste Namen (`radio.pult_faults`, `radio.mic_faults`,
 `radio.output_lost`, `radio.track_load_failed` usw.) statt `log.warn.<datei>.<zeile>`.

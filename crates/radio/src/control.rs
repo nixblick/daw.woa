@@ -1,7 +1,7 @@
 //! Control-Seite des Sendeablaufs: Playlist-Zeiger, Vorladen, Carts, Mitschnitt.
 //!
 //! Läuft nie im Audio-Thread. Dekodiert Dateien, legt den nächsten Titel beim [`Mixer`]
-//! bereit, schreibt den Mitschnitt aus dem Ring in eine WAV-Datei und gibt verworfene
+//! bereit, startet und beendet den Mitschnitt ([`crate::recorder`]) und gibt verworfene
 //! Puffer über den `basedrop`-Collector frei ([`Controller::pump`] regelmäßig aufrufen).
 
 use std::collections::HashMap;
@@ -15,11 +15,14 @@ use crate::codes::{self, Codes};
 use basedrop::{Collector, Owned, Shared};
 
 use crate::audio::{Measured, Stereo, load_stereo, measure};
+use crate::budget::Budget;
 use crate::cues::{CueEdit, CueHistory, Cues};
 use crate::events::{Action, EventClock, EventTable, MissedWhy};
 use crate::level::{auto_gain_db, db_to_gain};
 use crate::mixer::{Cmd, Mixer, NONE, Status};
 use crate::preload::{Poll, Preloader};
+use crate::recorder::{Ended, Recorder};
+use crate::tuning::Tuning;
 
 pub mod dj;
 mod duo;
@@ -32,13 +35,8 @@ pub use duo::{PartyDuoView, PartySideView};
 
 /// Kommandos im Flug zum Audio-Thread.
 const QUEUE: usize = 256;
-/// Sekunden Mitschnitt-Puffer zwischen Audio- und Control-Thread.
-const RECORD_QUEUE_SECONDS: usize = 8;
 /// So lang zählt ein noch ungemessener Titel bei der Planung eines harten Events.
 const UNMEASURED_SECONDS: f64 = 180.0;
-/// Eine Mitschnitt-Datei je so vielen Sekunden (WAV-Grenze 4 GiB).
-pub const RECORD_FILE_SECONDS: u64 = 3600;
-
 /// Wiederholen nach Art von Apple Music: aus, ganze Playlist, ein Titel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -68,131 +66,6 @@ impl Repeat {
             Repeat::All => "all",
             Repeat::One => "one",
         }
-    }
-}
-
-/// So oft kommt der Mitschnitt auf die Platte. Dazwischen liegt er im Speicher: Hängt die Platte,
-/// wartet der Control-Thread und mit ihm jede Taste, also selten schreiben statt bei jeder Runde.
-const RECORD_FLUSH_SECONDS: u64 = 5;
-/// Fasst mehr als [`RECORD_FLUSH_SECONDS`] bei 48 kHz (0,96 MB), damit nichts vorher schreibt.
-const RECORD_BUFFER_BYTES: usize = 1024 * 1024;
-
-type WavOut = hound::WavWriter<std::io::BufWriter<std::fs::File>>;
-
-/// Ein laufender Mitschnitt.
-struct Recording {
-    dir: PathBuf,
-    consumer: rtrb::Consumer<f32>,
-    writer: Option<(PathBuf, WavOut)>,
-    frames_in_file: u64,
-    rate: u32,
-    files: Vec<PathBuf>,
-    /// Freier Platz im Zielordner (Tests setzen eine eigene Funktion ein).
-    free: fn(&Path) -> Option<u64>,
-    /// Eine Datei je so vielen Frames ([`RECORD_FILE_SECONDS`]).
-    file_frames: u64,
-    /// Frames bis zur nächsten Frage nach dem freien Platz.
-    until_check: u64,
-}
-
-impl Recording {
-    /// Alle zehn Sekunden Ton: Bleibt weniger als die Reserve frei, endet der Mitschnitt, bevor
-    /// die Platte voll ist und auch das Speichern der Sendung scheitert.
-    fn check_space(&mut self) -> Result<(), String> {
-        // Zwei Schreibvorgänge lang, so fällt die Frage mit jedem zweiten zusammen.
-        self.until_check = u64::from(self.rate) * RECORD_FLUSH_SECONDS * 2;
-        match (self.free)(&self.dir) {
-            Some(b) if b < crate::platz::RESERVE_BYTES => Err(format!(
-                "Die Platte ist fast voll ({} MB frei)",
-                b / (1024 * 1024)
-            )),
-            _ => Ok(()),
-        }
-    }
-
-    fn open_file(&mut self) -> Result<(), String> {
-        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
-        let stamp = crate::utc_now_stamp();
-        let mut path = self.dir.join(format!("sendung-{stamp}.wav"));
-        let mut n = 1;
-        while path.exists() {
-            path = self.dir.join(format!("sendung-{stamp}-{n}.wav"));
-            n += 1;
-        }
-        let spec = hound::WavSpec {
-            channels: 2,
-            sample_rate: self.rate,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let w = hound::WavWriter::new(
-            std::io::BufWriter::with_capacity(RECORD_BUFFER_BYTES, file),
-            spec,
-        )
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-        tracing::info!(file = %path.display(), "mitschnitt file opened");
-        self.files.push(path.clone());
-        self.writer = Some((path, w));
-        self.frames_in_file = 0;
-        Ok(())
-    }
-
-    fn close_file(&mut self) -> Result<(), String> {
-        if let Some((p, w)) = self.writer.take() {
-            w.finalize().map_err(|e| format!("{}: {e}", p.display()))?;
-        }
-        Ok(())
-    }
-
-    fn flush(&mut self) -> Result<(), String> {
-        match self.writer.as_mut() {
-            Some((p, w)) => w.flush().map_err(|e| format!("{}: {e}", p.display())),
-            None => Ok(()),
-        }
-    }
-
-    /// Übernimmt alles, was im Ring liegt; alle [`RECORD_FLUSH_SECONDS`] kommt es samt gültigem
-    /// Dateikopf auf die Platte. So viel fehlt höchstens nach einem Absturz.
-    fn drain(&mut self) -> Result<(), String> {
-        let limit = self.file_frames;
-        let flush_every = u64::from(self.rate) * RECORD_FLUSH_SECONDS;
-        while self.consumer.slots() >= 2 {
-            if self.until_check.is_multiple_of(flush_every) {
-                self.flush()?;
-            }
-            // Vor dem Öffnen: Auf einer vollen Platte entsteht keine leere Datei.
-            if self.until_check == 0 {
-                self.check_space()?;
-            }
-            if self.writer.is_none() || self.frames_in_file >= limit {
-                self.close_file()?;
-                self.open_file()?;
-            }
-            self.until_check -= 1;
-            let (Ok(l), Ok(r)) = (self.consumer.pop(), self.consumer.pop()) else {
-                break;
-            };
-            if let Some((p, w)) = self.writer.as_mut() {
-                for s in [l, r] {
-                    let v = (s.clamp(-1.0, 1.0) * 32_767.0).round() as i16;
-                    w.write_sample(v)
-                        .map_err(|e| format!("{}: {e}", p.display()))?;
-                }
-            }
-            self.frames_in_file += 1;
-        }
-        Ok(())
-    }
-
-    /// Bisher aufgenommene Sekunden, über alle Dateien.
-    fn seconds(&self) -> u64 {
-        let full = (self.files.len() as u64).saturating_sub(1) * self.file_frames;
-        (full + self.frames_in_file) / u64::from(self.rate.max(1))
     }
 }
 
@@ -257,13 +130,30 @@ pub struct Controller {
     /// Schon dekodierte Carts (auch aus anderen Sätzen), damit ein Satzwechsel nicht jedes Mal
     /// alle Dateien neu liest (Rückmeldung 21.12.2026).
     cart_cache: CartCache,
+    /// Wie viel Ton der Rechner im Speicher halten darf, und wann zuletzt gefragt.
+    budget: Budget,
+    /// Abschaltbare Neuerungen beim Laden.
+    tuning: Tuning,
+    budget_at: Option<std::time::Instant>,
+    /// Wann zuletzt ein Titel auf Vorrat angefordert wurde.
+    spare_at: Option<std::time::Instant>,
     /// Carts, die gerade ein Hintergrund-Thread dekodiert (Platz, Pfad).
     cart_inflight: Vec<(usize, PathBuf)>,
+    /// Carts anderer Sätze, die nicht auf Vorrat passen oder nicht lesbar sind, samt der Grenze
+    /// des Zwischenspeichers beim Versuch ([`Self::take_stock_job`]).
+    stock_skip: HashMap<PathBuf, usize>,
+    /// Seit der letzten Meldung kam etwas auf Vorrat dazu.
+    stock_grew: bool,
+    /// Alles da: So lange nicht wieder suchen.
+    stock_rests: Option<std::time::Instant>,
     /// Gedrückte Carts, deren Datei noch lädt: starten von selbst, sobald sie da ist.
     cart_armed: Vec<ArmedCart>,
     /// Dekodierte Titel der Decks A bis C.
     decks: Vec<Option<Shared<Stereo>>>,
-    recording: Option<Recording>,
+    /// Schreibt in einem eigenen Thread; der Control-Thread wartet nie auf die Platte.
+    pub(crate) recording: Option<Recorder>,
+    /// Beendete Mitschnitte, deren Datei noch geschlossen wird.
+    recordings_closing: Vec<Recorder>,
     /// Stand von `status.record_dropped` bei der letzten Meldung (Samples).
     record_dropped_seen: u64,
     message: Option<String>,
@@ -513,15 +403,23 @@ impl Controller {
             cart_vocal: vec![None; CARTS],
             carts_on_air: vec![None; CART_VOICES],
             cart_cache: CartCache::default(),
+            budget: Budget::SMALL,
+            tuning: Tuning::default(),
+            budget_at: None,
+            spare_at: None,
             cart_inflight: Vec::new(),
+            stock_skip: HashMap::new(),
+            stock_grew: false,
+            stock_rests: None,
             cart_armed: Vec::new(),
             decks: vec![None; crate::DECKS],
             recording: None,
+            recordings_closing: Vec::new(),
             record_dropped_seen: 0,
             message: None,
             failed: Vec::new(),
             last_load: None,
-            preload: Preloader::new(rate.max(1)),
+            preload: Preloader::new(rate.max(1)).in_advance(),
             preload_key: Vec::new(),
             last_preloaded: false,
             queue_wait: std::time::Duration::ZERO,
@@ -539,7 +437,7 @@ impl Controller {
             pfl_source: None,
             events: EventClock::default(),
             event_files: HashMap::new(),
-            event_loader: Preloader::with_capacity(rate.max(1), 16),
+            event_loader: Preloader::with_capacity(rate.max(1), 16).in_advance(),
             event_waiting: Vec::new(),
             voice_loader: Preloader::new(rate.max(1)),
             wanted: None,
@@ -664,7 +562,7 @@ impl Controller {
                 !self
                     .cart_inflight
                     .iter()
-                    .any(|(s, p)| *s == a.slot && *p == a.path)
+                    .any(|(s, p)| (*s == a.slot || *s == STOCK) && *p == a.path)
             })
             .cloned()?;
         self.cart_inflight.push((a.slot, a.path.clone()));
@@ -712,6 +610,90 @@ impl Controller {
         }
     }
 
+    /// Nächstes Cart eines anderen Satzes auf Vorrat, wenn der aktive Satz fertig ist und der
+    /// Rechner genug Speicher frei hat. So sind nach dem Start bald alle Sätze da, und ein
+    /// Wechsel lädt nichts mehr. Fragt nicht nach den Dateien: Das läuft in jedem Takt.
+    pub fn take_stock_job(&mut self) -> Option<(usize, PathBuf)> {
+        let limit = self.budget.cart_bytes;
+        // In der Party gibt es keine Carts.
+        if !self.background
+            || self.duo.is_some()
+            || !self.budget.stocks_all_sets()
+            || !self.cart_inflight.is_empty()
+            || !self.unloaded.is_empty()
+            || !self.cart_armed.is_empty()
+            || self.stock_rests.is_some_and(|t| t.elapsed().as_secs() < 2)
+        {
+            return None;
+        }
+        // Ein Rest bleibt für Carts, die neu dazukommen.
+        let full = self.cart_cache.bytes() >= limit / 4 * 3;
+        let next = self
+            .show
+            .cart_sets
+            .iter()
+            .flat_map(|s| s.carts.iter().flatten())
+            .map(|c| &c.path)
+            .find(|p| {
+                !full
+                    && !self.cart_cache.has(p)
+                    // Erst wieder versuchen, wenn deutlich mehr Platz ist.
+                    && self.stock_skip.get(*p).is_none_or(|old| limit / 5 * 4 > *old)
+            })
+            .cloned();
+        let Some(path) = next else {
+            self.stock_rests = Some(std::time::Instant::now());
+            if std::mem::take(&mut self.stock_grew) {
+                let mb = i64::try_from(self.cart_cache.bytes() >> 20).unwrap_or(i64::MAX);
+                tracing::info!(
+                    art = codes::CART_STOCK_MB,
+                    wert = mb,
+                    "all cart sets loaded"
+                );
+            }
+            return None;
+        };
+        self.cart_inflight.push((STOCK, path.clone()));
+        Some((STOCK, path))
+    }
+
+    /// Ergebnis eines Auftrags aus [`Self::take_stock_job`]. Verdrängt nichts.
+    fn stock_decoded(&mut self, path: &Path, r: Result<(Stereo, Option<f64>), String>) {
+        let kept = match r {
+            Ok((s, _)) if stereo_bytes(&s) + self.cart_cache.bytes() > self.budget.cart_bytes => {
+                Some(self.budget.cart_bytes)
+            }
+            Ok((s, vocal)) => {
+                let buf = Shared::new(&self.collector.handle(), s);
+                self.cart_cache.put(path, buf, vocal);
+                self.stock_grew = true;
+                None
+            }
+            // Gemeldet wird das, wenn jemand den Satz öffnet. Bis dahin nicht noch einmal lesen.
+            Err(e) => {
+                tracing::debug!(error = %e, "cart not kept in stock");
+                Some(usize::MAX)
+            }
+        };
+        if let Some(limit) = kept {
+            self.stock_skip.insert(path.to_path_buf(), limit);
+        }
+    }
+
+    /// Platz, der auf diese Datei wartet, ein gedrückter zuerst.
+    fn slot_waiting_for(&self, path: &Path) -> Option<usize> {
+        let armed = self.cart_armed.iter().find(|a| a.path == path);
+        armed.map(|a| a.slot).or_else(|| {
+            self.unloaded.iter().find_map(|u| match u {
+                Unloaded::Cart(i) => {
+                    let c = self.show.carts.get(*i)?.as_ref()?;
+                    (c.path == path).then_some(*i)
+                }
+                _ => None,
+            })
+        })
+    }
+
     /// Ergebnis eines Hintergrund-Ladens: einsetzen, wenn der Platz noch darauf wartet.
     pub fn cart_decoded(
         &mut self,
@@ -721,6 +703,16 @@ impl Controller {
     ) {
         self.cart_inflight
             .retain(|(s, p)| !(*s == slot && p == path));
+        let slot = if slot == STOCK {
+            // Inzwischen gedrückt, oder sein Satz ist offen: gleich dorthin.
+            let Some(waiting) = self.slot_waiting_for(path) else {
+                self.stock_decoded(path, r);
+                return;
+            };
+            waiting
+        } else {
+            slot
+        };
         let wanted = self.unloaded.contains(&Unloaded::Cart(slot))
             && self
                 .show
@@ -732,6 +724,8 @@ impl Controller {
             Ok((s, vocal)) => {
                 let buf = Shared::new(&self.collector.handle(), s);
                 self.cart_cache.put(path, buf.clone(), vocal);
+                // Lesbar (geworden): darf wieder auf Vorrat.
+                self.stock_skip.remove(path);
                 if wanted {
                     self.unloaded.retain(|u| *u != Unloaded::Cart(slot));
                     self.cart_vocal[slot] = vocal;
@@ -923,7 +917,7 @@ impl Controller {
             tracing::warn!(art = "radio.queue_full", "radio command queue full");
             self.say(
                 codes::MSG_COMMAND_LOST,
-                "Befehl verloren (Warteschlange voll)".into(),
+                "Ein Tastendruck kam nicht an. Bitte noch einmal drücken.".into(),
             );
         }
     }
@@ -3174,48 +3168,100 @@ impl Controller {
         if self.recording.is_some() {
             return;
         }
-        let cap = self.rate as usize * 2 * RECORD_QUEUE_SECONDS;
-        let (producer, consumer) = rtrb::RingBuffer::new(cap);
-        self.recording = Some(Recording {
-            dir: dir.to_path_buf(),
-            consumer,
-            writer: None,
-            frames_in_file: 0,
-            rate: self.rate,
-            files: Vec::new(),
-            free: crate::platz::free_bytes,
-            file_frames: RECORD_FILE_SECONDS * u64::from(self.rate),
-            until_check: 0,
-        });
+        let (producer, recorder) = match Recorder::spawn(dir, self.rate) {
+            Ok(x) => x,
+            Err(e) => {
+                tracing::warn!(art = "radio.recording_failed", error = %e, "mitschnitt failed");
+                self.say(codes::MSG_RECORDING_FAILED, e);
+                return;
+            }
+        };
+        self.recording = Some(recorder);
         let owned = Owned::new(&self.collector.handle(), producer);
         tracing::info!(art = codes::RECORDING_START, wert = 1, "mitschnitt start");
         self.send(Cmd::Record(Some(owned)));
     }
 
-    /// Beendet den Mitschnitt; liefert die geschriebenen Dateien.
-    pub fn stop_recording(&mut self) -> Vec<PathBuf> {
+    /// Beendet den Mitschnitt, ohne auf die Platte zu warten: Den Rest schreibt der
+    /// Schreib-Thread, [`Self::pump`] meldet das Ergebnis.
+    pub fn stop_recording(&mut self) {
         self.send(Cmd::Record(None));
-        let Some(mut r) = self.recording.take() else {
-            return Vec::new();
-        };
-        let written = r.drain().and_then(|()| r.close_file());
+        if let Some(r) = self.recording.take() {
+            r.stop();
+            self.recordings_closing.push(r);
+        }
+    }
+
+    /// Wie [`Self::stop_recording`], wartet aber höchstens `timeout`, bis die Dateien geschlossen
+    /// sind, und liefert sie. Für das Ende des Programms: Danach schreibt niemand mehr.
+    pub fn finish_recording(&mut self, timeout: std::time::Duration) -> Vec<PathBuf> {
+        self.stop_recording();
+        let until = std::time::Instant::now() + timeout;
+        let mut files = Vec::new();
+        for mut r in std::mem::take(&mut self.recordings_closing) {
+            match r.wait(until) {
+                Some(e) => {
+                    files.extend(e.files.iter().cloned());
+                    self.recording_ended(e);
+                }
+                None => {
+                    tracing::warn!(
+                        art = "radio.recording_failed",
+                        "mitschnitt not closed in time, disk hangs"
+                    );
+                }
+            }
+        }
+        files
+    }
+
+    /// Ein Schreib-Thread hat seine letzte Datei geschlossen.
+    fn recording_ended(&mut self, e: Ended) {
         tracing::info!(
             art = codes::RECORDING_STOP,
-            wert = r.seconds(),
+            wert = e.seconds,
             "mitschnitt stop"
         );
-        if let Err(e) = written {
+        if let Some(e) = e.error {
             tracing::warn!(art = "radio.recording_failed", error = %e, "mitschnitt failed");
             self.say(codes::MSG_RECORDING_FAILED, e);
         }
-        r.files
+    }
+
+    /// Meldungen der Schreib-Threads abholen.
+    fn recording_tick(&mut self) {
+        if let Some(e) = self.recording.as_mut().and_then(Recorder::poll) {
+            // Von selbst zu Ende: Platte voll, nicht beschreibbar oder Thread weg.
+            self.recording = None;
+            self.send(Cmd::Record(None));
+            let why = e.error.unwrap_or_else(|| "Schreiben abgebrochen".into());
+            tracing::warn!(art = "radio.recording_stopped", error = %why, "mitschnitt failed, stopped");
+            let kept = if e.closed && !e.files.is_empty() {
+                ". Das Aufgenommene ist gespeichert"
+            } else {
+                ""
+            };
+            self.say(
+                codes::MSG_RECORDING_STOPPED,
+                format!("Mitschnitt angehalten: {why}{kept}"),
+            );
+        }
+        let mut ended = Vec::new();
+        self.recordings_closing.retain_mut(|r| match r.poll() {
+            Some(e) => {
+                ended.push(e);
+                false
+            }
+            None => true,
+        });
+        for e in ended {
+            self.recording_ended(e);
+        }
     }
 
     /// Datei, in die gerade mitgeschnitten wird.
     pub fn recording_file(&self) -> Option<&Path> {
-        self.recording
-            .as_ref()
-            .and_then(|r| r.writer.as_ref().map(|(p, _)| p.as_path()))
+        self.recording.as_ref().and_then(Recorder::file)
     }
 
     pub fn is_recording(&self) -> bool {
@@ -3225,7 +3271,7 @@ impl Controller {
     // ---- Takt des Control-Threads ----------------------------------------------------
 
     /// Regelmäßig aufrufen (alle paar Millisekunden): nächsten Titel bereitlegen,
-    /// Mitschnitt schreiben, alte Puffer freigeben.
+    /// Meldungen des Mitschnitts abholen, alte Puffer freigeben.
     pub fn pump(&mut self) {
         self.pump_at(wall_now());
     }
@@ -3234,7 +3280,10 @@ impl Controller {
     /// Zeit-Events mit einer simulierten Uhr.
     pub fn pump_at(&mut self, now: f64) {
         self.sync_voices();
+        self.budget_tick();
         self.preload_tick();
+        self.spare_tick();
+        self.pace_tick(now);
         self.pump_queue();
         self.wanted_tick();
         self.resume_tick();
@@ -3275,18 +3324,21 @@ impl Controller {
         } else {
             want.first().copied()
         };
-        if !self.shuffle
-            && let Some(n) = from.and_then(|i| self.show.next_music(i))
-            // Im Stand keinen langen Mix auf Verdacht: Er belegt Lader und Speicher.
-            && (self.running || !is_long(&self.show.playlist[n].path))
-        {
-            want.push(n);
-        }
-        let key: Vec<u32> = want.iter().map(|&i| self.show.playlist[i].uid).collect();
+        let next = from
+            .filter(|_| !self.shuffle)
+            .and_then(|i| self.show.next_music(i));
+        want.extend(next);
+        let mut key: Vec<u32> = want.iter().map(|&i| self.show.playlist[i].uid).collect();
+        key.push(u32::from(self.running));
         if key == self.preload_key {
             return;
         }
         self.preload_key = key;
+        // Im Stand keinen langen Mix auf Verdacht: Er belegt Lader und Speicher. Erst hier
+        // gefragt, nicht in jedem Takt: Das liest von der Platte.
+        if !self.running && next.is_some_and(|n| is_long(&self.show.playlist[n].path)) {
+            want.pop();
+        }
         for i in want {
             let Some(e) = self.show.playlist.get(i) else {
                 continue;
@@ -3295,8 +3347,114 @@ impl Controller {
             if self.event_runs.contains_key(&e.uid) {
                 continue;
             }
-            let path = e.path.clone();
-            self.preload.request(&path);
+            let known = e.known().filter(|_| self.tuning.reuse_measured);
+            self.preload.request_measured(&e.path, known);
+        }
+    }
+
+    /// Wartet jemand auf eine Datei, die nur auf Vorrat lädt, oder wird die Zeit knapp? Dann
+    /// laden alle mit voller Kraft ([`woa_engine::pace`]).
+    fn pace_tick(&self, now: f64) {
+        /// So lange vor dem Bedarf endet die Rücksicht.
+        const SOON: f64 = 30.0;
+        // Welcher Titel folgt, steht bei Zufall und Wiederholen nicht in der Playlist: Es zählt
+        // jeder, der gerade lädt.
+        let title_soon =
+            || self.running && self.remaining_title() < SOON && self.preload.any_pending();
+        // Der neue Satz wartet, bis das Cart auf Vorrat fertig ist.
+        let set_waits = || {
+            self.cart_inflight.iter().any(|(s, _)| *s == STOCK)
+                && self.unloaded.iter().any(|u| matches!(u, Unloaded::Cart(_)))
+        };
+        if !self.cart_armed.is_empty()
+            || set_waits()
+            || self.event_waiting.iter().any(|w| w.at as f64 - now < SOON)
+            || title_soon()
+        {
+            woa_engine::pace::hurry();
+        }
+    }
+
+    /// Fragt ab und zu nach dem freien Speicher und passt die Vorräte an (nur im Betrieb).
+    fn budget_tick(&mut self) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+        if !self.background || self.budget_at.is_some_and(|t| t.elapsed() < EVERY) {
+            return;
+        }
+        self.budget_at = Some(std::time::Instant::now());
+        let free = crate::process::memory().map(|(free, _)| free);
+        self.set_budget(Budget::for_free_mb(free, self.cart_cache.bytes()));
+    }
+
+    /// Schaltet Neuerungen beim Laden aus oder ein. Was für das ganze Programm gilt, schaltet
+    /// [`Tuning::apply_globals`].
+    pub fn set_tuning(&mut self, t: Tuning) {
+        self.tuning = t;
+        self.stock_skip.clear();
+        self.set_budget(self.budget);
+        // Eingeschaltet: gleich nachsehen, was der Rechner hergibt.
+        self.budget_at = None;
+    }
+
+    pub(crate) fn set_budget(&mut self, mut b: Budget) {
+        if !self.tuning.cart_stock {
+            b.cart_bytes = Budget::SMALL.cart_bytes;
+        }
+        if !self.tuning.spare_titles {
+            b.spare_titles = Budget::SMALL.spare_titles;
+        }
+        self.cart_cache.set_limit(b.cart_bytes);
+        if b.spare_titles != self.budget.spare_titles {
+            tracing::info!(spare_titles = b.spare_titles, "titles kept in reserve");
+            // Weniger Platz: Der nächste Titel und der Cue bleiben, der Vorrat dahinter geht.
+            let keep: Vec<PathBuf> = self
+                .show
+                .playlist
+                .iter()
+                .filter(|e| self.preload_key.contains(&e.uid))
+                .map(|e| e.path.clone())
+                .collect();
+            self.preload
+                .set_capacity(crate::preload::MAX_READY + b.spare_titles, &keep);
+        }
+        self.budget = b;
+    }
+
+    /// Der nächste Takt darf wieder einen Titel auf Vorrat laden.
+    #[cfg(test)]
+    pub(crate) fn spare_now(&mut self) {
+        self.spare_at = None;
+    }
+
+    /// Lädt bei laufender Sendung weitere Titel auf Vorrat: Hängt oder verschwindet das Laufwerk
+    /// mit der Musik, geht die Sendung aus dem Speicher weiter. Einer nach dem anderen mit
+    /// Abstand, damit der Vorrat keine Lastspitze macht.
+    fn spare_tick(&mut self) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+        /// Längere Titel (Mixe) kosten zu viel Speicher.
+        const LONGEST_SECONDS: f64 = 600.0;
+        if self.budget.spare_titles == 0 || !self.running || self.shuffle || self.duo.is_some() {
+            return;
+        }
+        if self.spare_at.is_some_and(|t| t.elapsed() < EVERY) {
+            return;
+        }
+        self.spare_at = Some(std::time::Instant::now());
+        // Der nächste Titel gehört `preload_tick`, der Vorrat beginnt dahinter.
+        let mut at = self.current_index().and_then(|i| self.show.next_music(i));
+        for _ in 0..self.budget.spare_titles {
+            at = at.and_then(|i| self.show.next_music(i));
+            let Some(e) = at.and_then(|i| self.show.playlist.get(i)) else {
+                return;
+            };
+            if e.seconds.is_some_and(|s| s <= LONGEST_SECONDS)
+                && !self.event_runs.contains_key(&e.uid)
+                && !self.preload.knows(&e.path)
+            {
+                let known = e.known().filter(|_| self.tuning.reuse_measured);
+                self.preload.request_measured(&e.path, known);
+                return;
+            }
         }
     }
 
@@ -3326,26 +3484,7 @@ impl Controller {
         if let Some(m) = self.guests.poll() {
             self.say(codes::MSG_GUEST_NOTICE, m);
         }
-        if let Some(r) = self.recording.as_mut()
-            && let Err(e) = r.drain()
-        {
-            tracing::warn!(art = "radio.recording_stopped", error = %e, "mitschnitt failed, stopped");
-            // Nicht `stop_recording`: Das schriebe den Rest des Rings auf die volle Platte.
-            self.send(Cmd::Record(None));
-            let kept = self
-                .recording
-                .take()
-                .is_some_and(|mut r| r.close_file().is_ok() && !r.files.is_empty());
-            let kept = if kept {
-                ". Das Aufgenommene ist gespeichert"
-            } else {
-                ""
-            };
-            self.say(
-                codes::MSG_RECORDING_STOPPED,
-                format!("Mitschnitt angehalten: {e}{kept}"),
-            );
-        }
+        self.recording_tick();
         let dropped = self.status.record_dropped.load(Ordering::Relaxed);
         if dropped > self.record_dropped_seen {
             let frames = (dropped - self.record_dropped_seen) / 2;
@@ -3357,10 +3496,8 @@ impl Controller {
                 ms,
                 "mitschnitt: samples dropped (queue full)"
             );
-            self.say(
-                codes::MSG_RECORDING_DROPPED,
-                format!("Mitschnitt: {ms} ms verloren"),
-            );
+            // Nur ins Protokoll: Tun kann der Moderator nichts.
+            self.note(codes::MSG_RECORDING_DROPPED);
         }
         if !self.running {
             return;
@@ -4507,15 +4644,25 @@ fn is_quick(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.len() <= limit)
 }
 
-/// So viel dekodiertes Audio hält der Cart-Zwischenspeicher höchstens (Bytes).
-const CART_CACHE_BYTES: usize = 768 << 20;
+/// Platz eines Auftrags, der zu keiner Taste gehört ([`Controller::take_stock_job`]).
+const STOCK: usize = usize::MAX;
 
-/// Dekodierte Carts nach Pfad und Dateistand, begrenzt auf [`CART_CACHE_BYTES`]; was am
+/// Dekodierte Carts nach Pfad und Dateistand, begrenzt auf `limit` Bytes ([`Budget`]); was am
 /// längsten nicht gebraucht wurde, fällt zuerst heraus.
-#[derive(Default)]
 struct CartCache {
     items: Vec<CartCached>,
     tick: u64,
+    limit: usize,
+}
+
+impl Default for CartCache {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            tick: 0,
+            limit: Budget::SMALL.cart_bytes,
+        }
+    }
 }
 
 struct CartCached {
@@ -4531,6 +4678,11 @@ fn stereo_bytes(s: &Stereo) -> usize {
 }
 
 impl CartCache {
+    /// Liegt die Datei hier? Ohne Blick auf die Platte, vielleicht also in einem alten Stand.
+    fn has(&self, path: &Path) -> bool {
+        self.items.iter().any(|c| c.path == path)
+    }
+
     fn get(&mut self, path: &Path) -> Option<(Shared<Stereo>, Option<f64>)> {
         let stamp = crate::audio::file_stamp(path);
         self.tick += 1;
@@ -4545,7 +4697,7 @@ impl CartCache {
 
     fn put(&mut self, path: &Path, buf: Shared<Stereo>, vocal: Option<f64>) {
         self.items.retain(|c| c.path != path);
-        if stereo_bytes(&buf) > CART_CACHE_BYTES {
+        if stereo_bytes(&buf) > self.limit {
             return;
         }
         self.tick += 1;
@@ -4556,13 +4708,20 @@ impl CartCache {
             vocal,
             used: self.tick,
         });
-        while self
-            .items
-            .iter()
-            .map(|c| stereo_bytes(&c.buf))
-            .sum::<usize>()
-            > CART_CACHE_BYTES
-        {
+        self.shrink();
+    }
+
+    fn bytes(&self) -> usize {
+        self.items.iter().map(|c| stereo_bytes(&c.buf)).sum()
+    }
+
+    fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+        self.shrink();
+    }
+
+    fn shrink(&mut self) {
+        while self.bytes() > self.limit {
             let Some(oldest) = self
                 .items
                 .iter()
@@ -4582,121 +4741,119 @@ pub(crate) fn cart_vocal_start(s: &Stereo, rate: u32) -> Option<f64> {
 }
 
 #[cfg(test)]
-mod recording_tests {
+mod cart_cache_tests {
     use super::*;
 
-    fn recording(dir: &Path, free: fn(&Path) -> Option<u64>) -> (rtrb::Producer<f32>, Recording) {
-        let (p, consumer) = rtrb::RingBuffer::new(4_000);
-        let r = Recording {
-            dir: dir.to_path_buf(),
-            consumer,
-            writer: None,
-            frames_in_file: 0,
-            rate: 8,
-            files: Vec::new(),
-            free,
-            file_frames: 500,
-            until_check: 0,
+    /// Nach dem Start holt WOA alle Sätze in den Speicher, wenn genug davon frei ist. Der Wechsel
+    /// des Satzes lädt dann nichts mehr. Auf kleinen Rechnern bleibt es beim aktiven Satz.
+    #[test]
+    fn all_cart_sets_are_stocked_only_with_enough_memory() {
+        let sound = |frames: usize| Stereo {
+            left: vec![0.1; frames],
+            right: vec![0.1; frames],
         };
-        (p, r)
-    }
-
-    /// Beim Wechsel zur nächsten Datei fehlt kein Sample und keins ist doppelt.
-    #[test]
-    fn the_next_file_continues_without_a_gap() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (mut p, mut r) = recording(tmp.path(), |_| None);
-        for i in 0..1_200i32 {
-            p.push(i as f32 / 32_767.0).unwrap();
-            p.push(-i as f32 / 32_767.0).unwrap();
+        let mut show = crate::RadioShow::default();
+        // Die Dateien gibt es nicht: Der Stand ist beide Male derselbe (keiner).
+        for (set, names) in [(1, vec!["a", "zu-gross"]), (2, vec!["kaputt", "b"])] {
+            show.cart_sets[set].carts = names.iter().map(|n| Some(CartEntry::new(*n))).collect();
         }
-        r.drain().unwrap();
-        r.close_file().unwrap();
-        assert_eq!(r.files.len(), 3);
-        let mut left = Vec::new();
-        for f in &r.files {
-            let s: Vec<i16> = hound::WavReader::open(f)
-                .unwrap()
-                .into_samples::<i16>()
-                .map(Result::unwrap)
-                .collect();
-            left.extend(s.chunks(2).map(|c| i32::from(c[0])));
-        }
-        assert_eq!(left, (0..1_200).collect::<Vec<i32>>());
-    }
+        let (mut c, _m) = Controller::new_deferred(show, 48_000);
+        c.set_background_loading(true);
+        c.budget = Budget::SMALL;
+        assert_eq!(c.take_stock_job(), None, "wenig Speicher: kein Vorrat");
 
-    /// Eine träge Platte hält jede Taste auf: Die Datei wächst nur alle fünf Sekunden und ist
-    /// danach auch ohne Stopp lesbar.
-    #[test]
-    fn the_disk_is_touched_every_five_seconds_only() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (mut p, mut r) = recording(tmp.path(), |_| None);
-        let mut sizes = Vec::new();
-        // 16 Sekunden bei 8 Hz, eine Runde je Frame.
-        for _ in 0..16 * 8 {
-            p.push(0.5).unwrap();
-            p.push(0.5).unwrap();
-            r.drain().unwrap();
-            sizes.push(std::fs::metadata(&r.files[0]).unwrap().len());
+        c.budget = Budget {
+            cart_bytes: Budget::SMALL.cart_bytes + (4 << 20),
+            ..Budget::SMALL
+        };
+        c.cart_cache.set_limit(c.budget.cart_bytes);
+        let mut asked = Vec::new();
+        while let Some((slot, p)) = c.take_stock_job() {
+            assert_eq!(c.take_stock_job(), None, "einer nach dem anderen");
+            let name = p.to_string_lossy().into_owned();
+            let r = match name.as_str() {
+                "kaputt" => Err("nicht lesbar".into()),
+                "zu-gross" => Ok((sound(110 << 20), None)),
+                _ => Ok((sound(48_000), Some(1.5))),
+            };
+            c.cart_decoded(slot, &p, r);
+            asked.push(name);
         }
-        sizes.dedup();
-        // Leer, dann 5, 10 und 15 Sekunden zu 4 Byte je Frame.
-        assert_eq!(sizes, [0, 44 + 160, 44 + 320, 44 + 480]);
-        let w = hound::WavReader::open(&r.files[0]).unwrap();
-        assert_eq!(w.duration(), 15 * 8);
-        assert_eq!(r.seconds(), 16);
-    }
+        assert_eq!(
+            asked,
+            ["a", "zu-gross", "kaputt", "b"],
+            "jeder genau einmal"
+        );
+        assert_eq!(c.take_message(), None, "der Moderator erfährt davon nichts");
 
-    /// Kurz vor voller Platte endet der Mitschnitt mit Meldung, die Datei bleibt lesbar.
-    #[test]
-    fn a_nearly_full_disk_ends_the_recording_with_a_readable_file() {
-        use std::sync::atomic::AtomicU32;
-        static ASKED: AtomicU32 = AtomicU32::new(0);
-        let tmp = tempfile::tempdir().unwrap();
-        let (mut p, mut r) = recording(tmp.path(), |_| {
-            // Beim zweiten Fragen (nach zehn Sekunden Ton) ist die Platte fast voll.
-            Some(if ASKED.fetch_add(1, Ordering::Relaxed) == 0 {
-                u64::MAX
-            } else {
-                1024 * 1024
-            })
+        // Abgeschaltet gelten die alten Grenzen, auch wenn Speicher frei ist.
+        let big = c.budget;
+        c.set_tuning(Tuning {
+            cart_stock: false,
+            spare_titles: false,
+            ..Tuning::default()
         });
-        for _ in 0..400 {
-            p.push(0.5).unwrap();
-        }
-        let e = r.drain().unwrap_err();
-        assert!(e.contains("fast voll"), "{e}");
-        r.close_file().unwrap();
-        assert_eq!(hound::WavReader::open(&r.files[0]).unwrap().duration(), 80);
+        c.set_budget(Budget {
+            spare_titles: 4,
+            ..big
+        });
+        assert_eq!(c.budget, Budget::SMALL);
+        c.set_tuning(Tuning::default());
+        c.set_budget(big);
+        assert_eq!(c.budget, big);
+
+        c.select_cart_set(1).unwrap();
+        assert!(c.carts[0].is_some(), "sofort da");
+        assert_eq!(c.cart_vocal[0], Some(1.5));
+        assert!(c.carts[1].is_none() && c.unloaded.contains(&Unloaded::Cart(1)));
+        c.stock_rests = None;
+        assert_eq!(c.take_stock_job(), None, "der offene Satz geht vor");
     }
 
-    /// Der ganze Weg im Betrieb: Ist kein Platz, entsteht keine Datei; wird er knapp, endet die
-    /// Datei dort und der Rest des Rings wird nicht mehr geschrieben.
+    /// Ein Cart lädt gerade auf Vorrat, da öffnet der Moderator seinen Satz und drückt es: Es
+    /// wird kein zweites Mal gelesen und startet, sobald es da ist.
     #[test]
-    fn the_running_recording_stops_on_a_nearly_full_disk() {
-        for (first, frames) in [(0, None), (u64::MAX, Some(80))] {
-            let tmp = tempfile::tempdir().unwrap();
-            let (mut c, _mixer) = Controller::new(RadioShow::default(), 48_000);
-            let (mut p, mut r) =
-                recording(tmp.path(), if first == 0 { |_| Some(0) } else { |_| None });
-            if first != 0 {
-                // Die erste Frage ist beantwortet, die nächste kommt nach 80 Frames.
-                r.until_check = 80;
-                r.free = |_| Some(0);
-            }
-            for _ in 0..400 {
-                p.push(0.5).unwrap();
-            }
-            c.recording = Some(r);
-            c.pump();
-            assert!(!c.is_recording());
-            assert!(c.take_message().is_some_and(|m| m.contains("fast voll")));
-            let files: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().flatten().collect();
-            assert_eq!(files.len(), usize::from(frames.is_some()));
-            for f in files {
-                let w = hound::WavReader::open(f.path()).unwrap();
-                assert_eq!(Some(w.duration()), frames);
-            }
+    fn a_cart_from_stock_goes_straight_to_the_waiting_key() {
+        let mut show = crate::RadioShow::default();
+        show.cart_sets[1].carts = vec![Some(CartEntry::new("a"))];
+        let (mut c, _m) = Controller::new_deferred(show, 48_000);
+        c.set_background_loading(true);
+        c.budget.cart_bytes += 4 << 20;
+        c.cart_cache.set_limit(c.budget.cart_bytes);
+        let (slot, p) = c.take_stock_job().unwrap();
+        c.select_cart_set(1).unwrap();
+        c.trigger_cart(0);
+        assert!(c.cart_armed(0));
+        assert_eq!(c.take_urgent_cart_job(), None, "lädt schon");
+        let s = Stereo {
+            left: vec![0.1; 4_800],
+            right: vec![0.1; 4_800],
+        };
+        c.cart_decoded(slot, &p, Ok((s, None)));
+        assert!(c.carts[0].is_some() && !c.cart_loading(0) && !c.cart_armed(0));
+        assert_eq!(c.take_cart_job(), None);
+    }
+
+    /// Schrumpft die Grenze, weil der Rechner knapp wird, fällt das am längsten Ungenutzte heraus.
+    #[test]
+    fn a_smaller_limit_drops_the_oldest() {
+        let collector = Collector::new();
+        let buf = || {
+            let half = vec![0.0f32; 1_000];
+            let s = Stereo {
+                left: half.clone(),
+                right: half,
+            };
+            Shared::new(&collector.handle(), s)
+        };
+        let mut c = CartCache::default();
+        for name in ["a", "b", "c"] {
+            c.put(Path::new(name), buf(), None);
         }
+        assert_eq!(c.bytes(), 24_000);
+        assert!(c.get(Path::new("a")).is_some());
+        c.set_limit(16_000);
+        assert!(c.get(Path::new("b")).is_none());
+        assert!(c.get(Path::new("a")).is_some() && c.get(Path::new("c")).is_some());
     }
 }

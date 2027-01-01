@@ -23,9 +23,10 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
+use woa_radio::audio::Stereo;
 use woa_radio::{Controller, RadioShow};
 use woa_stream::link::{self, Feeder};
 use woa_stream::status::{self, StreamStatus};
@@ -185,7 +186,13 @@ fn thread_faults(name: &str) -> Option<u64> {
 /// Feeder, Bericht). Bis 0.5.1 lief beides in einer Schleife; das Dekodieren beim Neustart
 /// der Playlist (rund 250 ms für 3 min MP3) hielt den Takt an, daher die Bündel zu später
 /// Blöcke im Dauertest vom 30.10.2026.
-pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> Result<(), String> {
+pub fn cmd_broadcast_ui(
+    radio: &Path,
+    link: &Path,
+    rate: u32,
+    seconds: f64,
+    record: Option<&Path>,
+) -> Result<(), String> {
     let show = RadioShow::load(radio)?;
     if show.playlist.is_empty() {
         return Err(format!("{}: Playlist ist leer", radio.display()));
@@ -198,6 +205,9 @@ pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> R
     let (producer, consumer) = rtrb::RingBuffer::new(rate as usize * 4);
     c.set_stream_output(Some(producer));
     let feeder = Feeder::spawn(consumer, rate, link.to_path_buf())?;
+    if let Some(dir) = record {
+        c.start_recording_in(dir);
+    }
     c.start();
     if let Some(m) = c.take_message() {
         return Err(m);
@@ -208,6 +218,7 @@ pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> R
     let files: Vec<PathBuf> = c.show().playlist.iter().map(|e| e.path.clone()).collect();
     c.set_events(hourly_event(&files));
     let (mut deck_at, mut deck_n) = (Instant::now() + Duration::from_secs(20), 0usize);
+    let mut carts = CartDesk::new(c.show(), rate)?;
     let total = (seconds.max(0.0) * f64::from(rate)) as u64;
     let clock = Arc::new(Clock::default());
     let (late_tx, mut late_rx) = rtrb::RingBuffer::<Late>::new(4096);
@@ -227,6 +238,7 @@ pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> R
     let mut next_note = start + Duration::from_secs(60);
     loop {
         c.load_next_deck();
+        carts.turn(&mut c, start);
         c.pump();
         if Instant::now() >= deck_at {
             deck_at += Duration::from_secs(120);
@@ -306,9 +318,112 @@ pub fn cmd_broadcast_ui(radio: &Path, link: &Path, rate: u32, seconds: f64) -> R
     if ticker.join().is_err() {
         return Err("Takt-Thread abgestürzt".into());
     }
+    c.finish_recording(Duration::from_secs(30));
+    if let Some(m) = c.take_message() {
+        ui_log(start, &m);
+    }
     // Nur den Feeder lösen: Der Sendeprozess gehört dem Test.
     drop(feeder);
     Ok(())
+}
+
+type DecodedCart = (usize, PathBuf, Result<(Stereo, Option<f64>), String>);
+
+/// Bedient die Carts der Testsendung wie jemand am Pult: jede Minute ein anderer Satz und daraus
+/// ein Cart. Geladen wird wie im Pult in zwei Threads, auch der Vorrat der übrigen Sätze. Ohne
+/// belegte Carts tut es nichts.
+struct CartDesk {
+    jobs: mpsc::Sender<(usize, PathBuf)>,
+    urgent: mpsc::Sender<(usize, PathBuf)>,
+    done: mpsc::Receiver<DecodedCart>,
+    /// Alle belegten Plätze (Satz, Platz), reihum durch die Sätze.
+    places: Vec<(usize, usize)>,
+    press_at: Instant,
+    pressed: usize,
+}
+
+impl CartDesk {
+    const EVERY: Duration = Duration::from_secs(60);
+
+    fn new(show: &RadioShow, rate: u32) -> Result<Self, String> {
+        let (tx, done) = mpsc::channel();
+        let loader = |tx: mpsc::Sender<DecodedCart>| {
+            let (jobs, rx) = mpsc::channel::<(usize, PathBuf)>();
+            std::thread::Builder::new()
+                .name("woa-test-carts".into())
+                .spawn(move || {
+                    for (slot, p) in rx {
+                        let sent = woa_engine::pace::relaxed(|| {
+                            let r = woa_radio::station::decode_cart(&p, rate);
+                            let sent = tx.send((slot, p, r)).is_ok();
+                            woa_engine::pace::step();
+                            sent
+                        });
+                        if !sent {
+                            return;
+                        }
+                    }
+                })
+                .map(|_| jobs)
+                .map_err(|e| format!("Cart-Thread: {e}"))
+        };
+        Ok(Self {
+            jobs: loader(tx.clone())?,
+            urgent: loader(tx)?,
+            done,
+            places: cart_places(show),
+            press_at: Instant::now() + Duration::from_secs(10),
+            pressed: 0,
+        })
+    }
+
+    /// Eine Runde der Schleife.
+    fn turn(&mut self, c: &mut Controller, start: Instant) {
+        while let Ok((slot, p, r)) = self.done.try_recv() {
+            c.cart_decoded(slot, &p, r);
+        }
+        if let Some(job) = c.take_urgent_cart_job() {
+            self.urgent.send(job).ok();
+        } else if let Some(job) = c.take_cart_job().or_else(|| c.take_stock_job()) {
+            self.jobs.send(job).ok();
+        }
+        if self.places.is_empty() || Instant::now() < self.press_at {
+            return;
+        }
+        self.press_at += Self::EVERY;
+        let (set, slot) = self.places[self.pressed % self.places.len()];
+        self.pressed += 1;
+        if let Err(e) = c.select_cart_set(set) {
+            ui_log(start, &format!("Cart-Satz {}: {e}", set + 1));
+            return;
+        }
+        let ready = if c.cart_loading(slot) {
+            "lädt noch"
+        } else {
+            "bereit"
+        };
+        c.trigger_cart(slot);
+        ui_log(
+            start,
+            &format!("Cart Satz {} Platz {}: {ready}", set + 1, slot + 1),
+        );
+    }
+}
+
+/// Belegte Plätze (Satz, Platz), so geordnet, dass der Satz jedes Mal wechselt.
+fn cart_places(show: &RadioShow) -> Vec<(usize, usize)> {
+    let filled = |set: usize, slot: usize| {
+        let carts = if set == show.cart_set {
+            Some(&show.carts)
+        } else {
+            show.cart_sets.get(set).map(|s| &s.carts)
+        };
+        carts.and_then(|c| c.get(slot)).is_some_and(Option::is_some)
+    };
+    (0..woa_radio::CARTS)
+        .flat_map(|slot| (0..woa_radio::cart_sets::CART_SETS).map(move |set| (set, slot)))
+        .filter(|&(set, slot)| filled(set, slot))
+        .collect()
 }
 
 /// Ein weiches Event je Stunde mit der zweiten Datei der Playlist, 5 min nach jetzt.
@@ -334,6 +449,24 @@ fn hourly_event(files: &[PathBuf]) -> woa_radio::events::EventTable {
     }
 }
 
+/// Länge aller Mitschnitt-Dateien in `dir` in Sekunden; ein Fehler nennt die kaputte Datei.
+fn recorded_seconds(dir: &Path) -> Result<f64, String> {
+    let mut sum = 0.0;
+    for f in std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .flatten()
+    {
+        // Hart beendet, bevor das erste Mal geschrieben wurde: kein Ton, aber auch nicht kaputt.
+        if f.metadata().is_ok_and(|m| m.len() == 0) {
+            continue;
+        }
+        let r =
+            hound::WavReader::open(f.path()).map_err(|e| format!("{}: {e}", f.path().display()))?;
+        sum += f64::from(r.duration()) / f64::from(r.spec().sample_rate.max(1));
+    }
+    Ok(sum)
+}
+
 /// Einstellungen von `broadcast-test`.
 #[derive(Debug, Clone)]
 pub struct TestPlan {
@@ -344,6 +477,8 @@ pub struct TestPlan {
     pub cfg: StreamConfig,
     /// Ordner für Link, Status und Log; Vorgabe ist ein Temp-Ordner.
     pub data: PathBuf,
+    /// Mitschnitt laufen lassen und am Ende seine Länge prüfen.
+    pub record: bool,
     /// Bericht als JSON (optional).
     pub report: Option<PathBuf>,
     /// Frist für die erste Übernahme durch die Oberfläche.
@@ -369,6 +504,8 @@ pub struct Report {
     pub live_trims: u64,
     pub reconnects: u32,
     pub bytes_sent: u64,
+    /// Länge aller Mitschnitt-Dateien (nur mit `--record`).
+    pub recorded_seconds: Option<f64>,
     pub ui_killed: bool,
     /// Messdauer der ersten und der neu gestarteten Oberfläche (zählt in keine Frist).
     pub measure_ms: Option<u64>,
@@ -379,6 +516,11 @@ pub struct Report {
     pub passed: bool,
 }
 
+/// Ordner der Mitschnitte dieses Tests.
+fn record_dir(plan: &TestPlan) -> PathBuf {
+    plan.data.join(woa_radio::RECORDINGS_DIR)
+}
+
 fn spawn_ui(
     plan: &TestPlan,
     link: &Path,
@@ -387,8 +529,15 @@ fn spawn_ui(
     base: UiCounts,
 ) -> Result<(Child, Arc<OnceLock<u64>>), String> {
     let exe = std::env::current_exe().map_err(|e| format!("eigenes Programm: {e}"))?;
-    let mut child = Command::new(exe)
-        .arg("broadcast-ui")
+    let mut cmd = Command::new(exe);
+    if plan.record {
+        cmd.arg("broadcast-ui")
+            .arg("--record")
+            .arg(record_dir(plan));
+    } else {
+        cmd.arg("broadcast-ui");
+    }
+    let mut child = cmd
         .arg(&plan.radio)
         .arg("--link")
         .arg(link)
@@ -635,6 +784,22 @@ pub fn cmd_broadcast_test(plan: &TestPlan) -> Result<Report, String> {
             report.reconnects
         ));
     }
+    if plan.record {
+        // Beim harten Ende fehlen bis zu 5 s in der Datei und bis zu 5 s in der Zählung.
+        let slack = if report.ui_killed { 10.0 } else { 1.0 };
+        let sent = c.frames as f64 / f64::from(plan.cfg.sample_rate.max(1));
+        match recorded_seconds(&record_dir(plan)) {
+            Ok(s) => {
+                report.recorded_seconds = Some(s);
+                if s + slack < sent {
+                    report
+                        .problems
+                        .push(format!("Mitschnitt {s:.1} s von {sent:.1} s gesendet"));
+                }
+            }
+            Err(e) => report.problems.push(format!("Mitschnitt: {e}")),
+        }
+    }
     report.passed = report.problems.is_empty();
     if let Some(p) = &plan.report {
         let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
@@ -646,6 +811,19 @@ pub fn cmd_broadcast_test(plan: &TestPlan) -> Result<Report, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Jeder belegte Cart kommt dran, und der Satz wechselt dabei.
+    #[test]
+    fn cart_places_walk_through_the_sets() {
+        let cart = |n: &str| Some(woa_radio::CartEntry::new(n));
+        let mut show = RadioShow::default();
+        assert!(cart_places(&show).is_empty());
+        show.cart_sets = woa_radio::cart_sets::default_sets();
+        show.cart_set = 1;
+        show.carts = vec![cart("b0"), None, cart("b2")];
+        show.cart_sets[0].carts = vec![cart("a0"), cart("a1")];
+        assert_eq!(cart_places(&show), [(0, 0), (1, 0), (0, 1), (1, 2)]);
+    }
 
     #[test]
     fn parses_ui_lines() {

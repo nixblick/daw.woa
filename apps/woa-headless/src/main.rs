@@ -244,6 +244,9 @@ enum Cmd {
         /// Notfall-Playlist (Datei oder Ordner, mehrfach möglich).
         #[arg(long)]
         emergency: Vec<PathBuf>,
+        /// Mitschnitt laufen lassen (Ordner `mitschnitte` neben Status und Logs).
+        #[arg(long)]
+        record: bool,
         /// Ordner für Link, Status und Logs. Vorgabe: neuer Temp-Ordner.
         #[arg(long)]
         data: Option<PathBuf>,
@@ -267,6 +270,8 @@ enum Cmd {
         rate: u32,
         #[arg(long)]
         seconds: f64,
+        #[arg(long)]
+        record: Option<PathBuf>,
     },
     /// Schickt eine Test-Meldung an den Feedback-Endpunkt (/api/feedback).
     FeedbackTest {
@@ -367,6 +372,7 @@ struct BroadcastArgs {
     sid: u32,
     pass_file: PathBuf,
     emergency: Vec<PathBuf>,
+    record: bool,
     data: Option<PathBuf>,
     report: Option<PathBuf>,
     connect_limit: u64,
@@ -418,6 +424,7 @@ fn run_broadcast_test(a: BroadcastArgs) -> ExitCode {
             ..woa_stream::StreamConfig::default()
         },
         data,
+        record: a.record,
         report: a.report,
         connect_limit: std::time::Duration::from_secs(a.connect_limit),
         handback_limit: std::time::Duration::from_secs(a.handback_limit),
@@ -556,7 +563,8 @@ fn main() -> ExitCode {
             link,
             rate,
             seconds,
-        } => broadcast::cmd_broadcast_ui(&radio, &link, rate, seconds),
+            record,
+        } => broadcast::cmd_broadcast_ui(&radio, &link, rate, seconds, record.as_deref()),
         Cmd::BroadcastTest {
             radio,
             hours,
@@ -569,6 +577,7 @@ fn main() -> ExitCode {
             sid,
             pass_file,
             emergency,
+            record,
             data,
             report,
             connect_limit,
@@ -585,6 +594,7 @@ fn main() -> ExitCode {
                 sid,
                 pass_file,
                 emergency,
+                record,
                 data,
                 report,
                 connect_limit,

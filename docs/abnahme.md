@@ -4,6 +4,18 @@ André nimmt fertige Pakete ab, nicht einzelne Funktionen (29.10.2026). Claude b
 Stück, prüft selbst (Tests, Offline-Render, Probelauf am Gerät) und merged. Hier steht je Paket
 eine kurze Klickliste. Ein „passt“ von André schließt das Paket; was hakt, wird ein Issue.
 
+## Laden, Meldungen, Notfall-Playlist (0.43.0, offen, unter Windows)
+
+Dauert rund 20 Minuten. Vorher: mehrere Cart-Sätze belegt, Notfall-Playlist darf leer sein.
+
+1. **Carts sofort da:** WOA starten, fünf Minuten warten, durch alle Cart-Sätze schalten und in jedem sofort einen Cart drücken. Jeder startet ohne „lädt …“.
+2. **Notfall-Playlist füllen:** Einstellungen › Notfall-Playlist › Öffnen. Aus dem Explorer zwei Titel und einen Ordner hineinziehen. Sie stehen in der Liste, nicht in der Sende-Playlist, auch nach einem Neustart.
+3. **Kurze Störung bleibt still:** „Auf Sendung“, Titel spielen, WLAN fünf Sekunden aus: keine Meldung am Pult.
+4. **Lange Störung sagt, was zu tun ist:** WLAN eine Minute aus: Am Sende-Deck steht, dass du dein Internet prüfen sollst. WLAN an: Die Meldung verschwindet von selbst.
+5. **Notfall springt ein:** Auf Sendung WOA im Task-Manager beenden, eine Minute zuhören: Der erste Titel der Notfall-Playlist läuft. WOA starten: Das Pult übernimmt wieder.
+6. **Mitschnitt:** REC an, zehn Minuten senden, REC aus: Die Datei ist vollständig und spielt ab.
+7. **Schalter bleiben:** Einstellungen › Radio › „Laden und Rechenzeit“: fünf Schalter, alle an. Einen ausschalten, WOA neu starten: Er ist noch aus. Wieder einschalten.
+
 ## Stereo auf Audiospuren (0.42.59, offen)
 
 1. **Breite:** Stereo-Musik auf eine Audiospur ziehen und abspielen: sie klingt wie im Original, der Export ebenso.

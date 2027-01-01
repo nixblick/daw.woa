@@ -389,6 +389,7 @@ pub struct WoaApp {
     /// Fenster „Ausgänge“ (Gerät und Kanalpaar je Quelle).
     outputs_ui: crate::outputs_ui::OutputsUi,
     stream_ui: crate::stream_ui::StreamUi,
+    emergency_ui: crate::emergency_ui::EmergencyUi,
     /// Fenster „KI & MCP“ und der MCP-Server im Hintergrund.
     ki_ui: crate::ki_ui::KiUi,
     chat_ui: crate::chat_ui::ChatUi,
@@ -652,6 +653,7 @@ impl WoaApp {
             gr_shown: std::collections::HashMap::new(),
             outputs_ui: crate::outputs_ui::OutputsUi::default(),
             stream_ui: crate::stream_ui::StreamUi::default(),
+            emergency_ui: crate::emergency_ui::EmergencyUi::default(),
             ki_ui: crate::ki_ui::KiUi::default(),
             chat_ui: crate::chat_ui::ChatUi::default(),
             ki_started: false,
@@ -970,14 +972,20 @@ impl WoaApp {
     /// Schlüsselbund.
     fn stream_window(&mut self, ctx: &egui::Context) {
         let streaming = self.radio.as_ref().is_some_and(|r| r.stream_running());
-        let Some(applied) = self.stream_ui.show(ctx, &self.data_dir, streaming) else {
+        let applied = self.stream_ui.show(ctx, &self.data_dir, streaming);
+        if self.stream_ui.take_emergency_wish() {
+            self.emergency_ui.open();
+        }
+        let Some(applied) = applied else {
             return;
         };
         tracing::info!(server = %applied.config.label(), "stream settings applied");
         // Der Entwurf des Fensters ist älter als eine Änderung in den Einstellungen.
-        let air_log = self.config.stream.air_log;
-        self.config.stream = applied.config;
-        self.config.stream.air_log = air_log;
+        let old = std::mem::replace(&mut self.config.stream, applied.config);
+        self.config.stream.air_log = old.air_log;
+        self.config.stream.emergency = old.emergency;
+        self.config.stream.emergency_enabled = old.emergency_enabled;
+        self.config.stream.emergency_max_minutes = old.emergency_max_minutes;
         if let Some(neu) = applied.neues_kennwort {
             if neu.is_empty() {
                 if let Err(e) = woa_stream::kennwort::clear(&self.data_dir) {
@@ -1000,6 +1008,60 @@ impl WoaApp {
             }
         }
         self.save_config();
+    }
+
+    /// Nimmt aufs Fenster „Notfall-Playlist“ gezogene Dateien, bevor Pult oder Timeline sie sehen.
+    fn emergency_drop(&mut self, ctx: &egui::Context) {
+        let Some(zone) = self.emergency_ui.zone() else {
+            return;
+        };
+        if ctx.input(|i| i.raw.dropped_files.is_empty())
+            || !crate::os_drop::drop_position(ctx).is_some_and(|p| zone.contains(p))
+        {
+            return;
+        }
+        let files = ctx
+            .input_mut(|i| std::mem::take(&mut i.raw.dropped_files))
+            .into_iter()
+            .filter_map(|f| f.path)
+            .collect();
+        self.emergency_add(files);
+    }
+
+    fn emergency_add(&mut self, files: Vec<PathBuf>) {
+        if self.emergency_ui.add(&mut self.config.stream, files) {
+            self.save_config();
+        }
+    }
+
+    /// Fenster „Notfall-Playlist“ (#684): Jede Änderung ist sofort gespeichert.
+    fn emergency_window(&mut self, ctx: &egui::Context) {
+        let (streaming, dropped, wish) = match self.radio.as_mut() {
+            Some(r) => (
+                r.stream_running(),
+                std::mem::take(&mut r.emergency_adds),
+                std::mem::take(&mut r.emergency_wish),
+            ),
+            None => (false, Vec::new(), false),
+        };
+        if wish {
+            self.emergency_ui.open();
+        }
+        self.emergency_add(dropped);
+        self.emergency_ui
+            .refresh(ctx, &self.config.stream.emergency);
+        if self
+            .emergency_ui
+            .show(ctx, &mut self.config.stream, streaming)
+        {
+            self.save_config();
+        }
+        let cfg = &self.config.stream;
+        let empty = cfg.emergency_enabled && self.emergency_ui.count(&cfg.emergency) == Some(0);
+        if let Some(r) = self.radio.as_mut() {
+            r.emergency_empty = empty;
+            r.emergency_zone = self.emergency_ui.zone();
+        }
     }
 
     /// Fenster „KI & MCP“. Der HTTP-Server im Hintergrund startet beim ersten Bild nicht
@@ -1381,6 +1443,7 @@ impl WoaApp {
         if self.radio.is_none() {
             let _action = woa_telemetry::action("Sendemixer öffnen");
             let path = self.data_dir.join(woa_radio::RADIO_FILE);
+            self.config.laden.apply_globals();
             self.radio = Some(RadioDesk::open(
                 path,
                 self.data_dir.clone(),
@@ -1394,6 +1457,8 @@ impl WoaApp {
                 r.set_mic_config(self.config.mic.clone());
                 r.set_wish_folder(self.config.wish_folder.clone());
                 r.set_auto_record(self.config.auto_record);
+                r.show_technical = self.config.technik_meldungen;
+                r.set_tuning(self.config.laden);
             }
         }
     }
@@ -2082,6 +2147,7 @@ impl eframe::App for WoaApp {
         self.late_start_tick(ctx);
         // #441: Esc gehört zuerst dem obersten Fenster bzw. der offenen Frage.
         crate::esc::beginn(ctx);
+        self.emergency_drop(ctx);
         if std::mem::take(&mut self.maximize_on_start) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
@@ -2118,6 +2184,8 @@ impl eframe::App for WoaApp {
         if let Some(r) = self.radio.as_mut() {
             r.set_air_log(self.config.stream.air_log);
             r.set_auto_record(self.config.auto_record);
+            r.show_technical = self.config.technik_meldungen;
+            r.set_tuning(self.config.laden);
             r.tick(player_active);
             if let Some(dir) = r.take_wish_choice() {
                 self.config.wish_folder = Some(dir);
@@ -2485,6 +2553,7 @@ impl WoaApp {
         self.outputs_window(ctx);
         self.ordner_window(ctx);
         self.stream_window(ctx);
+        self.emergency_window(ctx);
         self.ki_window(ctx);
         self.telemetry_window(ctx);
         self.about_window(ctx);
@@ -4446,5 +4515,173 @@ mod mode_shortcut_tests {
     fn digits_without_ctrl_stay_hot_cues() {
         let ctx = egui::Context::default();
         assert_eq!(press(&ctx, egui::Key::Num3, egui::Modifiers::NONE), None);
+    }
+}
+
+#[cfg(test)]
+mod emergency_tests {
+    //! Notfall-Playlist in der ganzen App (#684): Hinweis am Pult, Ablegen, Speichern.
+    use super::*;
+
+    struct Rig {
+        ctx: egui::Context,
+        app: WoaApp,
+        frame: eframe::Frame,
+        n: u32,
+        nodes: Vec<(String, egui::Rect)>,
+        tmp: tempfile::TempDir,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let config = GuiConfig {
+                telemetry_enabled: Some(false),
+                ..GuiConfig::default()
+            };
+            let mut app = WoaApp::without_audio(config, tmp.path().join("rec"));
+            app.radio = Some(RadioDesk::headless(tmp.path()));
+            app.config.mode = Mode::Radio;
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut rig = Self {
+                ctx,
+                app,
+                frame: eframe::Frame::_new_kittest(),
+                n: 0,
+                nodes: Vec::new(),
+                tmp,
+            };
+            for _ in 0..3 {
+                rig.step(Vec::new(), Vec::new());
+            }
+            rig
+        }
+
+        fn step(&mut self, events: Vec<egui::Event>, dropped: Vec<PathBuf>) {
+            self.n += 1;
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1920.0, 1030.0),
+                )),
+                time: Some(f64::from(self.n) * 0.05),
+                events,
+                dropped_files: dropped
+                    .into_iter()
+                    .map(|p| egui::DroppedFile {
+                        path: Some(p),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            let (app, frame) = (&mut self.app, &mut self.frame);
+            let out = self.ctx.run_ui(input, |ui| {
+                eframe::App::logic(app, ui.ctx(), frame);
+                eframe::App::ui(app, ui, frame);
+            });
+            self.nodes.clear();
+            if let Some(u) = out.platform_output.accesskit_update {
+                for (_, node) in u.nodes {
+                    let (Some(l), Some(b)) = (node.label(), node.bounds()) else {
+                        continue;
+                    };
+                    let r = egui::Rect::from_min_max(
+                        egui::pos2(b.x0 as f32, b.y0 as f32),
+                        egui::pos2(b.x1 as f32, b.y1 as f32),
+                    );
+                    self.nodes.push((l.to_string(), r));
+                }
+            }
+        }
+
+        fn find(&self, text: &str) -> Option<egui::Rect> {
+            self.nodes.iter().find(|(l, _)| l == text).map(|(_, r)| *r)
+        }
+
+        fn click(&mut self, at: egui::Pos2) {
+            self.step(vec![egui::Event::PointerMoved(at)], Vec::new());
+            for pressed in [true, false] {
+                self.step(
+                    vec![egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    Vec::new(),
+                );
+            }
+            self.step(Vec::new(), Vec::new());
+        }
+
+        fn song(&self, name: &str) -> PathBuf {
+            let p = self.tmp.path().join(name);
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 8_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut w = hound::WavWriter::create(&p, spec).unwrap();
+            for _ in 0..8_000 {
+                w.write_sample(0i16).unwrap();
+            }
+            w.finalize().unwrap();
+            p
+        }
+    }
+
+    const HINT: &str = "Notfall-Playlist ist leer";
+
+    /// Der Weg eines Moderators: Hinweis am Pult anklicken, Datei hineinziehen, Hinweis weg.
+    #[test]
+    fn the_hint_opens_the_window_and_a_dropped_file_lands_there() {
+        let mut rig = Rig::new();
+        let hint = rig.find(HINT).expect("Hinweis neben Auf Sendung");
+        assert_eq!(rig.app.emergency_ui.zone(), None);
+        rig.click(hint.center());
+        let zone = rig.app.emergency_ui.zone().expect("Fenster offen");
+        let song = rig.song("a.wav");
+        rig.step(
+            vec![egui::Event::PointerMoved(zone.center())],
+            vec![song.clone()],
+        );
+        assert_eq!(rig.app.config.stream.emergency, [song]);
+        rig.step(Vec::new(), Vec::new());
+        let t0 = Instant::now();
+        while rig.find(HINT).is_some() {
+            assert!(t0.elapsed().as_secs() < 60, "Hinweis bleibt");
+            rig.step(Vec::new(), Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let playlist = rig.app.radio.as_ref().unwrap().view().playlist.len();
+        assert_eq!(playlist, 0, "nicht zusätzlich in der Sende-Playlist");
+    }
+
+    /// Neben dem Fenster abgelegt gehört die Datei weiter dem Pult.
+    #[test]
+    fn a_drop_beside_the_window_is_not_taken() {
+        let mut rig = Rig::new();
+        rig.app.emergency_ui.open();
+        rig.step(Vec::new(), Vec::new());
+        rig.step(Vec::new(), Vec::new());
+        let zone = rig.app.emergency_ui.zone().expect("Fenster offen");
+        let song = rig.song("b.wav");
+        let beside = zone.right_bottom() + egui::vec2(30.0, 30.0);
+        rig.step(vec![egui::Event::PointerMoved(beside)], vec![song]);
+        assert!(rig.app.config.stream.emergency.is_empty());
+    }
+
+    /// „Notfall-Playlist aus“ ist eine Entscheidung, kein Versäumnis.
+    #[test]
+    fn no_hint_when_switched_off() {
+        let mut rig = Rig::new();
+        rig.app.config.stream.emergency_enabled = false;
+        rig.step(Vec::new(), Vec::new());
+        rig.step(Vec::new(), Vec::new());
+        assert!(rig.find(HINT).is_none());
     }
 }
